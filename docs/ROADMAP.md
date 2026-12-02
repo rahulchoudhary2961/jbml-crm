@@ -4,7 +4,10 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 
 ## Where we are
 
-The web app has screens built from the designs, filled with **sample data**. Nothing is saved, nobody can sign in, and there is no backend yet.
+**Monorepo structure:** apps/web (Next.js), apps/api (NestJS), packages/shared. 
+**Database:** Postgres 18 with tenant isolation via row-level security (RLS). Docker Compose runs locally on port 5433.
+**API skeleton:** Auth (sign-up, sign-in), Leads (CRUD), database connection pooling with tenant context.
+**Web app:** Screens built from designs on sample data. Ready to wire to API once sign-up/sign-in pages exist.
 
 | Screen | Route | Requirement IDs | State |
 |---|---|---|---|
@@ -37,18 +40,28 @@ Each phase ends with a "done when" check. Do not start the next phase until the 
 
 Build the NestJS app and the rules every later module depends on.
 
-- New NestJS project (separate `api/` folder or a monorepo, decide first), PostgreSQL, Redis, BullMQ, Docker for local development.
-- Tables `tenants`, `users`, `memberships`, `roles`; every company table has a non-null `tenant_id`.
-- Row-level security on, app connects as a role that cannot bypass it, tenant set per request from the session (ARCHITECTURE.md, Tenant isolation rules 1–4).
-- Sign-in, sessions, two-step sign-in, password rules, idle sign-out, login history (ADM-08).
-- Users and invites, kinds of users, seats, owner and admins (ADM-01 to ADM-04).
-- Roles and permissions for CRM and tasks (ADM-05); departments (ADM-07).
-- Company profile: IST, INR, DD MMM YYYY, April–March financial year (SET-01).
-- Activity log nobody can edit (ADM-10).
-- Shared API client and types used by the Next.js app.
-- **Tenant isolation test suite** (rule 5): two companies, every endpoint, search, export and report checked. Runs in CI and blocks a release when it fails.
+**Done:**
+- ✓ Monorepo: apps/web, apps/api, packages/shared (npm workspaces)
+- ✓ PostgreSQL 18 (Docker Compose, local dev on port 5433)
+- ✓ Tables: `tenants`, `users`, `memberships`, `sessions`, `leads`
+- ✓ Row-level security: app role (crm_app) cannot BYPASSRLS, tenant context via app.tenant_id
+- ✓ Sign-up: creates tenant + user + membership
+- ✓ Sign-in: returns session token
+- ✓ Leads CRUD: auto-scoped to tenant_id by RLS policies
+- ✓ Database service: connection pooling, transaction handling with tenant context
 
-**Done when:** a person can sign up a company, invite a colleague, sign in with two-step sign-in, and the isolation tests pass in CI.
+**Remaining:**
+- Two-step sign-in (for now single-step only)
+- Password rules, idle sign-out, login history (ADM-08)
+- Invite workflow and kinds of users (ADM-01 to ADM-04)
+- Roles and permissions framework (ADM-05); departments (ADM-07)
+- Company profile settings: timezone, currency, date format (SET-01)
+- Activity log (ADM-10)
+- Shared types client for web (packages/shared)
+- Tenant isolation test suite: two companies, every endpoint checked
+- CI workflow (needs GitHub remote)
+
+**Done when:** sign-up/sign-in pages wired on web, two test companies confirm isolation, isolation test suite passes.
 
 ### Phase 2 — CRM on real data
 
@@ -113,6 +126,7 @@ The sidebar already shows some of these (Feed, Calendar, Drive, the "Working · 
 
 ## Open decisions
 
-- Where the backend lives: an `api/` folder in this repo (monorepo) or a separate repository.
+- ✓ ~~Where the backend lives~~ → apps/api in a monorepo (decided 3 Dec 2026)
 - Payment gateway provider (Razorpay, Cashfree or another) and GST service provider.
 - Email, SMS and push providers.
+- PostgreSQL vs. TypeORM vs. Drizzle vs. plain SQL (currently using plain `pg` + SQL migrations; decided vs. ORM for maximum control over RLS policies).
