@@ -44,7 +44,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Quotes & invoices', href: '/invoices', icon: FileText, built: true },
       { label: 'Catalog & store', href: '/catalog', icon: Package },
       { label: 'Marketing', href: '/marketing', icon: Megaphone },
-      { label: 'Analytics', href: '/analytics', icon: BarChart3 },
+      { label: 'Analytics', href: '/analytics', icon: BarChart3, built: true },
     ],
   },
   {
