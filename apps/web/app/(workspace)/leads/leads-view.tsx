@@ -46,6 +46,9 @@ export function LeadsView() {
   });
   const [newLead, setNewLead] = useState({ name: '', email: '', phone: '' });
   const [creating, setCreating] = useState(false);
+  const [bulkAction, setBulkAction] = useState<'assign' | 'status' | 'delete' | null>(null);
+  const [bulkNewStatus, setBulkNewStatus] = useState('');
+  const [bulkProcessing, setBulkProcessing] = useState(false);
 
   useEffect(() => {
     fetchLeads();
@@ -229,6 +232,65 @@ export function LeadsView() {
       createdFrom: '',
       createdTo: '',
     });
+  };
+
+  const handleBulkDelete = async () => {
+    if (!confirm(`Delete ${selectedLeads.size} lead(s)? This cannot be undone.`)) {
+      return;
+    }
+
+    setBulkProcessing(true);
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      for (const leadId of selectedLeads) {
+        await fetch(`http://localhost:3001/leads/${leadId}`, {
+          method: 'DELETE',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'X-Tenant-ID': tenantId,
+          },
+        });
+      }
+
+      await fetchLeads();
+      setBulkAction(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete leads');
+    } finally {
+      setBulkProcessing(false);
+    }
+  };
+
+  const handleBulkChangeStatus = async () => {
+    if (!bulkNewStatus) return;
+
+    setBulkProcessing(true);
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      for (const leadId of selectedLeads) {
+        await fetch(`http://localhost:3001/leads/${leadId}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+            'X-Tenant-ID': tenantId,
+          },
+          body: JSON.stringify({ status: bulkNewStatus }),
+        });
+      }
+
+      await fetchLeads();
+      setBulkAction(null);
+      setBulkNewStatus('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update leads');
+    } finally {
+      setBulkProcessing(false);
+    }
   };
 
   if (loading) {
@@ -422,14 +484,99 @@ export function LeadsView() {
 
       {/* Bulk actions */}
       {selectedLeads.size > 0 && (
-        <div className="bg-ink p-3 rounded flex gap-2 items-center text-white text-sm">
-          <span>{selectedLeads.size} selected</span>
-          <Button variant="ghost" size="sm">Assign to...</Button>
-          <Button variant="ghost" size="sm">Change status</Button>
-          <Button variant="ghost" size="sm">Convert to deal</Button>
-          <Button variant="ghost" size="sm">Send WhatsApp</Button>
-          <Button variant="ghost" size="sm">Delete</Button>
-        </div>
+        <>
+          <div className="bg-ink p-3 rounded flex gap-2 items-center text-white text-sm">
+            <span>{selectedLeads.size} selected</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setBulkAction('assign')}
+              disabled={bulkAction === 'delete'}
+            >
+              Assign to...
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setBulkAction('status')}
+              disabled={bulkAction === 'delete'}
+            >
+              Change status
+            </Button>
+            <Button variant="ghost" size="sm" disabled>Convert to deal</Button>
+            <Button variant="ghost" size="sm" disabled>Send WhatsApp</Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setBulkAction('delete')}
+            >
+              Delete
+            </Button>
+          </div>
+
+          {/* Bulk action dialogs */}
+          {bulkAction === 'status' && (
+            <Card className="p-4 bg-info-faint border border-info-line">
+              <div className="flex gap-2 items-center">
+                <select
+                  value={bulkNewStatus}
+                  onChange={(e) => setBulkNewStatus(e.target.value)}
+                  className="px-3 py-2 border border-line rounded text-sm"
+                >
+                  <option value="">Select status...</option>
+                  {getUniqueStatuses().map(s => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleBulkChangeStatus}
+                  disabled={!bulkNewStatus || bulkProcessing}
+                >
+                  {bulkProcessing ? 'Updating...' : 'Apply'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setBulkAction(null);
+                    setBulkNewStatus('');
+                  }}
+                  disabled={bulkProcessing}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          {bulkAction === 'delete' && (
+            <Card className="p-4 bg-danger-faint border border-danger-line">
+              <div className="flex gap-2 items-center">
+                <span className="text-sm text-danger-text">
+                  Delete {selectedLeads.size} lead(s)? This cannot be undone.
+                </span>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={handleBulkDelete}
+                  disabled={bulkProcessing}
+                >
+                  {bulkProcessing ? 'Deleting...' : 'Delete'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setBulkAction(null)}
+                  disabled={bulkProcessing}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </Card>
+          )}
+        </>
       )}
 
       {/* Leads table */}
