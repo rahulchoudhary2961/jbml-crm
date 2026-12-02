@@ -39,7 +39,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { label: 'Leads', href: '/leads', icon: Target, badge: 46, built: true },
       { label: 'Deals', href: '/deals', icon: KanbanSquare, built: true },
-      { label: 'Contacts', href: '/contacts', icon: Contact },
+      { label: 'Contacts', href: '/contacts', icon: Contact, built: true },
       { label: 'Contact center', href: '/contact-center', icon: Headphones, badge: 24 },
       { label: 'Quotes & invoices', href: '/invoices', icon: FileText },
       { label: 'Catalog & store', href: '/catalog', icon: Package },
