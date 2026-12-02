@@ -76,14 +76,19 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - GST quotes and invoices: CGST+SGST or IGST by place of supply, consecutive numbers per financial year (max 16 characters), PDF, payment link (CRM-11).
 - Sales dashboard whose numbers match the list views (CRM-17).
 
-**Phase 2 / Leads — in progress:**
-- ✅ Database: Added phone_normalized, email_lower, gstin, owner_id; indexes on all; view for duplicates
-- ✅ API: Service normalizes; getDuplicates() endpoint; full CRUD with new fields
-- ✅ UI: Design rebuild with tabs, selection checkboxes, improved table, date formatting
-- ✅ Filtering: Search (name/email/phone), status/source dropdowns, owner (assigned/unassigned), date range
-- ✅ Bulk operations: Change status, Delete (with confirmation); Assign/Convert stubs
-- ⬜ Next: Assignment rules (CRM-04), Lead conversion (CRM-05)
-- ⬜ Then: Saved views, Excel import (needs Redis), Sales dashboard
+**Phase 2 progress:**
+
+**Leads (CRM-01, CRM-03)** — ✅ Largely complete:
+- ✅ Database: phone_normalized, email_lower, gstin, owner_id with indexes; duplicates view
+- ✅ API: Full CRUD with field normalization; getDuplicates() endpoint
+- ✅ UI: Tabs, filters (search/status/source/owner/dates), bulk operations (status/delete)
+- ⏳ Still needed: Assignment rules (CRM-04), Lead conversion (CRM-05), Excel import
+
+**Deals (CRM-06, CRM-07)** — 🏗️ Foundation laid:
+- ✅ Database: pipelines, pipeline_stages, deals, deal_activities tables with RLS
+- ✅ API: Full CRUD for deals; getPipelines(), getPipelineWithStages(), getDealsByPipeline()
+- ✅ Default pipeline created with 5 stages (Prospect → Closed Won)
+- ⏳ Next: Wire UI to API (kanban board, list view, move between stages)
 
 **Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard matches the lists.
 
