@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from 'react';
 import { Search, Download, Upload } from 'lucide-react';
-import { Avatar, Button, TableRow } from '@/components/ui';
+import { Avatar, Button } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { formatCompactINR } from '@/lib/format';
-import { contacts, contactTypes, type Person } from './contacts-data';
+import { contacts, contactTypes } from './contacts-data';
 
 export function ContactsView() {
   const [tab, setTab] = useState<'people' | 'companies'>('people');
@@ -30,9 +30,10 @@ export function ContactsView() {
   const peopleAtCompany = selectedPerson
     ? contacts.people.filter((p) => p.company === selectedPerson.company)
     : [];
-  const companyOpenDeals = selectedCompany
-    ? peopleAtCompany.reduce((sum, p) => sum + p.openDeals.value, 0)
-    : 0;
+  const companyOpenDeals = peopleAtCompany.reduce(
+    (sum, p) => ({ count: sum.count + p.openDeals.count, value: sum.value + p.openDeals.value }),
+    { count: 0, value: 0 },
+  );
 
   const typeColor = (type: string) =>
     contactTypes.find((t) => t.type === type)?.color ?? '';
@@ -231,7 +232,7 @@ export function ContactsView() {
           {selectedPerson && selectedCompany && (
             <div className="w-72 rounded-lg border border-line bg-surface-subtle p-4">
               <div className="mb-4">
-                <h2 className="text-base font-semibold">{selectedCompany.name}</h2>
+                <h2 className="text-base font-semibold">{selectedCompany.legalName ?? selectedCompany.name}</h2>
                 <p className="text-xs text-ink-500">
                   {selectedCompany.type} since {selectedCompany.clientSince} ·{' '}
                   {selectedCompany.location}
@@ -242,8 +243,8 @@ export function ContactsView() {
               <div className="mb-4 rounded-lg bg-surface p-3">
                 <p className="text-xs text-ink-500">Open deals</p>
                 <p className="text-lg font-semibold">
-                  {peopleAtCompany.length} ·{' '}
-                  {formatCompactINR(companyOpenDeals)}
+                  {companyOpenDeals.count} ·{' '}
+                  {formatCompactINR(companyOpenDeals.value)}
                 </p>
               </div>
 
@@ -258,17 +259,12 @@ export function ContactsView() {
                   <p className="text-ink">{selectedCompany.employees}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-ink-500">Support request [GSTIN]</p>
+                  <p className="text-xs text-ink-500">GSTIN</p>
                   <p className="text-ink font-mono">{selectedCompany.gstin}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-ink-500">None open</p>
-                  <p className="text-ink">Address</p>
-                </div>
-                <div>
-                  <p className="text-xs text-ink-500">
-                    {selectedCompany.address}
-                  </p>
+                  <p className="text-xs text-ink-500">Address</p>
+                  <p className="text-ink">{selectedCompany.address}</p>
                 </div>
                 <div>
                   <p className="text-xs text-ink-500">Owner</p>

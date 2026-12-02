@@ -37,7 +37,7 @@ export default function BillingPage() {
           <KpiTile label="Users" value="47" delta="of 100" />
           <KpiTile label="Storage" value="287 GB" delta="of 1 TB" />
           <KpiTile label="Automation rules" value="18" delta="of Unlimited" />
-          <KpiTile label="Telephony" value="8,420 min" delta="of 2,000/month" />
+          <KpiTile label="Telephony" value="1,420 min" delta="of 2,000 this month" />
         </div>
       </div>
 

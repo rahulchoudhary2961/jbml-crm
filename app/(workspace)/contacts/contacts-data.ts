@@ -17,7 +17,10 @@ export interface Person {
 
 export interface Company {
   id: string;
+  /** Short name, as written on contacts. */
   name: string;
+  /** Registered name, shown in the detail panel. */
+  legalName?: string;
   type: ContactType;
   location: string; // e.g. "Jaipur, Rajasthan"
   clientSince: string; // e.g. "2023"
@@ -153,7 +156,8 @@ export const contacts = {
   companies: [
     {
       id: 'c1',
-      name: 'Jaipur Handlooms Pvt Ltd',
+      name: 'Jaipur Handlooms',
+      legalName: 'Jaipur Handlooms Pvt Ltd',
       type: 'Client',
       location: 'Jaipur, Rajasthan',
       clientSince: '2023',

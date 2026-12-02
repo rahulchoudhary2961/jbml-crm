@@ -23,3 +23,4 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 - Styling uses only the design tokens in `tailwind.config.js` (Tailwind defaults are removed) and the components in `components/ui/`.
 - Every screen needs the six states in the PRD: first use, no results, loading, error, no access, limit reached.
 - Architecture and launch scope are decided in `docs/ARCHITECTURE.md`: our own TypeScript stack (Next.js, NestJS, PostgreSQL), not Frappe. All companies share one database; follow its tenant isolation rules in every query, cache key, file path and job. Build only what is in its launch scope table unless told otherwise.
+- The work plan and current status are in `docs/ROADMAP.md`. Update its status table when a screen or phase lands.

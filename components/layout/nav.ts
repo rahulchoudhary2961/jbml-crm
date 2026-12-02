@@ -71,7 +71,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Sites', href: '/sites', icon: Globe },
       { label: 'AI assistant', href: '/ai', icon: Sparkles },
       { label: 'Apps & API', href: '/apps', icon: LayoutGrid },
-      { label: 'Settings', href: '/settings', icon: SlidersHorizontal },
+      { label: 'Settings', href: '/settings', icon: SlidersHorizontal, built: true },
     ],
   },
 ];
