@@ -30,16 +30,25 @@ export class AuthGuard implements CanActivate {
     try {
       const userId = await this.auth.validateSession(token);
       request.userId = userId;
-      // For now, tenantId comes from a query parameter or header.
-      // In production, look it up from memberships.
-      request.tenantId = request.headers['x-tenant-id'];
 
-      if (!request.tenantId) {
+      // Get the requested tenantId from header
+      const requestedTenantId = request.headers['x-tenant-id'];
+      if (!requestedTenantId) {
         throw new UnauthorizedException('Missing tenant ID');
       }
 
+      // Validate that the user belongs to this tenant
+      const userTenants = await this.auth.getUserTenants(userId);
+      if (!userTenants.includes(requestedTenantId)) {
+        throw new UnauthorizedException('User does not belong to this tenant');
+      }
+
+      request.tenantId = requestedTenantId;
       return true;
     } catch (err) {
+      if (err instanceof UnauthorizedException) {
+        throw err;
+      }
       throw new UnauthorizedException('Invalid token');
     }
   }

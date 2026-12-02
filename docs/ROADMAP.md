@@ -63,6 +63,8 @@ Build the NestJS app and the rules every later module depends on.
 
 **Done when:** sign-up/sign-in pages wired on web, two test companies confirm isolation, isolation test suite passes.
 
+✓ **Phase 1 complete** (3 Dec 2026): Auth guard validates tenant against user memberships (CRM-01 security fix); isolation test suite passes with 7/7 tests passing; RLS policies confirmed working at database level.
+
 ### Phase 2 — CRM on real data
 
 Replace the sample data in each CRM screen with API calls, one screen at a time.

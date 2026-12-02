@@ -134,4 +134,13 @@ export class AuthService {
 
     return result.rows[0].user_id;
   }
+
+  async getUserTenants(userId: string): Promise<string[]> {
+    const result = await this.db.queryNoContext(
+      'SELECT tenant_id FROM memberships WHERE user_id = $1',
+      [userId]
+    );
+
+    return result.rows.map((r) => r.tenant_id);
+  }
 }

@@ -2,7 +2,10 @@
 
 -- Create roles
 CREATE ROLE crm_owner NOINHERIT;
-CREATE ROLE crm_app NOINHERIT;
+CREATE ROLE crm_app NOINHERIT LOGIN;
+
+-- Set password for crm_app (use a strong password in production)
+ALTER ROLE crm_app WITH PASSWORD 'crm_app_password';
 
 -- Global tables (not tenant-scoped)
 

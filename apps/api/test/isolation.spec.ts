@@ -19,19 +19,26 @@ describe('Tenant Isolation (RLS)', () => {
   beforeAll(async () => {
     // Connect as crm_app role
     pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      user: 'crm_app',
+      connectionString: 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm',
       max: 2,
     });
 
     // Create two test tenants and users as postgres (superuser setup)
+    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    dbUrl.username = 'postgres';
+    dbUrl.password = 'postgres';
     const adminPool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      user: 'postgres',
+      connectionString: dbUrl.toString(),
     });
 
     const adminClient = await adminPool.connect();
     try {
+      // Clean up any stale test data first
+      await adminClient.query('DELETE FROM users WHERE email IN ($1, $2)', [
+        'alice@example.com',
+        'bob@example.com',
+      ]);
+
       // Create tenants
       const tenantsResult = await adminClient.query(
         `INSERT INTO tenants (name) VALUES ('Tenant A'), ('Tenant B')
@@ -57,16 +64,16 @@ describe('Tenant Isolation (RLS)', () => {
       );
 
       // Create test leads in each tenant
+      await adminClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantA]);
       await adminClient.query(
-        `SELECT set_config('app.tenant_id', $1, true);
-         INSERT INTO leads (tenant_id, name) VALUES ($1, 'Lead in A')`,
-        [tenantA]
+        'INSERT INTO leads (tenant_id, name) VALUES ($1, $2)',
+        [tenantA, 'Lead in A']
       );
 
+      await adminClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantB]);
       await adminClient.query(
-        `SELECT set_config('app.tenant_id', $1, true);
-         INSERT INTO leads (tenant_id, name) VALUES ($1, 'Lead in B')`,
-        [tenantB]
+        'INSERT INTO leads (tenant_id, name) VALUES ($1, $2)',
+        [tenantB, 'Lead in B']
       );
     } finally {
       adminClient.release();
@@ -75,6 +82,28 @@ describe('Tenant Isolation (RLS)', () => {
   });
 
   afterAll(async () => {
+    // Clean up test data as postgres
+    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    dbUrl.username = 'postgres';
+    dbUrl.password = 'postgres';
+    const cleanupPool = new Pool({
+      connectionString: dbUrl.toString(),
+    });
+
+    const cleanupClient = await cleanupPool.connect();
+    try {
+      await cleanupClient.query('DELETE FROM leads WHERE tenant_id IN ($1, $2)', [tenantA, tenantB]);
+      await cleanupClient.query('DELETE FROM memberships WHERE user_id IN ($1, $2)', [userA, userB]);
+      await cleanupClient.query('DELETE FROM users WHERE email IN ($1, $2)', [
+        'alice@example.com',
+        'bob@example.com',
+      ]);
+      await cleanupClient.query('DELETE FROM tenants WHERE id IN ($1, $2)', [tenantA, tenantB]);
+    } finally {
+      cleanupClient.release();
+      await cleanupPool.end();
+    }
+
     await pool.end();
   });
 
@@ -153,9 +182,11 @@ describe('Tenant Isolation (RLS)', () => {
   });
 
   it('app role should NOT have BYPASSRLS privilege', async () => {
+    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    dbUrl.username = 'postgres';
+    dbUrl.password = 'postgres';
     const adminPool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      user: 'postgres',
+      connectionString: dbUrl.toString(),
     });
 
     const adminClient = await adminPool.connect();
@@ -174,9 +205,11 @@ describe('Tenant Isolation (RLS)', () => {
   });
 
   it('app role should NOT be a superuser', async () => {
+    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    dbUrl.username = 'postgres';
+    dbUrl.password = 'postgres';
     const adminPool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      user: 'postgres',
+      connectionString: dbUrl.toString(),
     });
 
     const adminClient = await adminPool.connect();
