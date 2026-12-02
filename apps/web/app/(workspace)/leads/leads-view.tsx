@@ -18,6 +18,15 @@ interface Lead {
 
 type TabType = 'all' | 'my' | 'hot' | 'unassigned' | 'duplicates';
 
+interface Filters {
+  search: string;
+  status: string;
+  source: string;
+  owner: string;
+  createdFrom: string;
+  createdTo: string;
+}
+
 export function LeadsView() {
   const router = useRouter();
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -26,6 +35,15 @@ export function LeadsView() {
   const [activeTab, setActiveTab] = useState<TabType>('all');
   const [selectedLeads, setSelectedLeads] = useState<Set<string>>(new Set());
   const [showNewLeadForm, setShowNewLeadForm] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [filters, setFilters] = useState<Filters>({
+    search: '',
+    status: 'any',
+    source: 'any',
+    owner: 'any',
+    createdFrom: '',
+    createdTo: '',
+  });
   const [newLead, setNewLead] = useState({ name: '', email: '', phone: '' });
   const [creating, setCreating] = useState(false);
 
@@ -133,18 +151,84 @@ export function LeadsView() {
   };
 
   const getFilteredLeads = (): Lead[] => {
+    let filtered = leads;
+
+    // Apply tab filter
     switch (activeTab) {
       case 'my':
-        return leads.filter(l => l.owner_id);
+        filtered = filtered.filter(l => l.owner_id);
+        break;
       case 'hot':
-        return leads.filter(l => l.status === 'hot');
+        filtered = filtered.filter(l => l.status === 'hot');
+        break;
       case 'unassigned':
-        return leads.filter(l => !l.owner_id);
+        filtered = filtered.filter(l => !l.owner_id);
+        break;
       case 'duplicates':
         return []; // TODO: implement duplicate detection
-      default:
-        return leads;
     }
+
+    // Apply search filter
+    if (filters.search) {
+      const q = filters.search.toLowerCase();
+      filtered = filtered.filter(l =>
+        l.name.toLowerCase().includes(q) ||
+        l.email?.toLowerCase().includes(q) ||
+        l.phone?.includes(q)
+      );
+    }
+
+    // Apply status filter
+    if (filters.status !== 'any') {
+      filtered = filtered.filter(l => l.status === filters.status);
+    }
+
+    // Apply source filter
+    if (filters.source !== 'any') {
+      filtered = filtered.filter(l => l.source === filters.source);
+    }
+
+    // Apply date filters
+    if (filters.createdFrom) {
+      const fromDate = new Date(filters.createdFrom).getTime();
+      filtered = filtered.filter(l => new Date(l.created_at).getTime() >= fromDate);
+    }
+    if (filters.createdTo) {
+      const toDate = new Date(filters.createdTo).getTime();
+      filtered = filtered.filter(l => new Date(l.created_at).getTime() <= toDate);
+    }
+
+    return filtered;
+  };
+
+  const getUniqueSources = (): string[] => {
+    const sources = leads.map(l => l.source).filter(Boolean) as string[];
+    return [...new Set(sources)].sort();
+  };
+
+  const getUniqueStatuses = (): string[] => {
+    const statuses = leads.map(l => l.status).filter(Boolean);
+    return [...new Set(statuses)].sort();
+  };
+
+  const hasActiveFilters = (): boolean => {
+    return filters.search !== '' ||
+      filters.status !== 'any' ||
+      filters.source !== 'any' ||
+      filters.owner !== 'any' ||
+      filters.createdFrom !== '' ||
+      filters.createdTo !== '';
+  };
+
+  const resetFilters = () => {
+    setFilters({
+      search: '',
+      status: 'any',
+      source: 'any',
+      owner: 'any',
+      createdFrom: '',
+      createdTo: '',
+    });
   };
 
   if (loading) {
@@ -204,6 +288,81 @@ export function LeadsView() {
             <span className="ml-2 text-ink-500 text-xs font-normal">{getTabCount(tab)}</span>
           </button>
         ))}
+      </div>
+
+      {/* Filter bar */}
+      <div className="flex gap-3 items-center flex-wrap">
+        <div className="flex-1 min-w-48">
+          <input
+            type="text"
+            placeholder="Search name, company, phone..."
+            value={filters.search}
+            onChange={(e) => setFilters({ ...filters, search: e.target.value })}
+            className="w-full px-3 py-2 border border-line rounded text-sm"
+          />
+        </div>
+
+        <select
+          value={filters.status}
+          onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+          className="px-3 py-2 border border-line rounded text-sm"
+        >
+          <option value="any">Status: Any</option>
+          {getUniqueStatuses().map(s => (
+            <option key={s} value={s}>Status: {s}</option>
+          ))}
+        </select>
+
+        <select
+          value={filters.source}
+          onChange={(e) => setFilters({ ...filters, source: e.target.value })}
+          className="px-3 py-2 border border-line rounded text-sm"
+        >
+          <option value="any">Source: Any</option>
+          {getUniqueSources().map(s => (
+            <option key={s} value={s}>Source: {s}</option>
+          ))}
+        </select>
+
+        <select
+          value={filters.owner}
+          onChange={(e) => setFilters({ ...filters, owner: e.target.value })}
+          className="px-3 py-2 border border-line rounded text-sm"
+        >
+          <option value="any">Owner: Anyone</option>
+          <option value="assigned">Owner: Assigned</option>
+          <option value="unassigned">Owner: Unassigned</option>
+        </select>
+
+        <div className="flex gap-2">
+          <input
+            type="date"
+            value={filters.createdFrom}
+            onChange={(e) => setFilters({ ...filters, createdFrom: e.target.value })}
+            className="px-3 py-2 border border-line rounded text-sm"
+            title="Created from"
+          />
+          <input
+            type="date"
+            value={filters.createdTo}
+            onChange={(e) => setFilters({ ...filters, createdTo: e.target.value })}
+            className="px-3 py-2 border border-line rounded text-sm"
+            title="Created to"
+          />
+        </div>
+
+        <Button variant="secondary" size="sm" onClick={() => setShowFilters(!showFilters)}>
+          + Filter
+        </Button>
+
+        {hasActiveFilters() && (
+          <button
+            onClick={resetFilters}
+            className="text-xs text-primary hover:text-primary-dark"
+          >
+            Clear filters
+          </button>
+        )}
       </div>
 
       {/* New lead form */}
