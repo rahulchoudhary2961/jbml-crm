@@ -1,0 +1,105 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { cn } from '@/components/ui/cn';
+import { navGroups, type NavItem } from './nav';
+
+/**
+ * Left sidebar from the Figma screens: 232px, #F8F8F8, current page #E8E8E8.
+ * PRD: below 1024px it shrinks to icons. Labels stay available to screen readers.
+ */
+export function Sidebar() {
+  const pathname = usePathname();
+
+  return (
+    <aside className="sticky top-0 flex h-screen w-14 shrink-0 flex-col border-r border-line bg-surface-subtle lg:w-sidebar">
+      <div className="flex h-14 shrink-0 items-center gap-2 px-2 lg:px-3">
+        <span
+          aria-hidden="true"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-ink text-sm font-bold text-white"
+        >
+          YB
+        </span>
+        <div className="hidden min-w-0 lg:block">
+          <p className="truncate text-base font-semibold leading-4">[Your Brand]</p>
+          <p className="truncate text-xs text-ink-500">Sharma Textiles workspace</p>
+        </div>
+      </div>
+
+      <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
+        {navGroups.map((group) => (
+          <div key={group.title} className="mt-2">
+            <h2 className="hidden px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-500 lg:block">
+              {group.title}
+            </h2>
+            <ul className="flex flex-col">
+              {group.items.map((item) => (
+                <li key={item.href}>
+                  <NavRow item={item} active={pathname === item.href || pathname.startsWith(`${item.href}/`)} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="hidden shrink-0 p-2 lg:block">
+        <div className="rounded-lg border border-line bg-surface p-3">
+          {/* Spec bug fix: Figma says "18 of 25"; the Professional plan has 100 users (PRD "Plans, pricing and limits"). */}
+          <p className="text-base font-medium">18 of 100 seats used</p>
+          <div
+            role="progressbar"
+            aria-label="Seats used"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={18}
+            className="mt-2 h-1 overflow-hidden rounded-full bg-surface-track"
+          >
+            <div className="h-full w-[18%] rounded-full bg-ink" />
+          </div>
+          <span className="mt-2 inline-block text-base text-primary">Invite people</span>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function NavRow({ item, active }: { item: NavItem; active: boolean }) {
+  const Icon = item.icon;
+  const base = 'flex h-7 w-full items-center gap-2 rounded px-2 text-base text-ink-800';
+  const content = (
+    <>
+      <Icon aria-hidden="true" size={16} strokeWidth={1.75} className="shrink-0" />
+      <span className="sr-only min-w-0 flex-1 truncate lg:not-sr-only">{item.label}</span>
+      {item.badge !== undefined && (
+        <span className="hidden rounded-full bg-surface-active px-2 text-2xs font-medium leading-4 text-ink-700 lg:inline">
+          {item.badge}
+        </span>
+      )}
+    </>
+  );
+
+  if (!item.built) {
+    // The page is not built yet, so this is not a link.
+    return (
+      <span aria-disabled="true" title={`${item.label} is not built yet`} className={cn(base, 'cursor-default')}>
+        {content}
+      </span>
+    );
+  }
+
+  return (
+    <Link
+      href={item.href}
+      aria-current={active ? 'page' : undefined}
+      className={cn(
+        base,
+        'focus-visible:outline-none focus-visible:ring',
+        active ? 'bg-surface-active font-semibold' : 'hover:bg-surface-active',
+      )}
+    >
+      {content}
+    </Link>
+  );
+}

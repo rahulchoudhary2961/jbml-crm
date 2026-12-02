@@ -1,26 +1,22 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/* Design tokens from Figma: colours, type, spacing, radii. Tailwind defaults are replaced. */
+@config "../tailwind.config.js";
+
+@theme {
+  /* Inter is loaded by next/font in app/layout.tsx and exposed as --font-inter. */
+  --font-sans: var(--font-inter), system-ui, sans-serif;
+  /* Tailwind v4 ignores ringColor.DEFAULT from the JS config; primary blue. */
+  --default-ring-color: #1d4ed8;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  /* Tailwind v4 ignores borderColor.DEFAULT from the JS config; line colour. */
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: #e5e5e5;
   }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
 }
