@@ -33,9 +33,32 @@ export class LeadsController {
   @Post()
   async create(
     @NestRequest() req: any,
-    @Body() body: { name: string; email?: string; phone?: string; source?: string }
+    @Body() body: {
+      name: string;
+      email?: string;
+      phone?: string;
+      source?: string;
+      gstin?: string;
+      owner_id?: string;
+    }
   ) {
     return this.leads.createLead(req.tenantId, body);
+  }
+
+  @Get('check-duplicates')
+  async checkDuplicates(
+    @NestRequest() req: any,
+    @Query('phone') phone?: string,
+    @Query('email') email?: string,
+    @Query('gstin') gstin?: string
+  ) {
+    const duplicates = await this.leads.getDuplicates(
+      req.tenantId,
+      phone,
+      email,
+      gstin
+    );
+    return { duplicates };
   }
 
   @Get(':id')
