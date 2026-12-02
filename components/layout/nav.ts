@@ -26,7 +26,7 @@ export const navGroups: NavGroup[] = [
     title: 'Workspace',
     items: [
       { label: 'Feed', href: '/feed', icon: Home },
-      { label: 'Messenger', href: '/messenger', icon: MessageCircle, badge: 12 },
+      { label: 'Messenger', href: '/messenger', icon: MessageCircle, badge: 12, built: true },
       { label: 'Meetings', href: '/meetings', icon: Video },
       { label: 'Calendar', href: '/calendar', icon: Calendar, badge: 4 },
       { label: 'Drive', href: '/drive', icon: Folder },
