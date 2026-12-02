@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 
-// Leads is the first built screen; it becomes the Feed/dashboard later.
+// For now, redirect to sign-up. Later, check auth and redirect to dashboard.
 export default function Home() {
-  redirect('/leads');
+  redirect('/signup');
 }
