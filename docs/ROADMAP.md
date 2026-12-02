@@ -76,12 +76,14 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - GST quotes and invoices: CGST+SGST or IGST by place of supply, consecutive numbers per financial year (max 16 characters), PDF, payment link (CRM-11).
 - Sales dashboard whose numbers match the list views (CRM-17).
 
-**In progress (Phase 2 / Leads):**
-- ✅ Database: Added phone_normalized, email_lower, gstin, owner_id fields with indexes
-- ✅ API: Service layer normalizes fields; getDuplicates() endpoint working
-- ✅ UI: Rebuilt from design with tabs, bulk actions bar, selection, improved table
-- ⬜ Next: Filtering (status, source, owner, date range), saved views
-- ⬜ Then: Bulk operations (assign, change status, delete), assignment rules, convert to deal
+**Phase 2 / Leads — in progress:**
+- ✅ Database: Added phone_normalized, email_lower, gstin, owner_id; indexes on all; view for duplicates
+- ✅ API: Service normalizes; getDuplicates() endpoint; full CRUD with new fields
+- ✅ UI: Design rebuild with tabs, selection checkboxes, improved table, date formatting
+- ✅ Filtering: Search (name/email/phone), status/source dropdowns, owner (assigned/unassigned), date range
+- ✅ Bulk operations: Change status, Delete (with confirmation); Assign/Convert stubs
+- ⬜ Next: Assignment rules (CRM-04), Lead conversion (CRM-05)
+- ⬜ Then: Saved views, Excel import (needs Redis), Sales dashboard
 
 **Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard matches the lists.
 
