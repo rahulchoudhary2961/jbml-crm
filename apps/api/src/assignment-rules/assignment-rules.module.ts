@@ -1,0 +1,11 @@
+import { Module } from '@nestjs/common';
+import { AssignmentRulesController } from './assignment-rules.controller.js';
+import { AssignmentRulesService } from './assignment-rules.service.js';
+import { DatabaseModule } from '../database/database.module.js';
+
+@Module({
+  imports: [DatabaseModule],
+  controllers: [AssignmentRulesController],
+  providers: [AssignmentRulesService],
+})
+export class AssignmentRulesModule {}

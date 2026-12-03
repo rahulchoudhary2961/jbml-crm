@@ -10,6 +10,7 @@ import { ContactsModule } from './contacts/contacts.module.js';
 import { ProductsModule } from './products/products.module.js';
 import { InvoicesModule } from './invoices/invoices.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
+import { AssignmentRulesModule } from './assignment-rules/assignment-rules.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -31,6 +32,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ProductsModule,
     InvoicesModule,
     DashboardModule,
+    AssignmentRulesModule,
   ],
   controllers: [AppController],
   providers: [AppService],
