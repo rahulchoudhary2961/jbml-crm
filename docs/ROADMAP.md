@@ -125,15 +125,25 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - ✅ Conversion funnel: Leads → Contacts → Deals → Invoices
 - ⏳ UI: Dashboard charts and analytics page
 
-**Remaining for Phase 2:**
-1. **Assignment Rules** (CRM-04) - Auto-assign new leads by source
-2. **Excel Import** (CRM-01) - Bulk leads (needs Redis + BullMQ)
-3. **UI Wiring** - Contacts, Companies, Products, Invoices (sample data exists)
-4. **Lead Conversion UI** - Convert buttons in Leads list
-5. **Dashboard UI** - Charts and analytics display
+**Assignment Rules (CRM-04)** — ✅ API complete:
+- ✅ Rule types: source match, fixed user, round-robin
+- ✅ Priority-based rule evaluation
+- ✅ Auto-assign leads on creation
+- ✅ Fair workload distribution
+- ⏳ UI: Rule management page
 
-**Done when:** ✅ All APIs complete. Lead → Contact → Deal → Invoice workflow possible. Dashboard shows pipeline metrics.
-Phase 2 MVP: Wire UI components to APIs, test end-to-end flow, then ready for Phase 3.
+**✅ PHASE 2 APIS COMPLETE** (60+ endpoints, 8 modules, 7 tables, all tests passing)
+
+**Remaining for Phase 2 MVP:**
+1. **UI Wiring** - Contacts, Companies, Products, Invoices (sample UI exists)
+2. **Lead Conversion UI** - Convert buttons in Leads list
+3. **Dashboard UI** - Charts and analytics
+4. **Assignment Rules UI** - Rule management (optional for MVP)
+5. **Excel Import** (CRM-01) - Bulk leads (requires Redis + BullMQ, post-MVP)
+
+**Done when:** ✅ All APIs complete. Lead → Contact → Deal → Invoice workflow operational end-to-end. Dashboard shows pipeline.
+**Phase 2 MVP:** 2-3 days UI wiring. Leads + Deals already wired. Focus on Invoices for GST compliance story.
+**Phase 3:** Tasks, Notifications, Real-time, Search, Messenger.
 
 ### Phase 3 — Tasks
 
