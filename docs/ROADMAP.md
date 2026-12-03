@@ -90,11 +90,18 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - ✅ UI: Kanban board connected to API; create deals, move between stages, search
 - ⏳ Still needed: Drag-drop (MVP has quick buttons), deal detail page, activity timeline
 
-**Next phase (Phase 2 completion):**
-- Contacts & Companies tables (for lead conversion)
-- Products table (for invoicing)
-- Quotes & Invoices (GST-compliant with CGST/SGST/IGST)
-- Sales Dashboard (CRM-17)
+**Contacts & Companies (CRM-08)** — ✅ API complete:
+- ✅ Database: companies, contacts tables with phone/email normalization
+- ✅ API: Full CRUD endpoints for contacts and companies
+- ⏳ UI: Web components for listing and creating
+
+**Remaining for Phase 2 (lead → invoice flow):**
+1. **Products** (CRM-09) - SKU, HSN/SAC, GST rate
+2. **Quotes & Invoices** (CRM-11) - GST-compliant (CGST/SGST/IGST), PDF, payment link
+3. **Sales Dashboard** (CRM-17) - Analytics view matching lists
+4. **Lead Conversion** (CRM-05) - Convert to contact/company/deal
+5. **Assignment Rules** (CRM-04) - Auto-assign leads
+6. **Excel Import** (CRM-01) - Needs Redis setup
 
 **Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard matches the lists.
 
