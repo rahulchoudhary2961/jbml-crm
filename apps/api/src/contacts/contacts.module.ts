@@ -1,0 +1,13 @@
+import { Module } from '@nestjs/common';
+import { ContactsController } from './contacts.controller.js';
+import { ContactsService } from './contacts.service.js';
+import { CompaniesController } from './companies.controller.js';
+import { CompaniesService } from './companies.service.js';
+import { DatabaseModule } from '../database/database.module.js';
+
+@Module({
+  imports: [DatabaseModule],
+  controllers: [ContactsController, CompaniesController],
+  providers: [ContactsService, CompaniesService],
+})
+export class ContactsModule {}

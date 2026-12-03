@@ -6,6 +6,7 @@ import { DatabaseModule } from './database/database.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { LeadsModule } from './leads/leads.module.js';
 import { DealsModule } from './deals/deals.module.js';
+import { ContactsModule } from './contacts/contacts.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -23,6 +24,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AuthModule,
     LeadsModule,
     DealsModule,
+    ContactsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
