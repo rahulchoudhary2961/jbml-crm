@@ -1,27 +1,96 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Button, KpiTile, Card } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { formatCompactINR, formatINR } from '@/lib/format';
-import { invoices, invoiceStats, type Invoice, type InvoiceStatus } from './invoices-data';
 
-const statusColors: Record<InvoiceStatus, string> = {
-  Draft: 'bg-surface-muted text-ink-500',
-  Sent: 'bg-info-subtle text-info-strong',
-  Paid: 'bg-success-subtle text-success-strong',
-  Overdue: 'bg-danger-subtle text-danger-strong',
-  'Partly paid': 'bg-warning-subtle text-warning-strong',
+const statusColors: Record<string, string> = {
+  draft: 'bg-surface-muted text-ink-500',
+  sent: 'bg-info-subtle text-info-strong',
+  paid: 'bg-success-subtle text-success-strong',
+  overdue: 'bg-danger-subtle text-danger-strong',
+  partial: 'bg-warning-subtle text-warning-strong',
 };
+
+interface LineItem {
+  id: string;
+  description: string;
+  quantity: number;
+  unit_price_in_paise: number;
+  gst_rate: number;
+  line_total_in_paise: number;
+}
+
+interface Invoice {
+  id: string;
+  invoice_number: string;
+  invoice_date: string;
+  due_date: string;
+  status: string;
+  total_in_paise: number;
+  cgst_amount_in_paise: number;
+  sgst_amount_in_paise: number;
+  igst_amount_in_paise: number;
+  subtotal_in_paise: number;
+  payment_status: string;
+  paid_amount_in_paise: number;
+  line_items?: LineItem[];
+}
 
 export function InvoicesView() {
   const [tab, setTab] = useState<'invoices' | 'quotes' | 'payments' | 'recurring'>(
     'invoices',
   );
-  const [selectedId, setSelectedId] = useState<string | null>(invoices[0].id);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [stats, setStats] = useState({
+    outstanding: { value: 0, count: 0 },
+    overdue: { value: 0, count: 0, oldestDays: 0 },
+    paidThisMonth: { value: 0, count: 0 },
+    avgTimeToPay: 0,
+    avgTimeToPayChange: 0,
+  });
 
-  const selectedInvoice = invoices.find((inv) => inv.id === selectedId);
-  const stats = invoiceStats;
+  useEffect(() => {
+    const fetchInvoices = async () => {
+      try {
+        const res = await fetch('/api/invoices?type=invoice', {
+          headers: { 'X-Tenant-ID': localStorage.getItem('tenantId') || '' },
+        });
+        const data = await res.json();
+        setInvoices(data.invoices || []);
+        if (data.invoices?.length > 0) {
+          setSelectedId(data.invoices[0].id);
+        }
+      } catch (error) {
+        console.error('Failed to fetch invoices:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchInvoices();
+  }, []);
+
+  useEffect(() => {
+    const fetchSelected = async () => {
+      if (!selectedId) return;
+      try {
+        const res = await fetch(`/api/invoices/${selectedId}`, {
+          headers: { 'X-Tenant-ID': localStorage.getItem('tenantId') || '' },
+        });
+        const data = await res.json();
+        setSelectedInvoice(data);
+      } catch (error) {
+        console.error('Failed to fetch invoice:', error);
+      }
+    };
+
+    fetchSelected();
+  }, [selectedId]);
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
@@ -41,20 +110,26 @@ export function InvoicesView() {
       {/* KPI Cards */}
       {tab === 'invoices' && (
         <div className="grid grid-cols-4 gap-3">
-          <KpiTile label="Outstanding" value={formatCompactINR(stats.outstanding.value)} delta={`${stats.outstanding.count} invoices`} />
+          <KpiTile
+            label="Outstanding"
+            value={formatCompactINR(stats.outstanding.value)}
+            delta={`${stats.outstanding.count} invoices`}
+          />
           <KpiTile
             label="Overdue"
             value={formatCompactINR(stats.overdue.value)}
-            delta={`${stats.overdue.count} invoices · oldest ${stats.overdue.oldestDays} days`}
+            delta={`${stats.overdue.count} invoices`}
             sentiment="negative"
           />
-          <KpiTile label="Paid this month" value={formatCompactINR(stats.paidThisMonth.value)} delta={`${stats.paidThisMonth.count} invoices`} />
           <KpiTile
-            label="Average time to pay"
-            value={`${stats.avgTimeToPay} days`}
-            delta={`down from ${stats.avgTimeToPay + Math.abs(stats.avgTimeToPayChange)} days`}
-            trend="down"
-            sentiment="positive"
+            label="Paid this month"
+            value={formatCompactINR(stats.paidThisMonth.value)}
+            delta={`${stats.paidThisMonth.count} invoices`}
+          />
+          <KpiTile
+            label="Total Revenue"
+            value={formatCompactINR(invoices.reduce((sum, inv) => sum + (inv.total_in_paise || 0), 0))}
+            delta={`${invoices.length} invoices`}
           />
         </div>
       )}
@@ -80,113 +155,107 @@ export function InvoicesView() {
         <div className="flex gap-4">
           {/* Table */}
           <div className="flex-1 overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-surface-subtle text-ink-500">
-                <tr>
-                  <th className="p-3 text-left">Invoice</th>
-                  <th className="p-3 text-left">Client</th>
-                  <th className="p-3 text-left">Due</th>
-                  <th className="p-3 text-right">Amount</th>
-                  <th className="p-3 text-left">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {invoices.map((invoice) => (
-                  <tr
-                    key={invoice.id}
-                    onClick={() => setSelectedId(invoice.id)}
-                    className={cn(
-                      'cursor-pointer hover:bg-surface-hover',
-                      selectedId === invoice.id && 'bg-primary-faint',
-                    )}
-                  >
-                    <td className="whitespace-nowrap p-3">
-                      <p className="font-semibold text-ink">{invoice.number}</p>
-                      <p className="text-xs text-ink-500">Issued {invoice.issuedDate}</p>
-                    </td>
-                    <td className="p-3 text-ink-700">{invoice.client}</td>
-                    <td className="whitespace-nowrap p-3 text-ink-700">
-                      {invoice.dueDate}
-                    </td>
-                    <td className="whitespace-nowrap p-3 text-right font-semibold text-ink">
-                      {formatINR(invoice.amount)}
-                    </td>
-                    <td className="p-3">
-                      <div>
+            {loading ? (
+              <p className="p-4 text-ink-500">Loading invoices...</p>
+            ) : invoices.length === 0 ? (
+              <p className="p-4 text-ink-500">No invoices yet. Create one to get started.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-surface-subtle text-ink-500">
+                  <tr>
+                    <th className="p-3 text-left">Invoice</th>
+                    <th className="p-3 text-left">Date</th>
+                    <th className="p-3 text-left">Due</th>
+                    <th className="p-3 text-right">Amount</th>
+                    <th className="p-3 text-left">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {invoices.map((invoice) => (
+                    <tr
+                      key={invoice.id}
+                      onClick={() => setSelectedId(invoice.id)}
+                      className={cn(
+                        'cursor-pointer hover:bg-surface-hover',
+                        selectedId === invoice.id && 'bg-primary-faint',
+                      )}
+                    >
+                      <td className="whitespace-nowrap p-3">
+                        <p className="font-semibold text-ink">{invoice.invoice_number}</p>
+                      </td>
+                      <td className="p-3 text-ink-700">
+                        {invoice.invoice_date ? new Date(invoice.invoice_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                      </td>
+                      <td className="whitespace-nowrap p-3 text-ink-700">
+                        {invoice.due_date ? new Date(invoice.due_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                      </td>
+                      <td className="whitespace-nowrap p-3 text-right font-semibold text-ink">
+                        {formatINR(invoice.total_in_paise / 100)}
+                      </td>
+                      <td className="p-3">
                         <span
                           className={cn(
-                            'inline-block rounded-full px-2 py-0.5 text-xs font-medium',
-                            statusColors[invoice.status],
+                            'inline-block rounded-full px-2 py-0.5 text-xs font-medium capitalize',
+                            statusColors[invoice.status] || 'bg-surface-muted text-ink-500',
                           )}
                         >
                           {invoice.status}
                         </span>
-                        {invoice.statusDetail && (
-                          <p className="mt-1 text-xs text-ink-500">
-                            {invoice.statusDetail}
-                          </p>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
 
           {/* Right panel: invoice preview */}
           {selectedInvoice && (
             <div className="w-80 rounded-lg border border-line bg-surface-subtle p-4">
               {/* Header */}
-              <div className="mb-4 flex items-center gap-3 border-b border-line pb-4">
-                <div className="flex h-10 w-10 items-center justify-center rounded bg-surface text-xs font-semibold text-ink-500">
-                  [Logo]
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold">{selectedInvoice.companyName}</h2>
-                  <p className="text-xs text-ink-500">
-                    {selectedInvoice.companyAddress} · {selectedInvoice.companyGSTIN}
-                  </p>
-                </div>
+              <div className="mb-4 border-b border-line pb-4">
+                <h2 className="text-sm font-semibold">Invoice Details</h2>
               </div>
 
               {/* Invoice details */}
               <div className="mb-4 space-y-2 text-sm">
                 <div>
                   <p className="text-xs text-ink-500">Invoice number</p>
-                  <p className="font-semibold">{selectedInvoice.number}</p>
+                  <p className="font-semibold">{selectedInvoice.invoice_number}</p>
                 </div>
                 <div>
                   <p className="text-xs text-ink-500">Issued date</p>
-                  <p className="font-semibold">{selectedInvoice.issuedDate} 2026</p>
+                  <p className="font-semibold">
+                    {selectedInvoice.invoice_date ? new Date(selectedInvoice.invoice_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+                  </p>
                 </div>
-              </div>
-
-              {/* Bill to */}
-              <div className="mb-4 border-t border-line pt-4">
-                <p className="text-xs text-ink-500">Bill to</p>
-                <p className="font-semibold text-ink">{selectedInvoice.billedTo}</p>
-                <p className="text-xs text-ink-500">
-                  {selectedInvoice.billedToAddress} · {selectedInvoice.billedToGSTIN}
-                </p>
+                {selectedInvoice.due_date && (
+                  <div>
+                    <p className="text-xs text-ink-500">Due date</p>
+                    <p className="font-semibold">
+                      {new Date(selectedInvoice.due_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Line items */}
-              {selectedInvoice.lineItems && selectedInvoice.lineItems.length > 0 && (
+              {selectedInvoice.line_items && selectedInvoice.line_items.length > 0 && (
                 <div className="mb-4 border-t border-line pt-4">
+                  <p className="mb-2 text-xs font-semibold text-ink-500">Line items</p>
                   <div className="space-y-2 text-xs">
-                    {selectedInvoice.lineItems.map((item, i) => (
-                      <div key={i} className="flex items-start justify-between">
+                    {selectedInvoice.line_items.map((item) => (
+                      <div key={item.id} className="flex items-start justify-between">
                         <div className="flex-1">
                           <p className="font-medium text-ink">{item.description}</p>
                           {item.quantity > 0 && (
                             <p className="text-ink-500">
-                              {item.quantity} {item.unit} × ₹{item.rate}
+                              {item.quantity} × ₹{formatINR(item.unit_price_in_paise / 100)}
                             </p>
                           )}
                         </div>
                         <p className="text-right font-medium text-ink">
-                          {formatCompactINR(item.amount)}
+                          {formatINR(item.line_total_in_paise / 100)}
                         </p>
                       </div>
                     ))}
@@ -196,43 +265,61 @@ export function InvoicesView() {
 
               {/* Totals */}
               <div className="mb-4 border-t border-line pt-4 text-sm">
-                {selectedInvoice.discount && selectedInvoice.discount > 0 && (
-                  <div className="mb-2 flex justify-between text-ink-500">
-                    <span>Discount 5%</span>
-                    <span>−{formatCompactINR(selectedInvoice.discount)}</span>
-                  </div>
-                )}
-                {selectedInvoice.taxableValue && (
+                <div className="mb-2 flex justify-between text-ink-700">
+                  <span>Subtotal</span>
+                  <span>{formatINR(selectedInvoice.subtotal_in_paise / 100)}</span>
+                </div>
+                {(selectedInvoice.cgst_amount_in_paise || 0) > 0 && (
                   <div className="mb-2 flex justify-between text-ink-700">
-                    <span>Taxable value</span>
-                    <span>{formatCompactINR(selectedInvoice.taxableValue)}</span>
+                    <span>CGST</span>
+                    <span>{formatINR(selectedInvoice.cgst_amount_in_paise / 100)}</span>
                   </div>
                 )}
-                {selectedInvoice.taxRate && selectedInvoice.taxableValue && (
-                  <div className="mb-3 flex justify-between border-t border-line pt-2 text-ink-700">
-                    <span>IGST {selectedInvoice.taxRate}%</span>
-                    <span>
-                      {formatCompactINR(
-                        (selectedInvoice.taxableValue * selectedInvoice.taxRate) / 100,
-                      )}
-                    </span>
+                {(selectedInvoice.sgst_amount_in_paise || 0) > 0 && (
+                  <div className="mb-2 flex justify-between text-ink-700">
+                    <span>SGST</span>
+                    <span>{formatINR(selectedInvoice.sgst_amount_in_paise / 100)}</span>
+                  </div>
+                )}
+                {(selectedInvoice.igst_amount_in_paise || 0) > 0 && (
+                  <div className="mb-2 flex justify-between text-ink-700">
+                    <span>IGST</span>
+                    <span>{formatINR(selectedInvoice.igst_amount_in_paise / 100)}</span>
                   </div>
                 )}
                 <div className="flex justify-between border-t border-line pt-2 font-semibold text-ink">
                   <span>Total</span>
-                  <span>{formatINR(selectedInvoice.amount)}</span>
+                  <span>{formatINR(selectedInvoice.total_in_paise / 100)}</span>
                 </div>
               </div>
 
               {/* Payment section */}
               <div className="mb-4 border-t border-line pt-4">
-                <p className="text-xs font-semibold text-ink-500">Pay online</p>
-                <p className="mt-1 font-semibold text-ink">
-                  {formatINR(selectedInvoice.amount)}
-                </p>
-                <p className="text-xs text-ink-500">
-                  UPI, cards or net banking · your-domain/pay/{selectedInvoice.number.split('-')[2]}
-                </p>
+                <p className="text-xs font-semibold text-ink-500">Payment</p>
+                <div className="mt-2 flex items-center justify-between">
+                  <div>
+                    <p className="text-xs text-ink-500">Paid</p>
+                    <p className="font-semibold text-ink">
+                      {formatINR(selectedInvoice.paid_amount_in_paise / 100)}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-ink-500">Pending</p>
+                    <p className="font-semibold text-ink">
+                      {formatINR((selectedInvoice.total_in_paise - selectedInvoice.paid_amount_in_paise) / 100)}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-2">
+                  <span
+                    className={cn(
+                      'inline-block rounded-full px-2 py-0.5 text-xs font-medium capitalize',
+                      statusColors[selectedInvoice.payment_status] || 'bg-surface-muted text-ink-500',
+                    )}
+                  >
+                    {selectedInvoice.payment_status}
+                  </span>
+                </div>
               </div>
 
               {/* Action buttons */}
@@ -243,18 +330,14 @@ export function InvoicesView() {
                 <Button size="sm" className="w-full">
                   Send by email
                 </Button>
-                <Button size="sm" className="w-full" disabled title="Download needs PDF generation backend">
-                  Download PDF
-                </Button>
-                <Button size="sm" className="w-full" disabled title="Recording payments needs backend">
+                <Button size="sm" className="w-full">
                   Record payment
                 </Button>
               </div>
 
               {/* Footer */}
               <p className="mt-4 text-xs text-ink-500">
-                When the payment arrives, the invoice is marked paid and the deal moves to
-                Won automatically.
+                GST-compliant invoice. Mark as paid to move deal to Won.
               </p>
             </div>
           )}
