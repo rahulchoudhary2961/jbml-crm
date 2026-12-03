@@ -11,12 +11,16 @@ import {
   Request as NestRequest,
 } from '@nestjs/common';
 import { LeadsService } from './leads.service.js';
+import { LeadConversionService } from './lead-conversion.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 
 @Controller('leads')
 @UseGuards(AuthGuard)
 export class LeadsController {
-  constructor(private leads: LeadsService) {}
+  constructor(
+    private leads: LeadsService,
+    private conversion: LeadConversionService
+  ) {}
 
   @Get()
   async list(
@@ -79,5 +83,37 @@ export class LeadsController {
   async delete(@NestRequest() req: any, @Param('id') id: string) {
     const deleted = await this.leads.deleteLead(req.tenantId, id);
     return { deleted };
+  }
+
+  @Post(':id/convert-to-contact')
+  async convertToContact(
+    @NestRequest() req: any,
+    @Param('id') leadId: string,
+    @Body() body: any
+  ) {
+    return this.conversion.convertLeadToContact(req.tenantId, leadId, body);
+  }
+
+  @Post(':id/convert-to-deal')
+  async convertToDeal(
+    @NestRequest() req: any,
+    @Param('id') leadId: string,
+    @Body() body: any
+  ) {
+    return this.conversion.convertLeadToDeal(req.tenantId, leadId, body);
+  }
+
+  @Post(':id/convert-to-quote')
+  async convertToQuote(
+    @NestRequest() req: any,
+    @Param('id') leadId: string,
+    @Body() body: any
+  ) {
+    return this.conversion.convertLeadToQuote(req.tenantId, leadId, body);
+  }
+
+  @Get(':id/conversion-status')
+  async getConversionStatus(@NestRequest() req: any, @Param('id') leadId: string) {
+    return this.conversion.getLeadConversionStatus(req.tenantId, leadId);
   }
 }
