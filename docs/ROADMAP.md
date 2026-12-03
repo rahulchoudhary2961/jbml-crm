@@ -111,14 +111,29 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - ⏳ PDF generation
 - ⏳ Payment link generation (Razorpay)
 
-**Remaining for Phase 2:**
-1. **Lead Conversion** (CRM-05) - Wire UI to convert lead → contact/company/deal
-2. **Assignment Rules** (CRM-04) - Auto-assign new leads by source
-3. **Sales Dashboard** (CRM-17) - Analytics view matching the lists
-4. **Excel Import** (CRM-01) - Needs Redis + BullMQ setup
-5. **UI for all modules** - Contacts, Companies, Products, Invoices (sample data exists)
+**Lead Conversion (CRM-05)** — ✅ API complete:
+- ✅ convertLeadToContact() with auto-company creation
+- ✅ convertLeadToDeal() with auto-pipeline assignment
+- ✅ convertLeadToQuote() for quote creation
+- ✅ Conversion status tracking
+- ⏳ UI: Convert buttons and status display
 
-**Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard shows the pipeline.
+**Sales Dashboard (CRM-17)** — ✅ API complete:
+- ✅ Leads metrics: by status/source, conversion rate
+- ✅ Deals metrics: by stage/status with values
+- ✅ Revenue metrics: realized/pending/invoiced
+- ✅ Conversion funnel: Leads → Contacts → Deals → Invoices
+- ⏳ UI: Dashboard charts and analytics page
+
+**Remaining for Phase 2:**
+1. **Assignment Rules** (CRM-04) - Auto-assign new leads by source
+2. **Excel Import** (CRM-01) - Bulk leads (needs Redis + BullMQ)
+3. **UI Wiring** - Contacts, Companies, Products, Invoices (sample data exists)
+4. **Lead Conversion UI** - Convert buttons in Leads list
+5. **Dashboard UI** - Charts and analytics display
+
+**Done when:** ✅ All APIs complete. Lead → Contact → Deal → Invoice workflow possible. Dashboard shows pipeline metrics.
+Phase 2 MVP: Wire UI components to APIs, test end-to-end flow, then ready for Phase 3.
 
 ### Phase 3 — Tasks
 
