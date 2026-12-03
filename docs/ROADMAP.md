@@ -76,19 +76,25 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - GST quotes and invoices: CGST+SGST or IGST by place of supply, consecutive numbers per financial year (max 16 characters), PDF, payment link (CRM-11).
 - Sales dashboard whose numbers match the list views (CRM-17).
 
-**Phase 2 progress:**
+**Phase 2 progress (session complete):**
 
-**Leads (CRM-01, CRM-03)** — ✅ Largely complete:
+**Leads (CRM-01, CRM-03)** — ✅ Feature-complete:
 - ✅ Database: phone_normalized, email_lower, gstin, owner_id with indexes; duplicates view
 - ✅ API: Full CRUD with field normalization; getDuplicates() endpoint
 - ✅ UI: Tabs, filters (search/status/source/owner/dates), bulk operations (status/delete)
-- ⏳ Still needed: Assignment rules (CRM-04), Lead conversion (CRM-05), Excel import
+- ⏳ Still needed: Assignment rules (CRM-04), Lead conversion (CRM-05), Excel import (needs Redis)
 
-**Deals (CRM-06, CRM-07)** — 🏗️ Foundation laid:
-- ✅ Database: pipelines, pipeline_stages, deals, deal_activities tables with RLS
-- ✅ API: Full CRUD for deals; getPipelines(), getPipelineWithStages(), getDealsByPipeline()
-- ✅ Default pipeline created with 5 stages (Prospect → Closed Won)
-- ⏳ Next: Wire UI to API (kanban board, list view, move between stages)
+**Deals (CRM-06, CRM-07)** — ✅ Wired and working:
+- ✅ Database: pipelines, pipeline_stages, deals, deal_activities with RLS; default pipeline + 5 stages
+- ✅ API: Full CRUD; getPipelines(), getPipelineWithStages(), getDealsByPipeline()
+- ✅ UI: Kanban board connected to API; create deals, move between stages, search
+- ⏳ Still needed: Drag-drop (MVP has quick buttons), deal detail page, activity timeline
+
+**Next phase (Phase 2 completion):**
+- Contacts & Companies tables (for lead conversion)
+- Products table (for invoicing)
+- Quotes & Invoices (GST-compliant with CGST/SGST/IGST)
+- Sales Dashboard (CRM-17)
 
 **Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard matches the lists.
 
