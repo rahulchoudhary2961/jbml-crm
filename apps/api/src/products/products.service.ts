@@ -1,0 +1,137 @@
+import { Injectable } from '@nestjs/common';
+import { DatabaseService } from '../database/database.service.js';
+
+@Injectable()
+export class ProductsService {
+  constructor(private db: DatabaseService) {}
+
+  async getProducts(tenantId: string, { skip = 0, take = 50 } = {}) {
+    const result = await this.db.query(
+      `SELECT id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at
+       FROM products WHERE tenant_id = $1 AND is_active = true
+       ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+      [tenantId, take, skip],
+      { tenantId }
+    );
+
+    const countResult = await this.db.query(
+      `SELECT COUNT(*) as count FROM products WHERE tenant_id = $1 AND is_active = true`,
+      [tenantId],
+      { tenantId }
+    );
+
+    return {
+      products: result.rows.map(p => ({
+        ...p,
+        price_in_rupees: (parseInt(p.price_in_paise) / 100).toFixed(2),
+      })),
+      total: parseInt(countResult.rows[0].count),
+    };
+  }
+
+  async createProduct(
+    tenantId: string,
+    data: {
+      name: string;
+      description?: string;
+      sku: string;
+      hsn_sac_code?: string;
+      gst_rate: number;
+      price_in_paise: number;
+      unit?: string;
+    }
+  ) {
+    const result = await this.db.query(
+      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at`,
+      [
+        tenantId,
+        data.name,
+        data.description || null,
+        data.sku,
+        data.hsn_sac_code || null,
+        data.gst_rate,
+        data.price_in_paise,
+        data.unit || 'piece',
+      ],
+      { tenantId }
+    );
+
+    const product = result.rows[0];
+    return {
+      ...product,
+      price_in_rupees: (parseInt(product.price_in_paise) / 100).toFixed(2),
+    };
+  }
+
+  async getProduct(tenantId: string, productId: string) {
+    const result = await this.db.query(
+      `SELECT id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at
+       FROM products WHERE id = $1`,
+      [productId],
+      { tenantId }
+    );
+
+    if (result.rows.length === 0) return null;
+    const product = result.rows[0];
+    return {
+      ...product,
+      price_in_rupees: (parseInt(product.price_in_paise) / 100).toFixed(2),
+    };
+  }
+
+  async updateProduct(
+    tenantId: string,
+    productId: string,
+    data: Partial<{
+      name: string;
+      description: string;
+      sku: string;
+      hsn_sac_code: string;
+      gst_rate: number;
+      price_in_paise: number;
+      unit: string;
+      is_active: boolean;
+    }>
+  ) {
+    const fields = [];
+    const values = [productId];
+    let paramCount = 2;
+
+    Object.entries(data).forEach(([key, value]) => {
+      if (value !== undefined) {
+        fields.push(`${key} = $${paramCount++}`);
+        values.push(value);
+      }
+    });
+
+    if (fields.length === 0) {
+      return this.getProduct(tenantId, productId);
+    }
+
+    const result = await this.db.query(
+      `UPDATE products SET ${fields.join(', ')}, updated_at = now() WHERE id = $1
+       RETURNING id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at`,
+      values,
+      { tenantId }
+    );
+
+    if (result.rows.length === 0) return null;
+    const product = result.rows[0];
+    return {
+      ...product,
+      price_in_rupees: (parseInt(product.price_in_paise) / 100).toFixed(2),
+    };
+  }
+
+  async deleteProduct(tenantId: string, productId: string) {
+    const result = await this.db.query(
+      `UPDATE products SET is_active = false, updated_at = now() WHERE id = $1 RETURNING id`,
+      [productId],
+      { tenantId }
+    );
+
+    return result.rows.length > 0;
+  }
+}
