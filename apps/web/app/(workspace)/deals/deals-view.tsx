@@ -1,218 +1,342 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
-import { Avatar, Button } from '@/components/ui';
-import { cn } from '@/components/ui/cn';
-import { formatCompactINR, formatINR } from '@/lib/format';
-import { PIPELINE, deals as initialDeals, stages, type Deal, type StageId, type TagTone } from './deals-data';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { Button, Card } from '@/components/ui';
 
-const tagClass: Record<TagTone, string> = {
-  info: 'bg-info-subtle text-info-strong',
-  success: 'bg-success-subtle text-success-strong',
-  ai: 'bg-ai-subtle text-ai-text',
-};
+interface Pipeline {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
 
-const stageName = (id: StageId) => stages.find((s) => s.id === id)?.name ?? id;
+interface Stage {
+  id: string;
+  name: string;
+  position: number;
+}
+
+interface Deal {
+  id: string;
+  name: string;
+  stage_id: string;
+  value?: number;
+  win_probability?: number;
+  owner_id?: string;
+  status: string;
+  created_at: string;
+}
+
+interface PipelineWithStages extends Pipeline {
+  stages: Stage[];
+}
 
 export function DealsView() {
-  const [deals, setDeals] = useState<Deal[]>(initialDeals);
+  const router = useRouter();
+  const [pipelines, setPipelines] = useState<Pipeline[]>([]);
+  const [currentPipeline, setCurrentPipeline] = useState<PipelineWithStages | null>(null);
+  const [deals, setDeals] = useState<Deal[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [showNewDealForm, setShowNewDealForm] = useState(false);
+  const [newDeal, setNewDeal] = useState({ name: '', value: '' });
+  const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState('');
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [overStage, setOverStage] = useState<StageId | null>(null);
-  const [announcement, setAnnouncement] = useState('');
 
-  const q = query.trim().toLowerCase();
-  const visible = useMemo(
-    () => deals.filter((d) => !q || `${d.title} ${d.company}`.toLowerCase().includes(q)),
-    [deals, q],
-  );
+  useEffect(() => {
+    fetchPipelines();
+  }, []);
 
-  const moveDeal = (id: string, to: StageId) => {
-    const deal = deals.find((d) => d.id === id);
-    if (!deal || deal.stage === to) return;
-    setDeals((prev) => prev.map((d) => (d.id === id ? { ...d, stage: to } : d)));
-    // The log of who moved a deal (CRM-06) needs the backend; for now the move is announced to screen readers.
-    setAnnouncement(`Moved ${deal.title} to ${stageName(to)}.`);
+  useEffect(() => {
+    if (currentPipeline) {
+      fetchDeals();
+    }
+  }, [currentPipeline]);
+
+  const fetchPipelines = async () => {
+    try {
+      setLoading(true);
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      if (!token || !tenantId) {
+        router.push('/signup');
+        return;
+      }
+
+      const response = await fetch('http://localhost:3001/deals/pipelines', {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'X-Tenant-ID': tenantId,
+        },
+      });
+
+      if (!response.ok) throw new Error('Failed to fetch pipelines');
+
+      const pipelinesList = await response.json();
+      setPipelines(pipelinesList);
+
+      const defaultPipeline = pipelinesList.find((p: Pipeline) => p.is_default) || pipelinesList[0];
+      if (defaultPipeline) {
+        await loadPipeline(defaultPipeline.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to fetch pipelines');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  // Stage totals count every deal in the stage, including the ones the sample list does not load.
-  const totals = stages.map((s) => {
-    const inStage = deals.filter((d) => d.stage === s.id);
-    return {
-      count: s.hiddenCount + inStage.length,
-      value: s.hiddenValue + inStage.reduce((sum, d) => sum + d.value, 0),
-    };
-  });
-  const open = totals.slice(0, -1);
-  const openCount = open.reduce((n, t) => n + t.count, 0);
-  const openValue = open.reduce((n, t) => n + t.value, 0);
-  const wonValue = totals[totals.length - 1].value;
+  const loadPipeline = async (pipelineId: string) => {
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      const response = await fetch(`http://localhost:3001/deals/pipelines/${pipelineId}`, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'X-Tenant-ID': tenantId,
+        },
+      });
+
+      if (!response.ok) throw new Error('Failed to load pipeline');
+
+      const pipeline = await response.json();
+      setCurrentPipeline(pipeline);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load pipeline');
+    }
+  };
+
+  const fetchDeals = async () => {
+    if (!currentPipeline) return;
+
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      const response = await fetch(`http://localhost:3001/deals/pipeline/${currentPipeline.id}`, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'X-Tenant-ID': tenantId,
+        },
+      });
+
+      if (!response.ok) throw new Error('Failed to fetch deals');
+
+      const dealsList = await response.json();
+      setDeals(dealsList);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to fetch deals');
+    }
+  };
+
+  const handleCreateDeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDeal.name.trim() || !currentPipeline) return;
+
+    setCreating(true);
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      const response = await fetch('http://localhost:3001/deals', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'X-Tenant-ID': tenantId,
+        },
+        body: JSON.stringify({
+          name: newDeal.name,
+          pipeline_id: currentPipeline.id,
+          value: newDeal.value ? parseInt(newDeal.value) * 100 : null,
+        }),
+      });
+
+      if (!response.ok) throw new Error('Failed to create deal');
+
+      setNewDeal({ name: '', value: '' });
+      setShowNewDealForm(false);
+      await fetchDeals();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create deal');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleMoveDeal = async (dealId: string, newStageId: string) => {
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId');
+
+      await fetch(`http://localhost:3001/deals/${dealId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'X-Tenant-ID': tenantId,
+        },
+        body: JSON.stringify({ stage_id: newStageId }),
+      });
+
+      await fetchDeals();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to move deal');
+    }
+  };
+
+  const getDealsByStage = (stageId: string): Deal[] => {
+    const q = query.trim().toLowerCase();
+    return deals.filter(d =>
+      d.stage_id === stageId && (!q || d.name.toLowerCase().includes(q))
+    );
+  };
+
+  const getTotalValue = (stageId: string): number => {
+    return getDealsByStage(stageId).reduce((sum, d) => sum + (d.value || 0), 0);
+  };
+
+  if (loading) {
+    return (
+      <div className=”mx-auto max-w-design”>
+        <div className=”text-center py-12”>
+          <p className=”text-ink-500”>Loading deals...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentPipeline) {
+    return (
+      <div className=”mx-auto max-w-design”>
+        <div className=”text-center py-12”>
+          <p className=”text-ink-500”>No pipelines available</p>
+        </div>
+      </div>
+    );
+  }
+
+  const totalValue = deals.reduce((sum, d) => sum + (d.value || 0), 0);
 
   return (
-    <div className="mx-auto flex max-w-design flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className=”mx-auto flex max-w-design flex-col gap-4”>
+      {/* Header */}
+      <div className=”flex flex-wrap items-start justify-between gap-3”>
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-3xl font-semibold">Deals</h1>
-            <label htmlFor="pipeline" className="sr-only">Pipeline</label>
-            <select
-              id="pipeline"
-              defaultValue={PIPELINE}
-              className="h-8 rounded-md border border-line bg-surface px-2 text-sm focus-visible:outline-none focus-visible:ring"
-            >
-              <option value={PIPELINE}>Pipeline: {PIPELINE}</option>
-            </select>
-          </div>
-          <p className="text-base text-ink-500">
-            {openCount} open deals · {formatCompactINR(openValue)} open · {formatCompactINR(wonValue)} won this month
+          <h1 className=”text-3xl font-semibold”>{currentPipeline.name}</h1>
+          <p className=”text-base text-ink-500”>
+            {deals.length} deals · ₹{(totalValue / 100).toLocaleString('en-IN')}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <div className="inline-flex overflow-hidden rounded-md border border-line text-base">
-            <button type="button" aria-pressed="true" className="h-9 bg-ink px-3 font-medium text-white">Kanban</button>
-            {['List', 'Forecast'].map((v) => (
-              <button key={v} type="button" disabled title={`${v} view is not built yet`} className="h-9 cursor-not-allowed px-3 text-ink-400">
-                {v}
-              </button>
-            ))}
-          </div>
-          <Button>Automation rules</Button>
-          <Button variant="primary">New deal</Button>
-        </div>
+        <Button variant=”primary” onClick={() => setShowNewDealForm(true)}>
+          New deal
+        </Button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex h-8 w-72 items-center gap-2 rounded-md border border-line bg-surface-subtle px-3 focus-within:ring">
-          <Search aria-hidden="true" size={14} className="shrink-0 text-ink-500" />
-          <label htmlFor="deal-search" className="sr-only">Search deals by name or company</label>
-          <input
-            id="deal-search"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search deals"
-            className="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm outline-none placeholder:text-ink-placeholder"
-          />
-        </div>
-        {query && (
-          <Button size="sm" variant="ghost" onClick={() => setQuery('')}>
-            Clear filters
-          </Button>
-        )}
-      </div>
-
-      <div role="status" aria-live="polite" className="sr-only">{announcement}</div>
-
-      {q && visible.length === 0 && (
-        <div className="rounded-lg border border-line bg-surface px-3 py-8 text-center">
-          <p className="text-md font-semibold">No deals match “{query}”</p>
-          <p className="mt-1 text-base text-ink-500">Try a different search, or clear it to see every deal.</p>
-          <Button className="mt-4" onClick={() => setQuery('')}>Clear filters</Button>
+      {error && (
+        <div className=”p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong”>
+          {error}
         </div>
       )}
 
-      <div className="grid grid-cols-[repeat(5,minmax(220px,1fr))] gap-3 overflow-x-auto pb-2">
-        {stages.map((stage, i) => {
-          const cards = visible.filter((d) => d.stage === stage.id);
-          const hiddenMore = stage.hiddenCount;
-          return (
-            <section
-              key={stage.id}
-              aria-labelledby={`stage-${stage.id}`}
-              onDragOver={(e) => {
-                if (!dragId) return;
-                e.preventDefault();
-                setOverStage(stage.id);
-              }}
-              onDragLeave={() => setOverStage((s) => (s === stage.id ? null : s))}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (dragId) moveDeal(dragId, stage.id);
-                setDragId(null);
-                setOverStage(null);
-              }}
-              className={cn(
-                'flex min-h-40 flex-col gap-2 rounded-lg border-t-2 bg-surface-subtle p-2',
-                stage.accent,
-                overStage === stage.id && 'ring',
-              )}
-            >
-              <header className="px-2 pt-1">
-                <div className="flex items-baseline justify-between">
-                  <h2 id={`stage-${stage.id}`} className="text-base font-semibold">{stage.name}</h2>
-                  <span className="text-sm text-ink-500">{totals[i].count}</span>
-                </div>
-                <p className="text-sm text-ink-500">{formatCompactINR(totals[i].value)}</p>
-              </header>
+      {/* Search */}
+      <input
+        type=”text”
+        placeholder=”Search deals...”
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className=”px-3 py-2 border border-line rounded text-sm w-72”
+      />
 
-              <ul className="flex flex-col gap-2">
-                {cards.map((deal) => (
-                  <li
-                    key={deal.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', deal.id);
-                      setDragId(deal.id);
-                    }}
-                    onDragEnd={() => {
-                      setDragId(null);
-                      setOverStage(null);
-                    }}
-                    className={cn(
-                      'cursor-grab rounded-lg border border-line bg-surface p-3 active:cursor-grabbing',
-                      dragId === deal.id && 'opacity-50',
-                    )}
-                  >
-                    <p className="text-base font-semibold">{deal.title}</p>
-                    <p className="text-sm text-ink-500">{deal.company}</p>
-                    <p className="mt-2 text-base font-semibold tabular-nums">{formatINR(deal.value)}</p>
-                    {deal.tag && (
-                      <p className={cn('mt-2 rounded px-2 py-0.5 text-xs font-medium', tagClass[deal.tag.tone])}>
-                        {deal.tag.text}
-                      </p>
-                    )}
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <Avatar size="sm" initials={deal.owner.initials} tone={deal.owner.tone} label={deal.owner.name} />
-                      <span className={cn('text-xs', deal.urgent ? 'text-danger-text' : 'text-ink-500')}>{deal.next}</span>
-                    </div>
-                    {/* Keyboard way to move a card: reveals itself when focused. */}
-                    <div className="sr-only focus-within:not-sr-only focus-within:mt-2">
-                      <label htmlFor={`move-${deal.id}`} className="text-xs text-ink-500">
-                        Move {deal.title} to stage
-                      </label>
-                      <select
-                        id={`move-${deal.id}`}
-                        value={deal.stage}
-                        onChange={(e) => moveDeal(deal.id, e.target.value as StageId)}
-                        className="mt-1 h-8 w-full rounded-md border border-line bg-surface px-2 text-sm focus-visible:outline-none focus-visible:ring"
-                      >
-                        {stages.map((s) => (
-                          <option key={s.id} value={s.id}>{s.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-
-              {!q && hiddenMore > 0 && (
-                <button
-                  type="button"
-                  aria-disabled="true"
-                  title="Loading more deals needs the backend"
-                  className="px-2 text-left text-sm text-primary"
-                >
-                  + {hiddenMore} more deals
-                </button>
-              )}
-              <Button className="w-full" aria-disabled="true" title="Adding deals needs the backend">
-                + Add deal
+      {/* New deal form */}
+      {showNewDealForm && (
+        <Card className=”p-4”>
+          <form onSubmit={handleCreateDeal} className=”space-y-3”>
+            <input
+              type=”text”
+              value={newDeal.name}
+              onChange={(e) => setNewDeal({ ...newDeal, name: e.target.value })}
+              placeholder=”Deal name *”
+              className=”w-full px-3 py-2 border border-line rounded text-sm”
+              required
+            />
+            <input
+              type=”number”
+              value={newDeal.value}
+              onChange={(e) => setNewDeal({ ...newDeal, value: e.target.value })}
+              placeholder=”Value (₹)”
+              className=”w-full px-3 py-2 border border-line rounded text-sm”
+            />
+            <div className=”flex gap-2”>
+              <Button type=”submit” variant=”primary” disabled={creating || !newDeal.name.trim()}>
+                {creating ? 'Creating...' : 'Create deal'}
               </Button>
-            </section>
-          );
-        })}
+              <Button type=”button” variant=”secondary” onClick={() => setShowNewDealForm(false)}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {/* Kanban board */}
+      <div className=”overflow-x-auto”>
+        <div className=”inline-flex gap-4 w-full pb-4” style={{ minWidth: 'min-content' }}>
+          {currentPipeline.stages.map(stage => {
+            const stageDeals = getDealsByStage(stage.id);
+            const stageValue = getTotalValue(stage.id);
+            return (
+              <div key={stage.id} className=”flex-shrink-0 w-80 bg-surface-subtle rounded-lg p-3”>
+                <div className=”mb-3”>
+                  <h3 className=”font-semibold text-sm”>{stage.name}</h3>
+                  <p className=”text-xs text-ink-500 mt-1”>
+                    {stageDeals.length} deals · ₹{(stageValue / 100).toLocaleString('en-IN')}
+                  </p>
+                </div>
+
+                <div className=”space-y-2”>
+                  {stageDeals.map(deal => (
+                    <Card key={deal.id} className=”p-3 cursor-pointer hover:shadow-md transition-shadow”>
+                      <p className=”font-medium text-sm text-ink”>{deal.name}</p>
+                      {deal.value && (
+                        <p className=”text-xs text-primary font-semibold mt-1”>
+                          ₹{(deal.value / 100).toLocaleString('en-IN')}
+                        </p>
+                      )}
+                      {deal.win_probability && (
+                        <p className=”text-xs text-ink-500 mt-1”>{deal.win_probability}% win</p>
+                      )}
+
+                      {/* Quick move buttons */}
+                      <div className=”flex gap-1 mt-2 flex-wrap”>
+                        {currentPipeline.stages
+                          .filter(s => s.id !== stage.id)
+                          .slice(0, 2)
+                          .map(nextStage => (
+                            <button
+                              key={nextStage.id}
+                              onClick={() => handleMoveDeal(deal.id, nextStage.id)}
+                              className=”text-xs px-2 py-1 bg-info-subtle text-info-strong rounded hover:bg-info-faint”
+                            >
+                              → {nextStage.name}
+                            </button>
+                          ))}
+                      </div>
+                    </Card>
+                  ))}
+
+                  {stageDeals.length === 0 && (
+                    <div className=”text-center py-8 text-ink-500 text-sm”>
+                      No deals
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
