@@ -95,15 +95,30 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - ✅ API: Full CRUD endpoints for contacts and companies
 - ⏳ UI: Web components for listing and creating
 
-**Remaining for Phase 2 (lead → invoice flow):**
-1. **Products** (CRM-09) - SKU, HSN/SAC, GST rate
-2. **Quotes & Invoices** (CRM-11) - GST-compliant (CGST/SGST/IGST), PDF, payment link
-3. **Sales Dashboard** (CRM-17) - Analytics view matching lists
-4. **Lead Conversion** (CRM-05) - Convert to contact/company/deal
-5. **Assignment Rules** (CRM-04) - Auto-assign leads
-6. **Excel Import** (CRM-01) - Needs Redis setup
+**Products (CRM-09)** — ✅ API complete:
+- ✅ Database: products table with SKU, HSN/SAC codes, GST rates
+- ✅ API: Full CRUD endpoints, soft-delete via is_active
+- ⏳ UI: Product catalog page
 
-**Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard matches the lists.
+**Quotes & Invoices (CRM-11)** — ✅ API complete:
+- ✅ Database: invoices, invoice_line_items, invoice_payments tables
+- ✅ GST compliance: CGST+SGST (same state) or IGST (inter-state)
+- ✅ Financial year auto-detection (Apr-Mar)
+- ✅ Automatic invoice numbering (YYYY/00001 format)
+- ✅ Payment tracking: partial and full payments
+- ✅ API: 7 endpoints covering quote/invoice CRUD, line items, payments
+- ⏳ UI: Invoice/Quote editor with line items
+- ⏳ PDF generation
+- ⏳ Payment link generation (Razorpay)
+
+**Remaining for Phase 2:**
+1. **Lead Conversion** (CRM-05) - Wire UI to convert lead → contact/company/deal
+2. **Assignment Rules** (CRM-04) - Auto-assign new leads by source
+3. **Sales Dashboard** (CRM-17) - Analytics view matching the lists
+4. **Excel Import** (CRM-01) - Needs Redis + BullMQ setup
+5. **UI for all modules** - Contacts, Companies, Products, Invoices (sample data exists)
+
+**Done when:** a lead can go from creation to a paid GST invoice, every step is saved and logged, and the dashboard shows the pipeline.
 
 ### Phase 3 — Tasks
 
