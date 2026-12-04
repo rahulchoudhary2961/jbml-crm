@@ -1,11 +1,15 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { Pool, PoolClient } from 'pg';
+import { Pool, PoolClient, types } from 'pg';
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private pool: Pool;
 
   async onModuleInit() {
+    types.setTypeParser(20, (value: string) => parseInt(value, 10));
+    types.setTypeParser(23, (value: string) => parseInt(value, 10));
+    types.setTypeParser(21, (value: string) => parseInt(value, 10));
+
     this.pool = new Pool({
       connectionString: process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm',
       max: 20,

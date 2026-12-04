@@ -222,6 +222,7 @@ export function AnalyticsView() {
             </>
           )}
           </div>
+      )}
 
       {/* Placeholder tabs */}
       {(tab === 'sales' || tab === 'team' || tab === 'marketing' || tab === 'bi') && (
@@ -236,5 +237,4 @@ export function AnalyticsView() {
       )}
     </div>
   );
-}
 }

@@ -200,9 +200,9 @@ export function DealsView() {
 
   if (loading) {
     return (
-      <div className=”mx-auto max-w-design”>
-        <div className=”text-center py-12”>
-          <p className=”text-ink-500”>Loading deals...</p>
+      <div className="mx-auto max-w-design">
+        <div className="text-center py-12">
+          <p className="text-ink-500">Loading deals...</p>
         </div>
       </div>
     );
@@ -210,9 +210,9 @@ export function DealsView() {
 
   if (!currentPipeline) {
     return (
-      <div className=”mx-auto max-w-design”>
-        <div className=”text-center py-12”>
-          <p className=”text-ink-500”>No pipelines available</p>
+      <div className="mx-auto max-w-design">
+        <div className="text-center py-12">
+          <p className="text-ink-500">No pipelines available</p>
         </div>
       </div>
     );
@@ -221,59 +221,56 @@ export function DealsView() {
   const totalValue = deals.reduce((sum, d) => sum + (d.value || 0), 0);
 
   return (
-    <div className=”mx-auto flex max-w-design flex-col gap-4”>
-      {/* Header */}
-      <div className=”flex flex-wrap items-start justify-between gap-3”>
+    <div className="mx-auto flex max-w-design flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className=”text-3xl font-semibold”>{currentPipeline.name}</h1>
-          <p className=”text-base text-ink-500”>
+          <h1 className="text-3xl font-semibold">{currentPipeline.name}</h1>
+          <p className="text-base text-ink-500">
             {deals.length} deals · ₹{(totalValue / 100).toLocaleString('en-IN')}
           </p>
         </div>
-        <Button variant=”primary” onClick={() => setShowNewDealForm(true)}>
+        <Button variant="primary" onClick={() => setShowNewDealForm(true)}>
           New deal
         </Button>
       </div>
 
       {error && (
-        <div className=”p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong”>
+        <div className="p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong">
           {error}
         </div>
       )}
 
-      {/* Search */}
       <input
-        type=”text”
-        placeholder=”Search deals...”
+        type="text"
+        placeholder="Search deals..."
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        className=”px-3 py-2 border border-line rounded text-sm w-72”
+        className="px-3 py-2 border border-line rounded text-sm w-72"
       />
 
-      {/* New deal form */}
       {showNewDealForm && (
-        <Card className=”p-4”>
-          <form onSubmit={handleCreateDeal} className=”space-y-3”>
+        <Card className="p-4">
+          <form onSubmit={handleCreateDeal} className="space-y-3">
             <input
-              type=”text”
+              type="text"
               value={newDeal.name}
               onChange={(e) => setNewDeal({ ...newDeal, name: e.target.value })}
-              placeholder=”Deal name *”
-              className=”w-full px-3 py-2 border border-line rounded text-sm”
+              placeholder="Deal name *"
+              className="w-full px-3 py-2 border border-line rounded text-sm"
               required
             />
             <input
-              type=”number”
+              type="number"
               value={newDeal.value}
               onChange={(e) => setNewDeal({ ...newDeal, value: e.target.value })}
-              placeholder=”Value (₹)”
-              className=”w-full px-3 py-2 border border-line rounded text-sm”
+              placeholder="Value (₹)"
+              className="w-full px-3 py-2 border border-line rounded text-sm"
             />
-            <div className=”flex gap-2”>
-              <Button type=”submit” variant=”primary” disabled={creating || !newDeal.name.trim()}>
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" disabled={creating || !newDeal.name.trim()}>
                 {creating ? 'Creating...' : 'Create deal'}
               </Button>
-              <Button type=”button” variant=”secondary” onClick={() => setShowNewDealForm(false)}>
+              <Button type="button" onClick={() => setShowNewDealForm(false)}>
                 Cancel
               </Button>
             </div>
@@ -281,36 +278,34 @@ export function DealsView() {
         </Card>
       )}
 
-      {/* Kanban board */}
-      <div className=”overflow-x-auto”>
-        <div className=”inline-flex gap-4 w-full pb-4” style={{ minWidth: 'min-content' }}>
+      <div className="overflow-x-auto">
+        <div className="inline-flex gap-4 w-full pb-4" style={{ minWidth: 'min-content' }}>
           {currentPipeline.stages.map(stage => {
             const stageDeals = getDealsByStage(stage.id);
             const stageValue = getTotalValue(stage.id);
             return (
-              <div key={stage.id} className=”flex-shrink-0 w-80 bg-surface-subtle rounded-lg p-3”>
-                <div className=”mb-3”>
-                  <h3 className=”font-semibold text-sm”>{stage.name}</h3>
-                  <p className=”text-xs text-ink-500 mt-1”>
+              <div key={stage.id} className="flex-shrink-0 w-80 bg-surface-subtle rounded-lg p-3">
+                <div className="mb-3">
+                  <h3 className="font-semibold text-sm">{stage.name}</h3>
+                  <p className="text-xs text-ink-500 mt-1">
                     {stageDeals.length} deals · ₹{(stageValue / 100).toLocaleString('en-IN')}
                   </p>
                 </div>
 
-                <div className=”space-y-2”>
+                <div className="space-y-2">
                   {stageDeals.map(deal => (
-                    <Card key={deal.id} className=”p-3 cursor-pointer hover:shadow-md transition-shadow”>
-                      <p className=”font-medium text-sm text-ink”>{deal.name}</p>
+                    <Card key={deal.id} className="p-3 cursor-pointer hover:shadow-md transition-shadow">
+                      <p className="font-medium text-sm text-ink">{deal.name}</p>
                       {deal.value && (
-                        <p className=”text-xs text-primary font-semibold mt-1”>
+                        <p className="text-xs text-primary font-semibold mt-1">
                           ₹{(deal.value / 100).toLocaleString('en-IN')}
                         </p>
                       )}
                       {deal.win_probability && (
-                        <p className=”text-xs text-ink-500 mt-1”>{deal.win_probability}% win</p>
+                        <p className="text-xs text-ink-500 mt-1">{deal.win_probability}% win</p>
                       )}
 
-                      {/* Quick move buttons */}
-                      <div className=”flex gap-1 mt-2 flex-wrap”>
+                      <div className="flex gap-1 mt-2 flex-wrap">
                         {currentPipeline.stages
                           .filter(s => s.id !== stage.id)
                           .slice(0, 2)
@@ -318,9 +313,9 @@ export function DealsView() {
                             <button
                               key={nextStage.id}
                               onClick={() => handleMoveDeal(deal.id, nextStage.id)}
-                              className=”text-xs px-2 py-1 bg-info-subtle text-info-strong rounded hover:bg-info-faint”
+                              className="text-xs px-2 py-1 bg-info-subtle text-info-strong rounded hover:bg-info-faint"
                             >
-                              → {nextStage.name}
+                              {`→ ${nextStage.name}`}
                             </button>
                           ))}
                       </div>
@@ -328,7 +323,7 @@ export function DealsView() {
                   ))}
 
                   {stageDeals.length === 0 && (
-                    <div className=”text-center py-8 text-ink-500 text-sm”>
+                    <div className="text-center py-8 text-ink-500 text-sm">
                       No deals
                     </div>
                   )}

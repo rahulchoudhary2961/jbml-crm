@@ -179,15 +179,13 @@ export class InvoicesService {
 
   async recalculateInvoiceTotals(tenantId: string, invoiceId: string) {
     const lineItemsResult = await this.db.query(
-      `SELECT SUM(line_total_in_paise) as subtotal,
-              MAX(gst_rate) as max_gst_rate
+      `SELECT line_total_in_paise, gst_rate
        FROM invoice_line_items WHERE invoice_id = $1`,
       [invoiceId],
       { tenantId }
     );
 
-    const subtotal = lineItemsResult.rows[0]?.subtotal || 0;
-    const gstRate = lineItemsResult.rows[0]?.max_gst_rate || 0;
+    const subtotal = lineItemsResult.rows.reduce((sum, row) => sum + (row.line_total_in_paise || 0), 0);
 
     const invoiceResult = await this.db.query(
       `SELECT place_of_supply FROM invoices WHERE id = $1`,
@@ -195,14 +193,30 @@ export class InvoicesService {
       { tenantId }
     );
 
-    const placeOfSupply = invoiceResult.rows[0]?.place_of_supply;
-    const { cgst, sgst, igst } = this.calculateGST(
-      subtotal,
-      gstRate,
-      placeOfSupply
+    const tenantResult = await this.db.query(
+      `SELECT state FROM tenants WHERE id = $1`,
+      [tenantId],
+      { tenantId }
     );
 
-    const totalTax = cgst + sgst + igst;
+    const placeOfSupply = invoiceResult.rows[0]?.place_of_supply;
+    const tenantState = tenantResult.rows[0]?.state;
+
+    let totalCgst = 0, totalSgst = 0, totalIgst = 0;
+
+    for (const item of lineItemsResult.rows) {
+      const { cgst, sgst, igst } = this.calculateGST(
+        item.line_total_in_paise,
+        item.gst_rate,
+        placeOfSupply,
+        tenantState
+      );
+      totalCgst += cgst;
+      totalSgst += sgst;
+      totalIgst += igst;
+    }
+
+    const totalTax = totalCgst + totalSgst + totalIgst;
     const total = subtotal + totalTax;
 
     await this.db.query(
@@ -211,7 +225,7 @@ export class InvoicesService {
            igst_amount_in_paise = $4, total_tax_in_paise = $5, total_in_paise = $6,
            updated_at = now()
        WHERE id = $7`,
-      [subtotal, cgst, sgst, igst, totalTax, total, invoiceId],
+      [subtotal, totalCgst, totalSgst, totalIgst, totalTax, total, invoiceId],
       { tenantId }
     );
   }

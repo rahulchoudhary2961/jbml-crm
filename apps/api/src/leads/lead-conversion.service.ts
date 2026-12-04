@@ -80,7 +80,7 @@ export class LeadConversionService {
     }
   ) {
     const leadResult = await this.db.query(
-      `SELECT id, name, company FROM leads WHERE id = $1`,
+      `SELECT id, name FROM leads WHERE id = $1`,
       [leadId],
       { tenantId }
     );
@@ -153,12 +153,24 @@ export class LeadConversionService {
     }
 
     const lead = leadResult.rows[0];
+    const fy = new Date().getMonth() < 3
+      ? new Date().getFullYear() - 1
+      : new Date().getFullYear();
+    const nextNumber = await this.db.query(
+      `SELECT COALESCE(MAX(CAST(SPLIT_PART(invoice_number, '/', 2) AS INTEGER)), 0) + 1 as num
+       FROM invoices WHERE tenant_id = $1 AND financial_year = $2 AND invoice_type = 'quote'`,
+      [tenantId, fy],
+      { tenantId }
+    );
+    const nextNum = nextNumber.rows[0]?.num || 1;
+    const invoiceNumber = `${fy}-${fy % 100}/${String(nextNum).padStart(5, '0')}`;
 
     const quoteResult = await this.db.query(
-      `INSERT INTO invoices (tenant_id, contact_id, deal_id, invoice_type, status)
-       VALUES ($1, $2, $3, 'quote', 'draft')
+      `INSERT INTO invoices (tenant_id, contact_id, deal_id, invoice_type, invoice_number,
+                             financial_year, status, subtotal_in_paise, total_in_paise)
+       VALUES ($1, $2, $3, 'quote', $4, $5, 'draft', 0, 0)
        RETURNING id, invoice_number, invoice_type, status`,
-      [tenantId, data.contact_id, data.deal_id || null],
+      [tenantId, data.contact_id, data.deal_id || null, invoiceNumber, fy],
       { tenantId }
     );
 

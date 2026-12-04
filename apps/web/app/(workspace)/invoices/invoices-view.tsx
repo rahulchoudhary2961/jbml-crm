@@ -112,23 +112,23 @@ export function InvoicesView() {
         <div className="grid grid-cols-4 gap-3">
           <KpiTile
             label="Outstanding"
-            value={formatCompactINR(stats.outstanding.value)}
+            value={formatCompactINR(stats.outstanding.value / 100)}
             delta={`${stats.outstanding.count} invoices`}
           />
           <KpiTile
             label="Overdue"
-            value={formatCompactINR(stats.overdue.value)}
+            value={formatCompactINR(stats.overdue.value / 100)}
             delta={`${stats.overdue.count} invoices`}
             sentiment="negative"
           />
           <KpiTile
             label="Paid this month"
-            value={formatCompactINR(stats.paidThisMonth.value)}
+            value={formatCompactINR(stats.paidThisMonth.value / 100)}
             delta={`${stats.paidThisMonth.count} invoices`}
           />
           <KpiTile
             label="Total Revenue"
-            value={formatCompactINR(invoices.reduce((sum, inv) => sum + (inv.total_in_paise || 0), 0))}
+            value={formatCompactINR(invoices.reduce((sum, inv) => sum + (inv.total_in_paise || 0), 0) / 100)}
             delta={`${invoices.length} invoices`}
           />
         </div>
