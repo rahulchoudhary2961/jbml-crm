@@ -132,17 +132,29 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - ✅ Fair workload distribution
 - ⏳ UI: Rule management page
 
-**✅ PHASE 2 APIS COMPLETE** (60+ endpoints, 8 modules, 7 tables, all tests passing)
+**Phase 2 progress (session 4):**
 
-**Remaining for Phase 2 MVP:**
-1. **UI Wiring** - Contacts, Companies, Products, Invoices (sample UI exists)
-2. **Lead Conversion UI** - Convert buttons in Leads list
-3. **Dashboard UI** - Charts and analytics
-4. **Assignment Rules UI** - Rule management (optional for MVP)
-5. **Excel Import** (CRM-01) - Bulk leads (requires Redis + BullMQ, post-MVP)
+Bugs fixed:
+- ✅ Lead → deal: use correct columns from leads table
+- ✅ Lead → quote: generate required invoice_number and financial_year
+- ✅ GST calculation: per-line tax rates, tenant state comparison (CGST+SGST vs IGST)
+- ✅ Database: BIGINT parser (numbers no longer returned as strings)
+- ✅ Authentication: sign-in and sign-up pages with token/tenantId storage
 
-**Done when:** ✅ All APIs complete. Lead → Contact → Deal → Invoice workflow operational end-to-end. Dashboard shows pipeline.
-**Phase 2 MVP:** 2-3 days UI wiring. Leads + Deals already wired. Focus on Invoices for GST compliance story.
+Infrastructure:
+- ✅ Next.js API rewrite: /api/* proxies to backend:3001
+- ✅ Tenant state migration (008) for GST calculations
+
+**Still TODO for Phase 2:**
+- Run migrations 005–008 against the database
+- Add Vitest unit tests for GST, invoice numbers, and lead conversions
+- Test full end-to-end flow in browser: sign-up → lead → convert → invoice → payment
+- Extend isolation test suite (new modules: products, invoices, dashboard, assignment-rules)
+- Fix analytics COLORS array (use design tokens instead of hardcoded hex)
+- UI: Add convert buttons in leads list
+- UI: Product catalog page
+
+**Done when:** All migrations applied. Lead → Contact → Deal → Invoice workflow tested end-to-end. Browser test shows pipeline and payment recording.
 **Phase 3:** Tasks, Notifications, Real-time, Search, Messenger.
 
 ### Phase 3 — Tasks
