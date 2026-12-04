@@ -109,7 +109,7 @@ export class ContactsService {
       shipping_address: string;
     }>
   ) {
-    const fields = [];
+    const fields: any[] = [];
     const values = [contactId];
     let paramCount = 2;
 

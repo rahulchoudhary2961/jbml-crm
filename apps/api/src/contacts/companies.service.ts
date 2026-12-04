@@ -79,7 +79,7 @@ export class CompaniesService {
       employee_count: number;
     }>
   ) {
-    const fields = [];
+    const fields: any[] = [];
     const values = [companyId];
     let paramCount = 2;
 

@@ -95,7 +95,7 @@ export class DealsService {
       expected_close_date: string;
     }>
   ) {
-    const fields = [];
+    const fields: any[] = [];
     const values = [dealId];
     let paramCount = 2;
 

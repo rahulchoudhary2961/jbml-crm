@@ -74,7 +74,7 @@ export class AssignmentRulesService {
       is_active: boolean;
     }>
   ) {
-    const fields = [];
+    const fields: any[] = [];
     const values = [ruleId];
     let paramCount = 2;
 

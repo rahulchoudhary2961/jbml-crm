@@ -95,7 +95,7 @@ export class ProductsService {
       is_active: boolean;
     }>
   ) {
-    const fields = [];
+    const fields: any[] = [];
     const values = [productId];
     let paramCount = 2;
 
