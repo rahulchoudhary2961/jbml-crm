@@ -9,6 +9,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     types.setTypeParser(20, (value: string) => parseInt(value, 10));
     types.setTypeParser(23, (value: string) => parseInt(value, 10));
     types.setTypeParser(21, (value: string) => parseInt(value, 10));
+    // Keep DATE columns as 'YYYY-MM-DD'; converting to a JS Date shifts them across timezones.
+    types.setTypeParser(1082, (value: string) => value);
 
     this.pool = new Pool({
       connectionString: process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm',

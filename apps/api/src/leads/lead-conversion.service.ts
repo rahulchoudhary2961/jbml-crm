@@ -116,7 +116,7 @@ export class LeadConversionService {
     const dealResult = await this.db.query(
       `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value,
                          contact_id, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'active')
+       VALUES ($1, $2, $3, $4, $5, $6, 'open')
        RETURNING id, name, value, stage_id, status`,
       [
         tenantId,

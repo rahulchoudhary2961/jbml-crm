@@ -55,10 +55,8 @@ export default function SignUpPage() {
 
         <form onSubmit={handleSignUp} className="space-y-4">
           <div>
-            <label htmlFor="tenantName" className="block text-sm font-medium text-ink mb-1">
-              Company name
-            </label>
             <Input
+              label="Company name"
               id="tenantName"
               type="text"
               value={tenantName}
@@ -69,10 +67,8 @@ export default function SignUpPage() {
           </div>
 
           <div>
-            <label htmlFor="email" className="block text-sm font-medium text-ink mb-1">
-              Email
-            </label>
             <Input
+              label="Email"
               id="email"
               type="email"
               value={email}
@@ -83,10 +79,8 @@ export default function SignUpPage() {
           </div>
 
           <div>
-            <label htmlFor="password" className="block text-sm font-medium text-ink mb-1">
-              Password
-            </label>
             <Input
+              label="Password"
               id="password"
               type="password"
               value={password}

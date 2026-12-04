@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Param,
   Post,
   Put,
@@ -40,7 +41,9 @@ export class InvoicesController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.invoices.getInvoice(req.tenantId, id);
+    const invoice = await this.invoices.getInvoice(req.tenantId, id);
+    if (!invoice) throw new NotFoundException('Invoice not found');
+    return invoice;
   }
 
   @Post(':id/line-items')

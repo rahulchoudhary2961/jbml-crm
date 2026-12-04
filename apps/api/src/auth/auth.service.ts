@@ -1,7 +1,7 @@
 import { Injectable, BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
-import * as bcrypt from 'bcryptjs';
-import { randomBytes } from 'crypto';
+import bcrypt from 'bcryptjs';
+import { createHash, randomBytes } from 'crypto';
 
 @Injectable()
 export class AuthService {
@@ -13,66 +13,36 @@ export class AuthService {
       throw new BadRequestException('Email, password, and tenant name are required');
     }
 
-    // Hash password
     const passwordHash = await bcrypt.hash(password, 10);
+    const { token, tokenHash, expiresAt } = this.newSession();
 
-    // Create user, tenant, and membership in one transaction
-    const result = await this.db.transaction(async (client) => {
-      // Check if user exists
-      const userCheck = await client.query('SELECT id FROM users WHERE email = $1', [email]);
-      if (userCheck.rows.length > 0) {
+    try {
+      const result = await this.db.queryNoContext(
+        'SELECT out_user_id, out_tenant_id FROM auth_sign_up($1, $2, $3, $4, $5)',
+        [email, passwordHash, tenantName, tokenHash, expiresAt]
+      );
+      const { out_user_id: id, out_tenant_id: tenantId } = result.rows[0];
+      return { id, email, token, tenantId };
+    } catch (err: any) {
+      if (err?.code === '23505') {
         throw new BadRequestException('User already exists');
       }
+      throw err;
+    }
+  }
 
-      // Create tenant
-      const tenantResult = await client.query(
-        'INSERT INTO tenants (name) VALUES ($1) RETURNING id',
-        [tenantName]
-      );
-      const tenantId = tenantResult.rows[0].id;
-
-      // Create user
-      const userResult = await client.query(
-        'INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id, email',
-        [email, passwordHash]
-      );
-      const userId = userResult.rows[0].id;
-
-      // Create membership with owner role
-      await client.query(
-        'INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, $3)',
-        [userId, tenantId, 'owner']
-      );
-
-      // Create session token
-      const tokenBytes = randomBytes(32);
-      const tokenHash = require('crypto').createHash('sha256').update(tokenBytes).digest('hex');
-      const token = tokenBytes.toString('hex');
-
-      await client.query(
-        'INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)',
-        [
-          userId,
-          tokenHash,
-          new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-        ]
-      );
-
-      return {
-        id: userId,
-        email,
-        token,
-        tenantId,
-      };
-    });
-
-    return result;
+  private newSession() {
+    const tokenBytes = randomBytes(32);
+    return {
+      token: tokenBytes.toString('hex'),
+      tokenHash: createHash('sha256').update(tokenBytes).digest('hex'),
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    };
   }
 
   async signIn(email: string, password: string) {
-    // Find user
     const userResult = await this.db.queryNoContext(
-      'SELECT id, email, password_hash FROM users WHERE email = $1',
+      'SELECT id, email, password_hash FROM auth_find_user($1)',
       [email]
     );
 
@@ -88,27 +58,14 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    // Create session
-    const tokenBytes = randomBytes(32);
-    const tokenHash = require('crypto').createHash('sha256').update(tokenBytes).digest('hex');
-    const token = tokenBytes.toString('hex');
+    const { token, tokenHash, expiresAt } = this.newSession();
+    await this.db.queryNoContext('SELECT auth_create_session($1, $2, $3)', [
+      user.id,
+      tokenHash,
+      expiresAt,
+    ]);
 
-    await this.db.queryNoContext(
-      'INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)',
-      [
-        user.id,
-        tokenHash,
-        new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-      ]
-    );
-
-    // Get user's tenants
-    const tenantResult = await this.db.queryNoContext(
-      'SELECT DISTINCT tenant_id FROM memberships WHERE user_id = $1',
-      [user.id]
-    );
-
-    const tenants = tenantResult.rows.map((r) => r.tenant_id);
+    const tenants = await this.getUserTenants(user.id);
 
     return {
       id: user.id,
@@ -121,26 +78,26 @@ export class AuthService {
   }
 
   async validateSession(token: string) {
-    const tokenHash = require('crypto').createHash('sha256').update(token, 'hex').digest('hex');
+    const tokenHash = createHash('sha256').update(token, 'hex').digest('hex');
 
     const result = await this.db.queryNoContext(
-      'SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()',
+      'SELECT auth_session_user($1) AS user_id',
       [tokenHash]
     );
 
-    if (result.rows.length === 0) {
+    const userId = result.rows[0]?.user_id;
+    if (!userId) {
       throw new UnauthorizedException('Invalid or expired token');
     }
-
-    return result.rows[0].user_id;
+    return userId;
   }
 
   async getUserTenants(userId: string): Promise<string[]> {
     const result = await this.db.queryNoContext(
-      'SELECT tenant_id FROM memberships WHERE user_id = $1',
+      'SELECT t AS tenant_id FROM auth_user_tenants($1) AS t',
       [userId]
     );
 
-    return result.rows.map((r) => r.tenant_id);
+    return result.rows.map((r: { tenant_id: string }) => r.tenant_id);
   }
 }

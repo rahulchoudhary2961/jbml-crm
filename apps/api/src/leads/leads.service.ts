@@ -193,7 +193,7 @@ export class LeadsService {
     }>
   ) {
     const fields = [];
-    const values = [leadId];
+    const values: unknown[] = [leadId];
     let paramCount = 2;
 
     if (data.name !== undefined) {

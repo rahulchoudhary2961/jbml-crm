@@ -80,7 +80,7 @@ export class CompaniesService {
     }>
   ) {
     const fields: any[] = [];
-    const values = [companyId];
+    const values: unknown[] = [companyId];
     let paramCount = 2;
 
     Object.entries(data).forEach(([key, value]) => {

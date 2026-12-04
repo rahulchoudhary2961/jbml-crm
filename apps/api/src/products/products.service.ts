@@ -96,7 +96,7 @@ export class ProductsService {
     }>
   ) {
     const fields: any[] = [];
-    const values = [productId];
+    const values: unknown[] = [productId];
     let paramCount = 2;
 
     Object.entries(data).forEach(([key, value]) => {

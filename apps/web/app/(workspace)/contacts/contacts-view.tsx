@@ -4,7 +4,7 @@ import { useMemo, useState, useEffect } from 'react';
 import { Search, Download, Upload } from 'lucide-react';
 import { Avatar, Button } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { formatCompactINR } from '@/lib/format';
+import { apiFetch } from '@/lib/api-client';
 
 interface Contact {
   id: string;
@@ -38,14 +38,10 @@ export function ContactsView() {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const tenantId = localStorage.getItem('tenantId') || '';
-        const [contactsRes, companiesRes] = await Promise.all([
-          fetch('/api/contacts', { headers: { 'X-Tenant-ID': tenantId } }),
-          fetch('/api/companies', { headers: { 'X-Tenant-ID': tenantId } }),
+        const [contactsData, companiesData] = await Promise.all([
+          apiFetch('/api/contacts'),
+          apiFetch('/api/companies'),
         ]);
-
-        const contactsData = await contactsRes.json();
-        const companiesData = await companiesRes.json();
 
         setContacts(contactsData.contacts || []);
         setCompanies(companiesData.companies || []);

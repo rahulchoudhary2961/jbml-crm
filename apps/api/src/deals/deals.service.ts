@@ -96,7 +96,7 @@ export class DealsService {
     }>
   ) {
     const fields: any[] = [];
-    const values = [dealId];
+    const values: unknown[] = [dealId];
     let paramCount = 2;
 
     if (data.name !== undefined) {

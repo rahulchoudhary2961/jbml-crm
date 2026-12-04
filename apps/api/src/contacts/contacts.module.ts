@@ -4,9 +4,10 @@ import { ContactsService } from './contacts.service.js';
 import { CompaniesController } from './companies.controller.js';
 import { CompaniesService } from './companies.service.js';
 import { DatabaseModule } from '../database/database.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
-  imports: [DatabaseModule],
+  imports: [DatabaseModule, AuthModule],
   controllers: [ContactsController, CompaniesController],
   providers: [ContactsService, CompaniesService],
 })

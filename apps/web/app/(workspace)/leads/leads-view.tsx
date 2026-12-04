@@ -58,7 +58,7 @@ export function LeadsView() {
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       if (!token || !tenantId) {
         router.push('/signup');
@@ -93,7 +93,7 @@ export function LeadsView() {
     setCreating(true);
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       const response = await fetch('http://localhost:3001/leads', {
         method: 'POST',
@@ -242,7 +242,7 @@ export function LeadsView() {
     setBulkProcessing(true);
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       for (const leadId of selectedLeads) {
         await fetch(`http://localhost:3001/leads/${leadId}`, {
@@ -269,7 +269,7 @@ export function LeadsView() {
     setBulkProcessing(true);
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       for (const leadId of selectedLeads) {
         await fetch(`http://localhost:3001/leads/${leadId}`, {

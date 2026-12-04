@@ -54,10 +54,8 @@ export default function SignInPage() {
 
         <form onSubmit={handleSignIn} className="space-y-4">
           <div>
-            <label htmlFor="email" className="block text-sm font-medium text-ink mb-1">
-              Email
-            </label>
             <Input
+              label="Email"
               id="email"
               type="email"
               value={email}
@@ -68,10 +66,8 @@ export default function SignInPage() {
           </div>
 
           <div>
-            <label htmlFor="password" className="block text-sm font-medium text-ink mb-1">
-              Password
-            </label>
             <Input
+              label="Password"
               id="password"
               type="password"
               value={password}

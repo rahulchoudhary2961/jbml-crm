@@ -145,11 +145,21 @@ Infrastructure:
 - ✅ Next.js API rewrite: /api/* proxies to backend:3001
 - ✅ Tenant state migration (008) for GST calculations
 
+**Verified 5 Dec 2026 (API calls through the web proxy, not yet clicked through in a browser):**
+- ✅ Migrations 001–010 applied locally
+- ✅ Sign-up and sign-in work as `crm_app` via SECURITY DEFINER auth functions (009); new companies get a default pipeline (New, Qualified, Proposal sent, Negotiation, Won)
+- ✅ Lead → contact → deal → quote; invoice with mixed 5% and 18% lines gives correct CGST/SGST; partial payment recorded
+- ✅ Quotes (`Q/2026-27/00001`) and invoices (`2026-27/00001`) have separate series; dates in IST
+- ✅ Another company gets 404 on our invoice and 401 when it sends our tenant ID
+- ✅ API builds under TypeScript strict mode; web type-checks
+
 **Still TODO for Phase 2:**
-- Run migrations 005–008 against the database
+- Click through every screen in the browser (states, buttons, convert actions in the Leads UI)
 - Add Vitest unit tests for GST, invoice numbers, and lead conversions
-- Test full end-to-end flow in browser: sign-up → lead → convert → invoice → payment
 - Extend isolation test suite (new modules: products, invoices, dashboard, assignment-rules)
+- Replace MAX+1 invoice numbering with a counter row (unique index now rejects races instead of duplicating)
+- Tenant state is never set yet, so every invoice is treated as same-state (CGST+SGST); needs company settings (SET-01)
+- Add a `migrate` script; root `npm run db:migrate` points to a script that does not exist
 - Fix analytics COLORS array (use design tokens instead of hardcoded hex)
 - UI: Add convert buttons in leads list
 - UI: Product catalog page

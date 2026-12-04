@@ -5,30 +5,33 @@ import { DatabaseService } from '../database/database.service.js';
 export class InvoicesService {
   constructor(private db: DatabaseService) {}
 
-  getCurrentFinancialYear(): string {
-    const now = new Date();
-    const month = now.getMonth();
-    const year = now.getFullYear();
-    if (month >= 3) {
-      return `${year}-${(year + 1).toString().slice(-2)}`;
-    } else {
-      return `${year - 1}-${year.toString().slice(-2)}`;
-    }
+  // Business dates follow IST regardless of the server's timezone.
+  todayInIST(): string {
+    return new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
   }
 
+  getCurrentFinancialYear(): string {
+    const [year, month] = this.todayInIST().split('-').map(Number);
+    const start = month >= 4 ? year : year - 1;
+    return `${start}-${String(start + 1).slice(-2)}`;
+  }
+
+  // Quotes and invoices are separate series so invoice numbers stay consecutive.
   async getNextInvoiceNumber(
     tenantId: string,
-    financialYear: string
+    financialYear: string,
+    invoiceType: 'quote' | 'invoice' = 'invoice'
   ): Promise<string> {
     const result = await this.db.query(
       `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
-       FROM invoices WHERE tenant_id = $1 AND financial_year = $2`,
-      [tenantId, financialYear],
+       FROM invoices WHERE tenant_id = $1 AND financial_year = $2 AND invoice_type = $3`,
+      [tenantId, financialYear, invoiceType],
       { tenantId }
     );
 
     const nextNum = (result.rows[0]?.max_num || 0) + 1;
-    return `${financialYear}/${String(nextNum).padStart(5, '0')}`;
+    const prefix = invoiceType === 'quote' ? 'Q/' : '';
+    return `${prefix}${financialYear}/${String(nextNum).padStart(5, '0')}`;
   }
 
   calculateGST(
@@ -55,13 +58,13 @@ export class InvoicesService {
 
   async getInvoices(
     tenantId: string,
-    { skip = 0, take = 50, type = 'invoice', status } = {}
+    { skip = 0, take = 50, type = 'invoice', status }: { skip?: number; take?: number; type?: string; status?: string } = {}
   ) {
     let query = `SELECT id, invoice_number, invoice_date, due_date, invoice_type, status,
                         subtotal_in_paise, total_tax_in_paise, total_in_paise,
                         payment_status, paid_amount_in_paise, created_at
                  FROM invoices WHERE tenant_id = $1 AND invoice_type = $2`;
-    const params = [tenantId, type];
+    const params: unknown[] = [tenantId, type];
     let paramCount = 3;
 
     if (status) {
@@ -103,7 +106,7 @@ export class InvoicesService {
     }
   ) {
     const financialYear = this.getCurrentFinancialYear();
-    const invoiceNumber = await this.getNextInvoiceNumber(tenantId, financialYear);
+    const invoiceNumber = await this.getNextInvoiceNumber(tenantId, financialYear, data.invoice_type);
 
     const result = await this.db.query(
       `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number,
@@ -119,7 +122,7 @@ export class InvoicesService {
         data.invoice_type,
         invoiceNumber,
         financialYear,
-        data.invoice_date || new Date().toISOString().split('T')[0],
+        data.invoice_date || this.todayInIST(),
         data.due_date || null,
         data.place_of_supply || null,
         data.notes || null,

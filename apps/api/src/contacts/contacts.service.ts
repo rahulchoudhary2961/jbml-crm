@@ -17,7 +17,7 @@ export class ContactsService {
     return value ? value.toLowerCase() : null;
   }
 
-  async getContacts(tenantId: string, { companyId, skip = 0, take = 50 } = {}) {
+  async getContacts(tenantId: string, { companyId, skip = 0, take = 50 }: { companyId?: string; skip?: number; take?: number } = {}) {
     let query = `SELECT id, company_id, first_name, last_name, email, phone_normalized,
                         title, created_at FROM contacts WHERE tenant_id = $1`;
     const params: any[] = [tenantId];
@@ -110,7 +110,7 @@ export class ContactsService {
     }>
   ) {
     const fields: any[] = [];
-    const values = [contactId];
+    const values: unknown[] = [contactId];
     let paramCount = 2;
 
     Object.entries(data).forEach(([key, value]) => {

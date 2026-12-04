@@ -16,9 +16,11 @@
     "rootDir": ".",
     "incremental": true,
     "skipLibCheck": true,
-    "noImplicitAny": false,
-    "strict": false,
+    "strict": true,
     "strictPropertyInitialization": false,
-    "types": ["vitest/globals", "node"]
+    "types": [
+      "vitest/globals",
+      "node"
+    ]
   }
 }

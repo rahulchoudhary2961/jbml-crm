@@ -75,7 +75,7 @@ export class AssignmentRulesService {
     }>
   ) {
     const fields: any[] = [];
-    const values = [ruleId];
+    const values: unknown[] = [ruleId];
     let paramCount = 2;
 
     Object.entries(data).forEach(([key, value]) => {

@@ -57,7 +57,7 @@ export function DealsView() {
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       if (!token || !tenantId) {
         router.push('/signup');
@@ -90,7 +90,7 @@ export function DealsView() {
   const loadPipeline = async (pipelineId: string) => {
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       const response = await fetch(`http://localhost:3001/deals/pipelines/${pipelineId}`, {
         headers: {
@@ -113,7 +113,7 @@ export function DealsView() {
 
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       const response = await fetch(`http://localhost:3001/deals/pipeline/${currentPipeline.id}`, {
         headers: {
@@ -138,7 +138,7 @@ export function DealsView() {
     setCreating(true);
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       const response = await fetch('http://localhost:3001/deals', {
         method: 'POST',
@@ -169,7 +169,7 @@ export function DealsView() {
   const handleMoveDeal = async (dealId: string, newStageId: string) => {
     try {
       const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
 
       await fetch(`http://localhost:3001/deals/${dealId}`, {
         method: 'PUT',

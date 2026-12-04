@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { Button, KpiTile, Card } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { formatCompactINR, formatINR } from '@/lib/format';
+import { apiFetch } from '@/lib/api-client';
 
 const statusColors: Record<string, string> = {
   draft: 'bg-surface-muted text-ink-500',
@@ -57,10 +58,7 @@ export function InvoicesView() {
   useEffect(() => {
     const fetchInvoices = async () => {
       try {
-        const res = await fetch('/api/invoices?type=invoice', {
-          headers: { 'X-Tenant-ID': localStorage.getItem('tenantId') || '' },
-        });
-        const data = await res.json();
+        const data = await apiFetch('/api/invoices?type=invoice');
         setInvoices(data.invoices || []);
         if (data.invoices?.length > 0) {
           setSelectedId(data.invoices[0].id);
@@ -79,10 +77,7 @@ export function InvoicesView() {
     const fetchSelected = async () => {
       if (!selectedId) return;
       try {
-        const res = await fetch(`/api/invoices/${selectedId}`, {
-          headers: { 'X-Tenant-ID': localStorage.getItem('tenantId') || '' },
-        });
-        const data = await res.json();
+        const data = await apiFetch(`/api/invoices/${selectedId}`);
         setSelectedInvoice(data);
       } catch (error) {
         console.error('Failed to fetch invoice:', error);

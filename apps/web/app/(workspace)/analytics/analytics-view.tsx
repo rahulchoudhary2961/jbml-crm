@@ -16,7 +16,8 @@ import {
 } from 'recharts';
 import { Button, KpiTile } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { formatCompactINR, formatINR } from '@/lib/format';
+import { formatCompactINR } from '@/lib/format';
+import { apiFetch } from '@/lib/api-client';
 
 interface DashboardData {
   leads: { total: number; conversion_rate_percent: number; by_status: Record<string, number> };
@@ -34,18 +35,14 @@ export function AnalyticsView() {
   );
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     const fetchDashboard = async () => {
       try {
-        const tenantId = localStorage.getItem('tenantId') || '';
-        const res = await fetch('/api/dashboard', {
-          headers: { 'X-Tenant-ID': tenantId },
-        });
-        const data = await res.json();
-        setDashboard(data);
-      } catch (error) {
-        console.error('Failed to fetch dashboard:', error);
+        setDashboard(await apiFetch('/api/dashboard'));
+      } catch {
+        setError(true);
       } finally {
         setLoading(false);
       }
@@ -103,7 +100,9 @@ export function AnalyticsView() {
       {/* Content */}
       {tab === 'overview' && (
         <div className="flex flex-col gap-4">
-          {loading || !dashboard ? (
+          {error ? (
+            <p className="p-4 text-ink-500">Could not load the dashboard. Refresh to try again.</p>
+          ) : loading || !dashboard ? (
             <p className="p-4 text-ink-500">Loading dashboard...</p>
           ) : (
             <>
