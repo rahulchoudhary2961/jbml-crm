@@ -159,7 +159,7 @@ Infrastructure:
 - Extend isolation test suite (new modules: products, invoices, dashboard, assignment-rules)
 - Replace MAX+1 invoice numbering with a counter row (unique index now rejects races instead of duplicating)
 - Tenant state is never set yet, so every invoice is treated as same-state (CGST+SGST); needs company settings (SET-01)
-- Add a `migrate` script; root `npm run db:migrate` points to a script that does not exist
+- ✅ `migrate` script added (`apps/api/scripts/migrate.mjs`, tracked in `schema_migrations`). An existing local database needs `npm run db:migrate -- --baseline` once
 - Fix analytics COLORS array (use design tokens instead of hardcoded hex)
 - UI: Add convert buttons in leads list
 - UI: Product catalog page
@@ -206,6 +206,7 @@ Infrastructure:
 - Load test at 250 users in one company; check the 300 ms search and 1 second chat targets.
 - Security review of the API and the isolation tests.
 - Production on managed AWS (Mumbai), monitoring and alerts (disk over 80%, failed jobs).
+- Test server: one Lightsail instance in us-east-1 running `deploy/docker-compose.yml`, dummy data only. Mumbai Lightsail and RDS are blocked by the AWS organization (SCP `p-10dt3ski`)
 
 **Done when:** every launch-scope requirement in ARCHITECTURE.md meets its acceptance criterion in the PRD.
 

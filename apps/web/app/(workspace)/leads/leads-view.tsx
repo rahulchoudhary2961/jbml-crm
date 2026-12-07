@@ -65,7 +65,7 @@ export function LeadsView() {
         return;
       }
 
-      const response = await fetch('http://localhost:3001/leads', {
+      const response = await fetch('/api/leads', {
         headers: {
           'Authorization': `Bearer ${token}`,
           'X-Tenant-ID': tenantId,
@@ -95,7 +95,7 @@ export function LeadsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
-      const response = await fetch('http://localhost:3001/leads', {
+      const response = await fetch('/api/leads', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -245,7 +245,7 @@ export function LeadsView() {
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
       for (const leadId of selectedLeads) {
-        await fetch(`http://localhost:3001/leads/${leadId}`, {
+        await fetch(`/api/leads/${leadId}`, {
           method: 'DELETE',
           headers: {
             'Authorization': `Bearer ${token}`,
@@ -272,7 +272,7 @@ export function LeadsView() {
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
       for (const leadId of selectedLeads) {
-        await fetch(`http://localhost:3001/leads/${leadId}`, {
+        await fetch(`/api/leads/${leadId}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',

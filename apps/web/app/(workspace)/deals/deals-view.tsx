@@ -64,7 +64,7 @@ export function DealsView() {
         return;
       }
 
-      const response = await fetch('http://localhost:3001/deals/pipelines', {
+      const response = await fetch('/api/deals/pipelines', {
         headers: {
           'Authorization': `Bearer ${token}`,
           'X-Tenant-ID': tenantId,
@@ -92,7 +92,7 @@ export function DealsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
-      const response = await fetch(`http://localhost:3001/deals/pipelines/${pipelineId}`, {
+      const response = await fetch(`/api/deals/pipelines/${pipelineId}`, {
         headers: {
           'Authorization': `Bearer ${token}`,
           'X-Tenant-ID': tenantId,
@@ -115,7 +115,7 @@ export function DealsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
-      const response = await fetch(`http://localhost:3001/deals/pipeline/${currentPipeline.id}`, {
+      const response = await fetch(`/api/deals/pipeline/${currentPipeline.id}`, {
         headers: {
           'Authorization': `Bearer ${token}`,
           'X-Tenant-ID': tenantId,
@@ -140,7 +140,7 @@ export function DealsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
-      const response = await fetch('http://localhost:3001/deals', {
+      const response = await fetch('/api/deals', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -171,7 +171,7 @@ export function DealsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
-      await fetch(`http://localhost:3001/deals/${dealId}`, {
+      await fetch(`/api/deals/${dealId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',

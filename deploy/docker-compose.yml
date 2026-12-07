@@ -1,0 +1,54 @@
+# Single-server deployment: web, API and PostgreSQL on one machine.
+# Only the web app is published (port 80); the API and database stay on the
+# private Docker network, and the browser reaches the API through /api/*.
+#
+# Needs deploy/.env (see .env.example) and the images jbml-api and jbml-web.
+name: jbml
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: jbml_crm
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jbml_crm"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    image: jbml-api:latest
+    command: ["node", "scripts/migrate.mjs"]
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/jbml_crm
+      CRM_APP_PASSWORD: ${CRM_APP_PASSWORD:?set in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: jbml-api:latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://crm_app:${CRM_APP_PASSWORD}@postgres:5432/jbml_crm
+      PORT: "3001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: jbml-web:latest
+    restart: unless-stopped
+    ports:
+      - "80:3000"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
