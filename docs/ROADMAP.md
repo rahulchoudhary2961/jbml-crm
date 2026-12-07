@@ -159,7 +159,7 @@ Infrastructure:
 - Extend isolation test suite (new modules: products, invoices, dashboard, assignment-rules)
 - Replace MAX+1 invoice numbering with a counter row (unique index now rejects races instead of duplicating)
 - Tenant state is never set yet, so every invoice is treated as same-state (CGST+SGST); needs company settings (SET-01)
-- ✅ `migrate` script added (`apps/api/scripts/migrate.mjs`, tracked in `schema_migrations`). An existing local database needs `npm run db:migrate -- --baseline` once
+- ✅ `migrate` script added (`apps/api/scripts/migrate.mjs`, tracked in `schema_migrations`). An existing local database needs `npm run migrate -w apps/api -- --baseline` once (with `MIGRATION_DATABASE_URL` set to the postgres superuser)
 - Fix analytics COLORS array (use design tokens instead of hardcoded hex)
 - UI: Add convert buttons in leads list
 - UI: Product catalog page
