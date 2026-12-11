@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { Suspense } from 'react';
 import { cn } from '@/components/ui/cn';
 import { navGroups, type NavItem } from './nav';
 
@@ -10,8 +11,6 @@ import { navGroups, type NavItem } from './nav';
  * PRD: below 1024px it shrinks to icons. Labels stay available to screen readers.
  */
 export function Sidebar() {
-  const pathname = usePathname();
-
   return (
     <aside className="sticky top-0 flex h-screen w-14 shrink-0 flex-col border-r border-line bg-surface-subtle lg:w-sidebar">
       <div className="flex h-14 shrink-0 items-center gap-2 px-2 lg:px-3">
@@ -27,22 +26,11 @@ export function Sidebar() {
         </div>
       </div>
 
-      <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
-        {navGroups.map((group) => (
-          <div key={group.title} className="mt-2">
-            <h2 className="hidden px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-500 lg:block">
-              {group.title}
-            </h2>
-            <ul className="flex flex-col">
-              {group.items.map((item) => (
-                <li key={item.href}>
-                  <NavRow item={item} active={pathname === item.href || pathname.startsWith(`${item.href}/`)} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </nav>
+      {/* The current path is only known per request, so the highlighted nav streams in.
+          The fallback is the same nav without a highlight, so every link is in the static shell. */}
+      <Suspense fallback={<NavList pathname={null} />}>
+        <ActiveNavList />
+      </Suspense>
 
       <div className="hidden shrink-0 p-2 lg:block">
         <div className="rounded-lg border border-line bg-surface p-3">
@@ -62,6 +50,32 @@ export function Sidebar() {
         </div>
       </div>
     </aside>
+  );
+}
+
+function ActiveNavList() {
+  const pathname = usePathname();
+  return <NavList pathname={pathname} />;
+}
+
+function NavList({ pathname }: { pathname: string | null }) {
+  return (
+    <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
+      {navGroups.map((group) => (
+        <div key={group.title} className="mt-2">
+          <h2 className="hidden px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-500 lg:block">
+            {group.title}
+          </h2>
+          <ul className="flex flex-col">
+            {group.items.map((item) => (
+              <li key={item.href}>
+                <NavRow item={item} active={!!pathname && (pathname === item.href || pathname.startsWith(`${item.href}/`))} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </nav>
   );
 }
 

@@ -50,8 +50,8 @@ export const navGroups: NavGroup[] = [
   {
     title: 'Tasks & projects',
     items: [
-      { label: 'My tasks', href: '/tasks', icon: CheckSquare, badge: 8 },
-      { label: 'Kanban board', href: '/board', icon: Columns3 },
+      { label: 'My tasks', href: '/tasks', icon: CheckSquare, built: true },
+      { label: 'Kanban board', href: '/board', icon: Columns3, built: true },
       { label: 'Gantt', href: '/gantt', icon: GanttChart },
       { label: 'Scrum', href: '/scrum', icon: Repeat },
     ],

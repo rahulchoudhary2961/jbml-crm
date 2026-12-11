@@ -17,7 +17,9 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Contacts | `/contacts` | CRM-08 | UI only. Detail panel has sample data for Jaipur Handlooms only |
 | Quotes & invoices | `/invoices` | CRM-11 | UI only. Tax shown is sample text, not calculated |
 | Analytics | `/analytics` | CRM-17 | UI only |
-| My tasks | `/tasks` | TSK-02 | UI only. List view only |
+| My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
+| Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |
+| Task page | `/tasks/[id]` | TSK-05 | Built on real data: checklist, subtasks, comments with @mentions, full change history. No files, timer or dependencies yet |
 | Messenger | `/messenger` | COL-03, TSK-06 | UI only. Messages are not sent |
 | Billing & subscription | `/settings/billing` | ADM-15 | UI only. Sidebar "Settings" opens it until other settings pages exist |
 
@@ -169,11 +171,20 @@ Infrastructure:
 
 ### Phase 3 — Tasks
 
-- Create tasks with owner, helpers, watchers, checklist, files, links to records (TSK-01).
-- My tasks list, board and calendar with filter counts that match (TSK-02).
-- Projects with their own permissions (TSK-03); board view with drag and drop, moves logged (TSK-04).
-- Task page with comments, @mentions, subtasks and history (TSK-05).
-- Create a task from a chat message (TSK-06).
+**Done (11 Dec 2026):**
+- ✓ Create tasks with owner, helpers, watchers, deadline, priority, checklist, tags and links to CRM records (TSK-01). Overdue is computed at read time, so a task turns overdue the minute its deadline passes.
+- ✓ My tasks list, board and calendar with filter counts that match (TSK-02).
+- ✓ Projects with members; private projects hidden from non-members by RLS (TSK-03). Board with custom columns and drag and drop; moves logged (TSK-04).
+- ✓ Task page with comments, @mentions, subtasks and full history (TSK-05).
+- ✓ Migration `011_tasks.sql`; isolation tests in `apps/api/test/tasks-isolation.spec.ts`.
+
+**Remaining:**
+- File attachments on tasks (TSK-01) need S3 file storage.
+- "The owner is notified at once" (TSK-01) and @mention alerts need notifications (COL-12, Phase 4). Mentions are already stored.
+- Create a task from a chat message (TSK-06) needs the real messenger (Phase 4).
+- People are named from their email until invites (ADM-01) add real names. Until invites exist, every sign-up is its own company, so assigning, mentions and private projects can only be tried by adding memberships in the database.
+- Project permissions (TSK-03, ADM-05): any member of the company can rename or delete a public project through the API. Limit this to the project owner and admins once roles exist.
+- Lists show the first 100 tasks; add paging before large teams use it.
 
 **Done when:** the My tasks counts match the lists, and a private project's tasks never show in search for outsiders.
 
