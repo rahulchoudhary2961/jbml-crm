@@ -42,7 +42,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Contacts', href: '/contacts', icon: Contact, built: true },
       { label: 'Contact center', href: '/contact-center', icon: Headphones },
       { label: 'Quotes & invoices', href: '/invoices', icon: FileText, built: true },
-      { label: 'Catalog & store', href: '/catalog', icon: Package },
+      { label: 'Catalog', href: '/catalog', icon: Package, built: true },
       { label: 'Marketing', href: '/marketing', icon: Megaphone },
       { label: 'Analytics', href: '/analytics', icon: BarChart3, built: true },
     ],

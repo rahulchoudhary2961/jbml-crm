@@ -1,18 +1,11 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Post,
-  Put,
-  UseGuards,
-  Request as NestRequest,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { DealsService } from './deals.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
 
+const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
+
+/** Deals and pipelines (CRM-06, CRM-07). */
 @Controller('deals')
 @UseGuards(AuthGuard)
 export class DealsController {
@@ -23,37 +16,39 @@ export class DealsController {
     return this.deals.getPipelines(req.tenantId);
   }
 
+  @Post('pipelines')
+  async createPipeline(@NestRequest() req: any, @Body() body: any) {
+    return this.deals.createPipeline(ctx(req), body);
+  }
+
   @Get('pipelines/:pipelineId')
-  async getPipeline(
-    @NestRequest() req: any,
-    @Param('pipelineId') pipelineId: string
-  ) {
+  async getPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string) {
     return found(await this.deals.getPipelineWithStages(req.tenantId, pipelineId), 'Pipeline');
   }
 
+  @Put('pipelines/:pipelineId')
+  async updatePipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
+    return this.deals.updatePipeline(ctx(req), pipelineId, body);
+  }
+
+  @Delete('pipelines/:pipelineId')
+  async deletePipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string) {
+    return this.deals.deletePipeline(ctx(req), pipelineId);
+  }
+
+  @Put('pipelines/:pipelineId/stages')
+  async saveStages(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
+    return this.deals.saveStages(ctx(req), pipelineId, body);
+  }
+
   @Get('pipeline/:pipelineId')
-  async getDealsByPipeline(
-    @NestRequest() req: any,
-    @Param('pipelineId') pipelineId: string
-  ) {
-    return this.deals.getDealsByPipeline(req.tenantId, pipelineId);
+  async getDealsByPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Query('status') status?: string) {
+    return this.deals.getDealsByPipeline(req.tenantId, pipelineId, ['open', 'won', 'lost', 'all'].includes(status ?? '') ? status : 'open');
   }
 
   @Post()
-  async create(
-    @NestRequest() req: any,
-    @Body()
-    body: {
-      name: string;
-      pipeline_id: string;
-      stage_id?: string;
-      value?: number;
-      win_probability?: number;
-      owner_id?: string;
-      expected_close_date?: string;
-    }
-  ) {
-    return this.deals.createDeal(req.tenantId, body);
+  async create(@NestRequest() req: any, @Body() body: any) {
+    return this.deals.createDeal(ctx(req), body);
   }
 
   @Get(':id')
@@ -61,13 +56,19 @@ export class DealsController {
     return found(await this.deals.getDeal(req.tenantId, id), 'Deal');
   }
 
+  @Get(':id/timeline')
+  async timeline(@NestRequest() req: any, @Param('id') id: string) {
+    return this.deals.getTimeline(req.tenantId, id);
+  }
+
+  @Post(':id/activities')
+  async addActivity(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.deals.addActivity(ctx(req), id, body);
+  }
+
   @Put(':id')
-  async update(
-    @NestRequest() req: any,
-    @Param('id') id: string,
-    @Body() body: any
-  ) {
-    return found(await this.deals.updateDeal(req.tenantId, id, body), 'Deal');
+  async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.deals.updateDeal(ctx(req), id, body);
   }
 
   @Delete(':id')

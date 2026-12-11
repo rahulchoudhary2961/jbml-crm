@@ -13,9 +13,11 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 |---|---|---|---|
 | Workspace layout (sidebar, top bar) | all | — | Built |
 | Leads | `/leads`, `/f/[key]`, `/settings/assignment` | CRM-01, CRM-03, CRM-04, CRM-05 | Built on real data: duplicate checks (phone, email, GSTIN), CSV import (Excel saved as CSV), export, web forms, bulk assign/status/delete, assignment rules, one-step convert, WhatsApp/call/email links. Saved views not built yet |
-| Deals (board) | `/deals` | CRM-03, CRM-06 | UI only. Drag and drop works in the browser but is not saved |
-| Contacts | `/contacts` | CRM-08 | UI only. Detail panel has sample data for Jaipur Handlooms only |
-| Quotes & invoices | `/invoices` | CRM-11 | UI only. Tax shown is sample text, not calculated |
+| Deals (board) and deal page | `/deals`, `/deals/[id]` | CRM-03, CRM-06, CRM-07 | Built on real data: several pipelines, editable stages with win probability and required fields, drag and drop, won/lost with reason, every change logged, deal timeline with notes, calls, tasks and quotes |
+| Contacts | `/contacts` | CRM-08 | Built on real data: people and companies, GSTIN check filling state and PAN, addresses, import/export CSV, create deal or invoice from a contact |
+| Quotes & invoices | `/invoices`, `/print/invoice/[id]` | CRM-09, CRM-11 | Built on real data: products fill price, GST and HSN; CGST+SGST or IGST by place of supply; consecutive numbers; quote to invoice; payments; print/PDF; WhatsApp, email and UPI link. Gateway payment links need Razorpay |
+| Catalog | `/catalog` | CRM-09 | Built on real data: products with HSN/SAC, unit, price and GST rate; CSV import/export |
+| Company profile | `/settings/company` | SET-01 | Built: GSTIN, state, address, bank and UPI details printed on invoices |
 | Analytics | `/analytics` | CRM-17 | UI only |
 | My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
 | Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |

@@ -1,8 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, StatusChip, Tabs } from '@/components/ui';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Labeled, Modal, StatusChip, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
@@ -473,25 +473,6 @@ export function LeadsView() {
   );
 }
 
-/** A simple modal built on <dialog>, opened on mount. */
-function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (ref.current && !ref.current.open) ref.current.showModal();
-  }, []);
-  return (
-    <dialog ref={ref} onClose={onClose} aria-label={title} className={cn('m-auto w-full rounded-lg border border-line bg-surface p-0 text-ink backdrop:bg-ink/40', wide ? 'max-w-2xl' : 'max-w-lg')}>
-      <div className="flex items-center justify-between border-b border-line px-5 py-3">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        <Button size="sm" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-      <div className="flex max-h-[75vh] flex-col gap-3 overflow-y-auto px-5 py-4">{children}</div>
-    </dialog>
-  );
-}
-
 function NewLeadDialog({ people, onClose, onCreated }: { people: Person[]; onClose: () => void; onCreated: (l: Lead) => void }) {
   const [form, setForm] = useState({ name: '', email: '', phone: '', source: 'Manual', gstin: '', owner_id: '', notes: '' });
   const [error, setError] = useState('');
@@ -555,15 +536,6 @@ function NewLeadDialog({ people, onClose, onCreated }: { people: Person[]; onClo
         </div>
       </form>
     </Modal>
-  );
-}
-
-function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-sm font-medium text-ink-700">{label}</span>
-      {children}
-    </label>
   );
 }
 

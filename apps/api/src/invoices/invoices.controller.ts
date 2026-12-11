@@ -1,19 +1,9 @@
-import {
-  Body,
-  Controller,
-  Get,
-  NotFoundException,
-  Param,
-  Post,
-  Put,
-  Query,
-  UseGuards,
-  Request as NestRequest,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, NotFoundException, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { InvoicesService } from './invoices.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
 
+/** GST quotes and invoices (CRM-09, CRM-11). */
 @Controller('invoices')
 @UseGuards(AuthGuard)
 export class InvoicesController {
@@ -28,16 +18,16 @@ export class InvoicesController {
     @Query('status') status?: string
   ) {
     return this.invoices.getInvoices(req.tenantId, {
-      skip: skip ? parseInt(skip) : 0,
-      take: take ? parseInt(take) : 50,
-      type: (type as any) || 'invoice',
+      skip: skip ? parseInt(skip) || 0 : 0,
+      take: take ? parseInt(take) || 500 : 500,
+      type: type || 'invoice',
       status,
     });
   }
 
   @Post()
   async create(@NestRequest() req: any, @Body() body: any) {
-    return this.invoices.createInvoice(req.tenantId, body);
+    return this.invoices.createInvoice(req.tenantId, body, req.userId);
   }
 
   @Get(':id')
@@ -47,12 +37,23 @@ export class InvoicesController {
     return invoice;
   }
 
+  @Put(':id')
+  async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.invoices.updateInvoice(req.tenantId, id, body);
+  }
+
+  @Delete(':id')
+  async remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.invoices.removeInvoice(req.tenantId, id);
+  }
+
+  @Post(':id/convert')
+  async convert(@NestRequest() req: any, @Param('id') id: string) {
+    return this.invoices.convertQuote(req.tenantId, id, req.userId);
+  }
+
   @Post(':id/line-items')
-  async addLineItem(
-    @NestRequest() req: any,
-    @Param('id') invoiceId: string,
-    @Body() body: any
-  ) {
+  async addLineItem(@NestRequest() req: any, @Param('id') invoiceId: string, @Body() body: any) {
     return this.invoices.addLineItem(req.tenantId, invoiceId, body);
   }
 
@@ -61,21 +62,23 @@ export class InvoicesController {
     return this.invoices.getLineItems(req.tenantId, invoiceId);
   }
 
+  @Put(':id/line-items/:itemId')
+  async updateLineItem(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string, @Body() body: any) {
+    return this.invoices.updateLineItem(req.tenantId, id, itemId, body ?? {});
+  }
+
+  @Delete(':id/line-items/:itemId')
+  async deleteLineItem(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string) {
+    return this.invoices.deleteLineItem(req.tenantId, id, itemId);
+  }
+
   @Put(':id/status')
-  async updateStatus(
-    @NestRequest() req: any,
-    @Param('id') id: string,
-    @Body() body: any
-  ) {
-    return found(await this.invoices.updateInvoiceStatus(req.tenantId, id, body.status), 'Invoice');
+  async updateStatus(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return found(await this.invoices.updateInvoiceStatus(req.tenantId, id, body?.status), 'Invoice');
   }
 
   @Post(':id/payments')
-  async recordPayment(
-    @NestRequest() req: any,
-    @Param('id') invoiceId: string,
-    @Body() body: any
-  ) {
+  async recordPayment(@NestRequest() req: any, @Param('id') invoiceId: string, @Body() body: any) {
     return this.invoices.recordPayment(req.tenantId, invoiceId, body);
   }
 }

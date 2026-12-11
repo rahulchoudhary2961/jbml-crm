@@ -27,7 +27,7 @@ export class ProductsController {
   ) {
     return this.products.getProducts(req.tenantId, {
       skip: skip ? parseInt(skip) : 0,
-      take: take ? parseInt(take) : 50,
+      take: take ? parseInt(take) || 1000 : 1000,
     });
   }
 

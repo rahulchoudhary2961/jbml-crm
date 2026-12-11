@@ -4,9 +4,18 @@ import { DatabaseService } from '../database/database.service.js';
 import { pgToHttp } from '../common/db-helpers.js';
 import { AuthService } from '../auth/auth.service.js';
 import { initialsOf, nameFromEmail } from '../tasks/people.service.js';
+import { GST_STATES, cleanPan, cleanStateCode, parseGstin } from '../common/gst.js';
 
 type Ctx = { tenantId: string; userId: string };
 const INVITE_DAYS = 7;
+/** A UPI ID looks like name@bank. */
+function cleanUpi(v: unknown): string | null {
+  if (v === undefined || v === null || v === '') return null;
+  const u = typeof v === 'string' ? v.trim() : '';
+  if (!/^[a-zA-Z0-9.-_]{2,256}@[a-zA-Z]{2,64}$/.test(u)) throw new BadRequestException('UPI ID should look like sharmatextiles@okhdfcbank');
+  return u;
+}
+
 const PLAN_LABEL: Record<string, string> = {
   free: 'Free',
   start: 'Start',
@@ -60,6 +69,37 @@ export class TeamService {
       companies,
       seats,
     };
+  }
+
+  /** Company profile used on quotes and invoices (SET-01). */
+  async companyProfile(ctx: Ctx) {
+    const r = await this.db.query(
+      `SELECT id, name, gstin, state, address, phone, email, pan, bank_details, invoice_terms, upi_id, plan, seat_limit
+       FROM tenants WHERE id = $1`,
+      [ctx.tenantId],
+      ctx
+    );
+    const c = r.rows[0];
+    return { ...c, state_name: c.state ? GST_STATES[c.state] ?? null : null, states: GST_STATES };
+  }
+
+  async updateCompanyProfile(ctx: Ctx, body: Record<string, unknown>) {
+    const b = body ?? {};
+    const { gstin, state: fromGstin } = parseGstin(b.gstin);
+    const state = fromGstin ?? cleanStateCode(b.state);
+    const email = typeof b.email === 'string' ? b.email.trim() : '';
+    if (email && !/^[^s@]+@[^s@]+.[^s@]+$/.test(email)) throw new BadRequestException('Enter a valid email');
+    const text = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).trim() : '') || null;
+    try {
+      await this.db.query(
+        'SELECT company_update_profile($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
+        [text('name'), gstin, state, text('address'), text('phone'), email || null, gstin ? gstin.slice(2, 12) : cleanPan(b.pan), text('bank_details'), text('invoice_terms'), cleanUpi(b.upi_id)],
+        ctx
+      );
+    } catch (err) {
+      throw pgToHttp(err);
+    }
+    return this.companyProfile(ctx);
   }
 
   async setMyName(ctx: Ctx, fullName: unknown) {

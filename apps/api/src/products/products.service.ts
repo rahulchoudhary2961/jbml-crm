@@ -1,4 +1,24 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+
+const GST_SLABS = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+
+/** Checks product fields (CRM-09): price in paise, a real GST slab, HSN/SAC of 4 to 8 digits. */
+function checkProduct(data: Record<string, unknown>, partial: boolean) {
+  if (!partial || data.name !== undefined) {
+    if (typeof data.name !== 'string' || !data.name.trim()) throw new BadRequestException('Product name is required');
+  }
+  if (!partial || data.price_in_paise !== undefined) {
+    if (!Number.isInteger(data.price_in_paise) || (data.price_in_paise as number) < 0) {
+      throw new BadRequestException('Price must be a whole number of paise, 0 or more');
+    }
+  }
+  if (!partial || data.gst_rate !== undefined) {
+    if (!GST_SLABS.includes(Number(data.gst_rate))) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
+  }
+  if (data.hsn_sac_code !== undefined && data.hsn_sac_code !== null && data.hsn_sac_code !== '') {
+    if (!/^[0-9]{4,8}$/.test(String(data.hsn_sac_code as string))) throw new BadRequestException('HSN/SAC code must be 4 to 8 digits');
+  }
+}
 import { DatabaseService } from '../database/database.service.js';
 import { buildUpdate } from '../common/db-helpers.js';
 
@@ -10,7 +30,7 @@ export class ProductsService {
     const result = await this.db.query(
       `SELECT id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at
        FROM products WHERE tenant_id = $1 AND is_active = true
-       ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+       ORDER BY name LIMIT $2 OFFSET $3`,
       [tenantId, take, skip],
       { tenantId }
     );
@@ -42,15 +62,17 @@ export class ProductsService {
       unit?: string;
     }
   ) {
+    checkProduct(data as unknown as Record<string, unknown>, false);
+    const sku = data.sku?.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
     const result = await this.db.query(
       `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at`,
       [
         tenantId,
-        data.name,
+        data.name.trim(),
         data.description || null,
-        data.sku,
+        sku,
         data.hsn_sac_code || null,
         data.gst_rate,
         data.price_in_paise,
@@ -96,6 +118,7 @@ export class ProductsService {
       is_active: boolean;
     }>
   ) {
+    checkProduct(data as Record<string, unknown>, true);
     const update = buildUpdate(data, [
       'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'is_active',
     ]);

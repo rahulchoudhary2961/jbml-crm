@@ -1,384 +1,508 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { Button, KpiTile } from '@/components/ui';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { formatCompactINR, formatINR } from '@/lib/format';
-import { apiFetch } from '@/lib/api-client';
+import { api } from '@/lib/api';
+import { downloadText, toCsv, waNumber } from '@/lib/csv';
+import { formatDay, parseRupees, rupees } from '@/lib/deals';
+import { formatCompactINR } from '@/lib/format';
+import { GST_SLABS, PAYMENT_METHODS, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type Invoice, type InvoiceSummary } from '@/lib/invoices';
+import { ErrorState, StateBox } from '../tasks/task-ui';
+import type { Contact } from '../contacts/contacts-view';
 
-const statusColors: Record<string, string> = {
-  draft: 'bg-surface-muted text-ink-500',
-  sent: 'bg-info-subtle text-info-strong',
-  paid: 'bg-success-subtle text-success-strong',
-  overdue: 'bg-danger-subtle text-danger-strong',
-  partial: 'bg-warning-subtle text-warning-strong',
-};
-
-interface LineItem {
+interface Product {
   id: string;
-  description: string;
-  quantity: number;
-  unit_price_in_paise: number;
-  gst_rate: number;
-  line_total_in_paise: number;
+  name: string;
+  price_in_paise: number;
+  gst_rate: string;
+  hsn_sac_code: string | null;
+  unit: string | null;
 }
+type Tab = 'invoice' | 'quote';
 
-interface Invoice {
-  id: string;
-  invoice_number: string;
-  invoice_date: string;
-  due_date: string;
-  status: string;
-  total_in_paise: number;
-  cgst_amount_in_paise: number;
-  sgst_amount_in_paise: number;
-  igst_amount_in_paise: number;
-  subtotal_in_paise: number;
-  payment_status: string;
-  paid_amount_in_paise: number;
-  last_paid_at?: string | null;
-  line_items?: LineItem[];
-}
-
+/** GST quotes and invoices (CRM-09, CRM-11). */
 export function InvoicesView() {
-  const [tab, setTab] = useState<'invoices' | 'quotes' | 'payments' | 'recurring'>(
-    'invoices',
-  );
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const router = useRouter();
+  const params = useSearchParams();
+  const [tab, setTab] = useState<Tab>(params.get('new') === 'quote' ? 'quote' : 'invoice');
+  const [list, setList] = useState<InvoiceSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  // Today's date in IST (YYYY-MM-DD), fixed when the page opens.
-  const [todayIST] = useState(() =>
-    new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10),
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(params.get('open'));
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('any');
+  const [todayIST] = useState(() => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10));
+  const created = useRef(false);
+
+  const load = useCallback(async () => {
+    try {
+      setList((await api<{ invoices: InvoiceSummary[] }>(`/invoices?type=${tab}`)).invoices);
+      setError(null);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
+  }, [tab]);
+  useEffect(() => {
+    // Loading data from the API when the page opens is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+
+  const create = useCallback(
+    async (type: Tab, link: { contact_id?: string; deal_id?: string } = {}) => {
+      try {
+        const inv = await api<Invoice>('/invoices', { method: 'POST', body: { invoice_type: type, ...link } });
+        setTab(type);
+        setOpenId(inv.id);
+        setNotice({ ok: true, text: `${type === 'quote' ? 'Quote' : 'Invoice'} ${inv.invoice_number} created. Add items below.` });
+        await load();
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not create' });
+      }
+    },
+    [load],
   );
+
+  // Arriving from a contact or deal with ?new=invoice&contact=… creates the document once.
+  useEffect(() => {
+    const kind = params.get('new');
+    if (created.current || (kind !== 'quote' && kind !== 'invoice')) return;
+    created.current = true;
+    void create(kind, { contact_id: params.get('contact') ?? undefined, deal_id: params.get('deal') ?? undefined }).then(() => router.replace('/invoices'));
+  }, [params, create, router]);
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return list.filter((i) => {
+      const overdue = i.invoice_type === 'invoice' && i.payment_status !== 'paid' && i.status !== 'cancelled' && !!i.due_date && i.due_date < todayIST;
+      if (status === 'overdue' ? !overdue : status === 'unpaid' ? i.payment_status === 'paid' || i.status === 'cancelled' : status !== 'any' && i.status !== status) return false;
+      return !q || `${i.invoice_number} ${i.bill_to_name ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [list, query, status, todayIST]);
 
   const stats = useMemo(() => {
-    const monthIST = todayIST.slice(0, 7);
-    const toIstDate = (iso: string) =>
-      new Date(new Date(iso).getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
-    const s = {
-      outstanding: { value: 0, count: 0 },
-      overdue: { value: 0, count: 0 },
-      paidThisMonth: { value: 0, count: 0 },
-    };
-    for (const inv of invoices) {
-      const due = (inv.total_in_paise || 0) - (inv.paid_amount_in_paise || 0);
-      if (inv.payment_status !== 'paid' && due > 0) {
-        s.outstanding.value += due;
-        s.outstanding.count++;
-        if (inv.due_date && inv.due_date < todayIST) {
-          s.overdue.value += due;
-          s.overdue.count++;
+    const month = todayIST.slice(0, 7);
+    const s = { out: 0, outN: 0, over: 0, overN: 0, paid: 0, paidN: 0, billed: 0 };
+    for (const i of list) {
+      if (i.invoice_type !== 'invoice' || i.status === 'cancelled') continue;
+      s.billed += i.total_in_paise;
+      const due = i.total_in_paise - i.paid_amount_in_paise;
+      if (i.payment_status !== 'paid' && due > 0) {
+        s.out += due;
+        s.outN++;
+        if (i.due_date && i.due_date < todayIST) {
+          s.over += due;
+          s.overN++;
         }
       }
-      if (
-        inv.payment_status === 'paid' &&
-        inv.last_paid_at &&
-        toIstDate(inv.last_paid_at).startsWith(monthIST)
-      ) {
-        s.paidThisMonth.value += inv.total_in_paise || 0;
-        s.paidThisMonth.count++;
+      if (i.payment_status === 'paid' && i.last_paid_at && new Date(new Date(i.last_paid_at).getTime() + 330 * 60000).toISOString().startsWith(month)) {
+        s.paid += i.total_in_paise;
+        s.paidN++;
       }
     }
     return s;
-  }, [invoices, todayIST]);
+  }, [list, todayIST]);
 
-  useEffect(() => {
-    const fetchInvoices = async () => {
-      try {
-        const data = await apiFetch('/api/invoices?type=invoice');
-        setInvoices(data.invoices || []);
-        if (data.invoices?.length > 0) {
-          setSelectedId(data.invoices[0].id);
-        }
-      } catch (error) {
-        console.error('Failed to fetch invoices:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchInvoices();
-  }, []);
-
-  useEffect(() => {
-    const fetchSelected = async () => {
-      if (!selectedId) return;
-      try {
-        const data = await apiFetch(`/api/invoices/${selectedId}`);
-        setSelectedInvoice(data);
-      } catch (error) {
-        console.error('Failed to fetch invoice:', error);
-      }
-    };
-
-    fetchSelected();
-  }, [selectedId]);
+  const exportCsv = () =>
+    downloadText(
+      `${tab}s-${todayIST}.csv`,
+      toCsv(
+        ['Number', 'Date', 'Customer', 'Taxable value', 'GST', 'Total', 'Paid', 'Status', 'Payment'],
+        shown.map((i) => [i.invoice_number, i.invoice_date, i.bill_to_name, (i.subtotal_in_paise / 100).toFixed(2), (i.total_tax_in_paise / 100).toFixed(2), (i.total_in_paise / 100).toFixed(2), (i.paid_amount_in_paise / 100).toFixed(2), STATUS_LABEL[i.status] ?? i.status, i.payment_status]),
+      ),
+    );
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-semibold">Quotes & invoices</h1>
-          <p className="text-base text-ink-500">
-            GST-ready invoices with UPI, card and net-banking payment links
-          </p>
+          <h1 className="text-3xl font-semibold">Quotes &amp; invoices</h1>
+          <p className="text-base text-ink-500">GST quotes and invoices with WhatsApp, email and UPI payment links</p>
         </div>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={exportCsv} disabled={shown.length === 0}>Export</Button>
+          <Button onClick={() => void create('quote')}>New quote</Button>
+          <Button variant="primary" onClick={() => void create('invoice')}>New invoice</Button>
+        </div>
+      </div>
+
+      {notice && (
+        <p role={notice.ok ? 'status' : 'alert'} className={cn('flex justify-between rounded-lg border p-3 text-base', notice.ok ? 'border-success-line bg-success-subtle' : 'border-danger-line bg-danger-faint text-danger-strong')}>
+          {notice.text}
+          <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)} className="px-2">×</button>
+        </p>
+      )}
+
+      {tab === 'invoice' && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <KpiTile label="Outstanding" value={formatCompactINR(stats.out / 100)} delta={`${stats.outN} invoices`} />
+          <KpiTile label="Overdue" value={formatCompactINR(stats.over / 100)} delta={`${stats.overN} invoices`} sentiment="negative" />
+          <KpiTile label="Paid this month" value={formatCompactINR(stats.paid / 100)} delta={`${stats.paidN} invoices`} />
+          <KpiTile label="Total billed" value={formatCompactINR(stats.billed / 100)} delta={`${list.filter((i) => i.status !== 'cancelled').length} invoices`} />
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs tabs={[{ id: 'invoice', label: 'Invoices' }, { id: 'quote', label: 'Quotes' }]} value={tab} onChange={(t) => { setTab(t as Tab); setStatus('any'); }} label="Document type" idPrefix="inv" />
         <div className="flex gap-2">
-          <Button>New quote</Button>
-          <Button variant="primary">New invoice</Button>
+          <input type="search" aria-label="Search" placeholder="Search number or customer" className={cn(fieldClass, 'w-64')} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <select aria-label="Status" className={cn(fieldClass, 'w-44')} value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="any">Status: any</option>
+            {tab === 'invoice' && <option value="unpaid">Not paid</option>}
+            {tab === 'invoice' && <option value="overdue">Overdue</option>}
+            {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
         </div>
       </div>
 
-      {/* KPI Cards */}
-      {tab === 'invoices' && (
-        <div className="grid grid-cols-4 gap-3">
-          <KpiTile
-            label="Outstanding"
-            value={formatCompactINR(stats.outstanding.value / 100)}
-            delta={`${stats.outstanding.count} invoices`}
-          />
-          <KpiTile
-            label="Overdue"
-            value={formatCompactINR(stats.overdue.value / 100)}
-            delta={`${stats.overdue.count} invoices`}
-            sentiment="negative"
-          />
-          <KpiTile
-            label="Paid this month"
-            value={formatCompactINR(stats.paidThisMonth.value / 100)}
-            delta={`${stats.paidThisMonth.count} invoices`}
-          />
-          <KpiTile
-            label="Total Revenue"
-            value={formatCompactINR(invoices.reduce((sum, inv) => sum + (inv.total_in_paise || 0), 0) / 100)}
-            delta={`${invoices.length} invoices`}
-          />
-        </div>
-      )}
-
-      {/* Tabs */}
-      <div className="flex gap-6 border-b border-line">
-        {(['invoices', 'quotes', 'payments', 'recurring'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={cn(
-              'border-b-2 py-2 text-base font-medium capitalize',
-              tab === t ? 'border-primary text-ink' : 'border-transparent text-ink-500',
-            )}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
-
-      {/* Content */}
-      {tab === 'invoices' && (
-        <div className="flex gap-4">
-          {/* Table */}
-          <div className="flex-1 overflow-x-auto">
-            {loading ? (
-              <p className="p-4 text-ink-500">Loading invoices...</p>
-            ) : invoices.length === 0 ? (
-              <p className="p-4 text-ink-500">No invoices yet. Create one to get started.</p>
-            ) : (
-              <table className="w-full text-sm">
-                <thead className="bg-surface-subtle text-ink-500">
-                  <tr>
-                    <th className="p-3 text-left">Invoice</th>
-                    <th className="p-3 text-left">Date</th>
-                    <th className="p-3 text-left">Due</th>
-                    <th className="p-3 text-right">Amount</th>
-                    <th className="p-3 text-left">Status</th>
+      {loading ? (
+        <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>
+      ) : error ? (
+        <ErrorState error={error} what={tab === 'quote' ? 'quotes' : 'invoices'} onRetry={() => void load()} />
+      ) : list.length === 0 ? (
+        <StateBox title={tab === 'quote' ? 'No quotes yet' : 'No invoices yet'} action={<Button variant="primary" onClick={() => void create(tab)}>{tab === 'quote' ? 'New quote' : 'New invoice'}</Button>}>
+          Set your GSTIN and state in Settings → Company profile so GST splits correctly.
+        </StateBox>
+      ) : shown.length === 0 ? (
+        <StateBox title="Nothing matches" action={<Button onClick={() => { setQuery(''); setStatus('any'); }}>Clear filters</Button>} />
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+          <table className="w-full text-sm">
+            <thead className="bg-surface-subtle text-ink-500">
+              <tr>
+                <th className="p-3 text-left">Number</th>
+                <th className="p-3 text-left">Customer</th>
+                <th className="p-3 text-left">Date</th>
+                {tab === 'invoice' && <th className="p-3 text-left">Due</th>}
+                <th className="p-3 text-right">Amount</th>
+                <th className="p-3 text-left">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {shown.map((i) => {
+                const overdue = i.invoice_type === 'invoice' && i.payment_status !== 'paid' && i.status !== 'cancelled' && !!i.due_date && i.due_date < todayIST;
+                return (
+                  <tr key={i.id} className={cn('hover:bg-surface-hover', openId === i.id && 'bg-surface-subtle')}>
+                    <td className="p-3"><button type="button" className="font-medium text-ink hover:underline" onClick={() => setOpenId(i.id)}>{i.invoice_number}</button></td>
+                    <td className="p-3 text-ink-700">{i.bill_to_name ?? '—'}</td>
+                    <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(i.invoice_date)}</td>
+                    {tab === 'invoice' && <td className={cn('whitespace-nowrap p-3', overdue ? 'font-medium text-danger-text' : 'text-ink-700')}>{formatDay(i.due_date)}</td>}
+                    <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(i.total_in_paise)}</td>
+                    <td className="p-3">
+                      <span className="flex flex-wrap gap-1">
+                        <StatusChip tone={overdue ? 'danger' : STATUS_TONE[i.status] ?? 'neutral'}>{overdue ? 'Overdue' : STATUS_LABEL[i.status] ?? i.status}</StatusChip>
+                        {i.invoice_type === 'invoice' && i.payment_status === 'partial' && <StatusChip tone="warning">Part paid</StatusChip>}
+                      </span>
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {invoices.map((invoice) => (
-                    <tr
-                      key={invoice.id}
-                      onClick={() => setSelectedId(invoice.id)}
-                      className={cn(
-                        'cursor-pointer hover:bg-surface-hover',
-                        selectedId === invoice.id && 'bg-primary-faint',
-                      )}
-                    >
-                      <td className="whitespace-nowrap p-3">
-                        <p className="font-semibold text-ink">{invoice.invoice_number}</p>
-                      </td>
-                      <td className="p-3 text-ink-700">
-                        {invoice.invoice_date ? new Date(invoice.invoice_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
-                      </td>
-                      <td className="whitespace-nowrap p-3 text-ink-700">
-                        {invoice.due_date ? new Date(invoice.due_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
-                      </td>
-                      <td className="whitespace-nowrap p-3 text-right font-semibold text-ink">
-                        {formatINR(invoice.total_in_paise / 100)}
-                      </td>
-                      <td className="p-3">
-                        <span
-                          className={cn(
-                            'inline-block rounded-full px-2 py-0.5 text-xs font-medium capitalize',
-                            statusColors[invoice.status] || 'bg-surface-muted text-ink-500',
-                          )}
-                        >
-                          {invoice.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-
-          {/* Right panel: invoice preview */}
-          {selectedInvoice && (
-            <div className="w-80 rounded-lg border border-line bg-surface-subtle p-4">
-              {/* Header */}
-              <div className="mb-4 border-b border-line pb-4">
-                <h2 className="text-sm font-semibold">Invoice Details</h2>
-              </div>
-
-              {/* Invoice details */}
-              <div className="mb-4 space-y-2 text-sm">
-                <div>
-                  <p className="text-xs text-ink-500">Invoice number</p>
-                  <p className="font-semibold">{selectedInvoice.invoice_number}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-ink-500">Issued date</p>
-                  <p className="font-semibold">
-                    {selectedInvoice.invoice_date ? new Date(selectedInvoice.invoice_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
-                  </p>
-                </div>
-                {selectedInvoice.due_date && (
-                  <div>
-                    <p className="text-xs text-ink-500">Due date</p>
-                    <p className="font-semibold">
-                      {new Date(selectedInvoice.due_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Line items */}
-              {selectedInvoice.line_items && selectedInvoice.line_items.length > 0 && (
-                <div className="mb-4 border-t border-line pt-4">
-                  <p className="mb-2 text-xs font-semibold text-ink-500">Line items</p>
-                  <div className="space-y-2 text-xs">
-                    {selectedInvoice.line_items.map((item) => (
-                      <div key={item.id} className="flex items-start justify-between">
-                        <div className="flex-1">
-                          <p className="font-medium text-ink">{item.description}</p>
-                          {item.quantity > 0 && (
-                            <p className="text-ink-500">
-                              {item.quantity} × ₹{formatINR(item.unit_price_in_paise / 100)}
-                            </p>
-                          )}
-                        </div>
-                        <p className="text-right font-medium text-ink">
-                          {formatINR(item.line_total_in_paise / 100)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Totals */}
-              <div className="mb-4 border-t border-line pt-4 text-sm">
-                <div className="mb-2 flex justify-between text-ink-700">
-                  <span>Subtotal</span>
-                  <span>{formatINR(selectedInvoice.subtotal_in_paise / 100)}</span>
-                </div>
-                {(selectedInvoice.cgst_amount_in_paise || 0) > 0 && (
-                  <div className="mb-2 flex justify-between text-ink-700">
-                    <span>CGST</span>
-                    <span>{formatINR(selectedInvoice.cgst_amount_in_paise / 100)}</span>
-                  </div>
-                )}
-                {(selectedInvoice.sgst_amount_in_paise || 0) > 0 && (
-                  <div className="mb-2 flex justify-between text-ink-700">
-                    <span>SGST</span>
-                    <span>{formatINR(selectedInvoice.sgst_amount_in_paise / 100)}</span>
-                  </div>
-                )}
-                {(selectedInvoice.igst_amount_in_paise || 0) > 0 && (
-                  <div className="mb-2 flex justify-between text-ink-700">
-                    <span>IGST</span>
-                    <span>{formatINR(selectedInvoice.igst_amount_in_paise / 100)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between border-t border-line pt-2 font-semibold text-ink">
-                  <span>Total</span>
-                  <span>{formatINR(selectedInvoice.total_in_paise / 100)}</span>
-                </div>
-              </div>
-
-              {/* Payment section */}
-              <div className="mb-4 border-t border-line pt-4">
-                <p className="text-xs font-semibold text-ink-500">Payment</p>
-                <div className="mt-2 flex items-center justify-between">
-                  <div>
-                    <p className="text-xs text-ink-500">Paid</p>
-                    <p className="font-semibold text-ink">
-                      {formatINR(selectedInvoice.paid_amount_in_paise / 100)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs text-ink-500">Pending</p>
-                    <p className="font-semibold text-ink">
-                      {formatINR((selectedInvoice.total_in_paise - selectedInvoice.paid_amount_in_paise) / 100)}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-2">
-                  <span
-                    className={cn(
-                      'inline-block rounded-full px-2 py-0.5 text-xs font-medium capitalize',
-                      statusColors[selectedInvoice.payment_status] || 'bg-surface-muted text-ink-500',
-                    )}
-                  >
-                    {selectedInvoice.payment_status}
-                  </span>
-                </div>
-              </div>
-
-              {/* Action buttons */}
-              <div className="space-y-2">
-                <Button size="sm" className="w-full">
-                  Send on WhatsApp
-                </Button>
-                <Button size="sm" className="w-full">
-                  Send by email
-                </Button>
-                <Button size="sm" className="w-full">
-                  Record payment
-                </Button>
-              </div>
-
-              {/* Footer */}
-              <p className="mt-4 text-xs text-ink-500">
-                GST-compliant invoice. Mark as paid to move deal to Won.
-              </p>
-            </div>
-          )}
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
 
-      {/* Placeholder tabs */}
-      {(tab === 'quotes' || tab === 'payments' || tab === 'recurring') && (
-        <div className="rounded-lg border border-line bg-surface px-6 py-12 text-center">
-          <p className="text-md font-semibold capitalize">
-            {tab} view is not built yet
-          </p>
-          <p className="mt-2 text-base text-ink-500">
-            For now, use the Invoices tab to manage payments.
-          </p>
-        </div>
+      {openId && (
+        <InvoiceEditor
+          key={openId}
+          id={openId}
+          onClose={() => setOpenId(null)}
+          onChanged={(msg, newId) => {
+            if (msg) setNotice({ ok: true, text: msg });
+            if (newId) {
+              setTab('invoice');
+              setOpenId(newId);
+            }
+            void load();
+          }}
+        />
       )}
     </div>
+  );
+}
+
+/** Edit lines and details, share, record payments, convert, cancel. */
+function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: (msg?: string, newId?: string) => void }) {
+  const [inv, setInv] = useState<Invoice | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [states, setStates] = useState<Record<string, string>>({});
+  const [error, setError] = useState('');
+  const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
+  const [pay, setPay] = useState<{ amount: string; method: string; ref: string; date: string } | null>(null);
+  const [origin] = useState(() => (typeof window === 'undefined' ? '' : window.location.origin));
+
+  const load = useCallback(async () => {
+    try {
+      setInv(await api<Invoice>(`/invoices/${id}`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load');
+    }
+  }, [id]);
+  useEffect(() => {
+    // Loading data from the API when the editor opens is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+    api<{ products: Product[] }>('/products').then((d) => setProducts(d.products)).catch(() => {});
+    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
+    api<{ states: Record<string, string> }>('/company').then((d) => setStates(d.states)).catch(() => {});
+  }, [load]);
+
+  const run = async (fn: () => Promise<unknown>, msg?: string) => {
+    setError('');
+    try {
+      const r = await fn();
+      if (r && typeof r === 'object' && 'line_items' in r) setInv(r as Invoice);
+      else await load();
+      onChanged(msg);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong');
+    }
+  };
+
+  if (!inv) return <Modal title="Loading…" onClose={onClose} wide>{error ? <p role="alert" className="text-danger-text">{error}</p> : <p role="status">Loading…</p>}</Modal>;
+
+  const isQuote = inv.invoice_type === 'quote';
+  const locked = inv.status === 'cancelled' || (!isQuote && inv.paid_amount_in_paise > 0);
+  const due = inv.total_in_paise - inv.paid_amount_in_paise;
+  const printUrl = `${origin}/print/invoice/${inv.id}`;
+  const text = shareText(inv, printUrl);
+  const wa = waNumber(inv.bill_to_phone);
+  const upi = upiLink(inv);
+  const markSent = () => (inv.status === 'draft' ? api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'sent' } }).then(() => onChanged()) : Promise.resolve());
+
+  return (
+    <Modal title={`${isQuote ? 'Quote' : 'Invoice'} ${inv.invoice_number}`} onClose={onClose} wide>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusChip tone={STATUS_TONE[inv.status] ?? 'neutral'}>{STATUS_LABEL[inv.status] ?? inv.status}</StatusChip>
+        {!isQuote && inv.status !== 'paid' && <StatusChip tone={inv.payment_status === 'paid' ? 'success' : inv.payment_status === 'partial' ? 'warning' : 'neutral'}>{inv.payment_status === 'paid' ? 'Paid' : inv.payment_status === 'partial' ? 'Part paid' : 'Unpaid'}</StatusChip>}
+        {inv.deal_id && <Link href={`/deals/${inv.deal_id}`} className="text-sm text-primary hover:underline">Deal: {inv.deal_name}</Link>}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <a href={`/print/invoice/${inv.id}`} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-hover">Print / PDF</a>
+        <a
+          href={wa ? `https://wa.me/${wa}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`}
+          target="_blank"
+          rel="noreferrer"
+          onClick={() => void markSent()}
+          className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-hover"
+        >
+          Send on WhatsApp
+        </a>
+        <a
+          href={`mailto:${inv.bill_to_email ?? ''}?subject=${encodeURIComponent(`${isQuote ? 'Quote' : 'Invoice'} ${inv.invoice_number} from ${inv.seller.name}`)}&body=${encodeURIComponent(text)}`}
+          onClick={() => void markSent()}
+          className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-hover"
+        >
+          Send by email
+        </a>
+        {!isQuote && due > 0 && inv.status !== 'cancelled' && (
+          <Button variant="primary" onClick={() => setPay({ amount: (due / 100).toFixed(2), method: 'upi', ref: '', date: new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) })}>Record payment</Button>
+        )}
+        {isQuote && inv.status !== 'accepted' && (
+          <Button variant="primary" onClick={() => void run(async () => { const n = await api<Invoice>(`/invoices/${inv.id}/convert`, { method: 'POST' }); onChanged(`Invoice ${n.invoice_number} created from the quote.`, n.id); })}>
+            Turn into invoice
+          </Button>
+        )}
+      </div>
+      {!inv.seller.state && (
+        <p className="rounded-md border border-warning-line bg-warning-faint p-2 text-sm text-warning-strong">
+          Your company has no GST state yet. <Link href="/settings/company" className="underline">Add your GSTIN</Link> so this splits CGST/SGST vs IGST correctly.
+        </p>
+      )}
+      {upi && <p className="text-sm text-ink-500">UPI link for the amount due is included when you share it.</p>}
+
+      {pay && (
+        <form
+          className="grid grid-cols-1 gap-2 rounded-md border border-line bg-surface-subtle p-3 md:grid-cols-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const paise = parseRupees(pay.amount);
+            if (!paise) return setError('Enter the amount received');
+            void run(() => api(`/invoices/${inv.id}/payments`, { method: 'POST', body: { amount_in_paise: paise, payment_method: pay.method, transaction_id: pay.ref, paid_at: pay.date } }), `Payment of ${rupees(paise)} recorded.`).then(() => setPay(null));
+          }}
+        >
+          <Labeled label="Amount (₹)"><input className={fieldClass} value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></Labeled>
+          <Labeled label="Method">
+            <select className={fieldClass} value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>
+              {Object.entries(PAYMENT_METHODS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </Labeled>
+          <Labeled label="UTR / cheque no."><input className={fieldClass} value={pay.ref} onChange={(e) => setPay({ ...pay, ref: e.target.value })} /></Labeled>
+          <Labeled label="Date"><input type="date" className={fieldClass} value={pay.date} onChange={(e) => setPay({ ...pay, date: e.target.value })} /></Labeled>
+          <div className="flex gap-2 md:col-span-4">
+            <Button type="submit" variant="primary" size="sm">Save payment</Button>
+            <Button size="sm" onClick={() => setPay(null)}>Cancel</Button>
+          </div>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <Labeled label="Customer" className="md:col-span-2">
+          <select className={fieldClass} disabled={locked} value={inv.contact_id ?? ''} onChange={(e) => void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { contact_id: e.target.value || null } }))}>
+            <option value="">Choose a contact…</option>
+            {contacts.map((c) => <option key={c.id} value={c.id}>{[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}</option>)}
+          </select>
+        </Labeled>
+        <Labeled label="Place of supply">
+          <select className={fieldClass} disabled={locked} value={inv.place_of_supply ?? ''} onChange={(e) => void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { place_of_supply: e.target.value || null } }))}>
+            <option value="">Not set</option>
+            {Object.entries(states).map(([k, v]) => <option key={k} value={k}>{k} · {v}</option>)}
+          </select>
+        </Labeled>
+        <Labeled label="Date">
+          <input type="date" className={fieldClass} disabled={locked} defaultValue={inv.invoice_date} key={`d-${inv.invoice_date}`} onBlur={(e) => e.target.value !== inv.invoice_date && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { invoice_date: e.target.value } }))} />
+        </Labeled>
+        <Labeled label={isQuote ? 'Valid until' : 'Due date'}>
+          <input type="date" className={fieldClass} disabled={locked} defaultValue={inv.due_date ?? ''} key={`u-${inv.due_date}`} onBlur={(e) => (e.target.value || null) !== inv.due_date && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { due_date: e.target.value || null } }))} />
+        </Labeled>
+        <div className="text-sm text-ink-500">
+          {inv.bill_to_gstin && <p>GSTIN {inv.bill_to_gstin}</p>}
+          {inv.bill_to_address && <p className="whitespace-pre-wrap">{inv.bill_to_address}</p>}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-md border border-line">
+        <table className="w-full text-sm">
+          <thead className="bg-surface-subtle text-ink-500">
+            <tr>
+              <th className="p-2 text-left">Item</th>
+              <th className="p-2 text-left">HSN/SAC</th>
+              <th className="p-2 text-right">Qty</th>
+              <th className="p-2 text-right">Rate</th>
+              <th className="p-2 text-right">GST</th>
+              <th className="p-2 text-right">Amount</th>
+              <th className="p-2" />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {inv.line_items.length === 0 && (
+              <tr><td colSpan={7} className="p-3 text-center text-ink-500">No items yet. Add a product or a line below.</td></tr>
+            )}
+            {inv.line_items.map((l) => (
+              <tr key={l.id}>
+                <td className="p-2">{l.description}</td>
+                <td className="p-2 text-ink-500">{l.hsn_sac_code ?? '—'}</td>
+                <td className="p-2 text-right">
+                  {locked ? Number(l.quantity) : (
+                    <input aria-label={`Quantity of ${l.description}`} className="h-7 w-20 rounded-md border border-line px-1 text-right" defaultValue={Number(l.quantity)} onBlur={(e) => Number(e.target.value) !== Number(l.quantity) && void run(() => api(`/invoices/${inv.id}/line-items/${l.id}`, { method: 'PUT', body: { quantity: Number(e.target.value) } }))} />
+                  )}
+                  {l.unit ? ` ${l.unit}` : ''}
+                </td>
+                <td className="p-2 text-right">{rupees(l.unit_price_in_paise)}</td>
+                <td className="p-2 text-right">{Number(l.gst_rate)}%</td>
+                <td className="p-2 text-right font-medium">{rupees(l.line_total_in_paise)}</td>
+                <td className="p-2 text-right">
+                  {!locked && <button type="button" aria-label={`Remove ${l.description}`} className="px-1 text-ink-500 hover:text-danger-text" onClick={() => void run(() => api(`/invoices/${inv.id}/line-items/${l.id}`, { method: 'DELETE' }))}>×</button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {!locked && (
+        <form
+          className="grid grid-cols-2 items-end gap-2 rounded-md border border-line p-2 md:grid-cols-6"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const body = line.product_id
+              ? { product_id: line.product_id, quantity: Number(line.quantity), ...(line.price ? { unit_price_in_paise: parseRupees(line.price) } : {}) }
+              : { description: line.description, quantity: Number(line.quantity), unit_price_in_paise: parseRupees(line.price) ?? 0, gst_rate: Number(line.gst_rate) };
+            void run(() => api(`/invoices/${inv.id}/line-items`, { method: 'POST', body })).then(() => setLine({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' }));
+          }}
+        >
+          <Labeled label="Product" className="col-span-2">
+            <select className={fieldClass} value={line.product_id} onChange={(e) => {
+              const p = products.find((x) => x.id === e.target.value);
+              setLine({ ...line, product_id: e.target.value, description: p?.name ?? line.description, price: p ? String(p.price_in_paise / 100) : line.price, gst_rate: p ? String(Number(p.gst_rate)) : line.gst_rate });
+            }}>
+              <option value="">Type an item instead…</option>
+              {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {rupees(p.price_in_paise)} · {Number(p.gst_rate)}%</option>)}
+            </select>
+          </Labeled>
+          {!line.product_id && (
+            <Labeled label="Description" className="col-span-2">
+              <input className={fieldClass} value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} required />
+            </Labeled>
+          )}
+          <Labeled label="Qty"><input inputMode="decimal" className={fieldClass} value={line.quantity} onChange={(e) => setLine({ ...line, quantity: e.target.value })} required /></Labeled>
+          <Labeled label="Rate (₹)"><input inputMode="decimal" className={fieldClass} value={line.price} onChange={(e) => setLine({ ...line, price: e.target.value })} required={!line.product_id} /></Labeled>
+          {!line.product_id && (
+            <Labeled label="GST %">
+              <select className={fieldClass} value={line.gst_rate} onChange={(e) => setLine({ ...line, gst_rate: e.target.value })}>
+                {GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}
+              </select>
+            </Labeled>
+          )}
+          <Button type="submit" size="sm">Add line</Button>
+          {products.length === 0 && <p className="col-span-2 text-xs text-ink-500 md:col-span-6">Tip: add your products in <Link href="/catalog" className="text-primary underline">Catalog</Link> so price, GST and HSN fill in by themselves.</p>}
+        </form>
+      )}
+
+      <dl className="ml-auto grid w-72 grid-cols-2 gap-1 text-sm">
+        <dt className="text-ink-500">Taxable value</dt><dd className="text-right">{rupees(inv.subtotal_in_paise)}</dd>
+        {inv.igst_amount_in_paise > 0 ? (
+          <><dt className="text-ink-500">IGST</dt><dd className="text-right">{rupees(inv.igst_amount_in_paise)}</dd></>
+        ) : (
+          <>
+            <dt className="text-ink-500">CGST</dt><dd className="text-right">{rupees(inv.cgst_amount_in_paise)}</dd>
+            <dt className="text-ink-500">SGST</dt><dd className="text-right">{rupees(inv.sgst_amount_in_paise)}</dd>
+          </>
+        )}
+        <dt className="font-semibold">Total</dt><dd className="text-right font-semibold">{rupees(inv.total_in_paise)}</dd>
+        {!isQuote && inv.paid_amount_in_paise > 0 && (
+          <><dt className="text-ink-500">Paid</dt><dd className="text-right">{rupees(inv.paid_amount_in_paise)}</dd><dt className="font-semibold">Due</dt><dd className="text-right font-semibold">{rupees(due)}</dd></>
+        )}
+      </dl>
+
+      {inv.payments.length > 0 && (
+        <section aria-label="Payments">
+          <p className="mb-1 text-sm font-semibold">Payments</p>
+          <ul className="text-sm">
+            {inv.payments.map((p) => (
+              <li key={p.id}>{formatDay(p.paid_at.slice(0, 10))} · {rupees(p.amount_in_paise)} · {PAYMENT_METHODS[p.payment_method ?? ''] ?? p.payment_method ?? '—'}{p.transaction_id ? ` · ${p.transaction_id}` : ''}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <Labeled label="Notes for the customer">
+        <textarea className="min-h-12 rounded-md border border-line bg-surface px-3 py-2 text-base" disabled={locked} defaultValue={inv.notes ?? ''} key={`n-${inv.notes}`} onBlur={(e) => (e.target.value || null) !== inv.notes && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { notes: e.target.value } }))} />
+      </Labeled>
+      <Labeled label="Terms">
+        <textarea className="min-h-12 rounded-md border border-line bg-surface px-3 py-2 text-base" disabled={locked} defaultValue={inv.terms_conditions ?? ''} key={`t-${inv.terms_conditions}`} onBlur={(e) => (e.target.value || null) !== inv.terms_conditions && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { terms_conditions: e.target.value } }))} />
+      </Labeled>
+
+      {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
+      <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3">
+        <span className="flex gap-2">
+          {inv.status === 'draft' && <Button onClick={() => void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'sent' } }), 'Marked as sent.')}>Mark as sent</Button>}
+          {isQuote && inv.status !== 'accepted' && inv.status !== 'rejected' && <Button onClick={() => void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'rejected' } }), 'Quote marked rejected.')}>Customer said no</Button>}
+        </span>
+        {(isQuote || (inv.paid_amount_in_paise === 0 && inv.status !== 'cancelled')) && (
+          <Button
+            variant="danger"
+            onClick={() => {
+              if (!confirm(isQuote ? 'Delete this quote?' : 'Cancel this invoice? Its number stays used so the series has no gaps.')) return;
+              void api(`/invoices/${inv.id}`, { method: 'DELETE' }).then(() => {
+                onChanged(isQuote ? 'Quote deleted.' : 'Invoice cancelled.');
+                if (isQuote) onClose();
+                else void load();
+              }).catch((err: Error) => setError(err.message));
+            }}
+          >
+            {isQuote ? 'Delete quote' : 'Cancel invoice'}
+          </Button>
+        )}
+      </div>
+    </Modal>
   );
 }

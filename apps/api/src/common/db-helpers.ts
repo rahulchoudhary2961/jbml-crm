@@ -82,3 +82,23 @@ export function found<T>(value: T | null | undefined, what = 'Record'): T {
   }
   return value;
 }
+
+const LINKABLE = ['companies', 'contacts', 'deals', 'leads', 'invoices', 'pipelines', 'products'] as const;
+
+/**
+ * Foreign keys are checked by Postgres without row-level security, so a guessed
+ * id from another company would be accepted. Call this before saving a link:
+ * it only finds rows the current company can see.
+ */
+export async function assertLinked(
+  db: { query: (sql: string, params: unknown[], ctx: { tenantId: string }) => Promise<{ rows: unknown[] }> },
+  tenantId: string,
+  table: (typeof LINKABLE)[number],
+  id: string | null | undefined,
+  what: string
+) {
+  if (!id) return;
+  if (!LINKABLE.includes(table)) throw new Error(`Unknown table ${table}`);
+  const r = await db.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id], { tenantId });
+  if (r.rows.length === 0) throw new BadRequestException(`That ${what} does not exist`);
+}

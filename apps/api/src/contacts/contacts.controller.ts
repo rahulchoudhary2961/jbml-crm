@@ -29,8 +29,13 @@ export class ContactsController {
     return this.contacts.getContacts(req.tenantId, {
       companyId,
       skip: skip ? parseInt(skip) : 0,
-      take: take ? parseInt(take) : 50,
+      take: take ? parseInt(take) || 1000 : 1000,
     });
+  }
+
+  @Post('import')
+  async importContacts(@NestRequest() req: any, @Body() body: any) {
+    return this.contacts.importContacts(req.tenantId, body);
   }
 
   @Post()

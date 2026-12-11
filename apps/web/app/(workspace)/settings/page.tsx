@@ -4,6 +4,7 @@ import Link from 'next/link';
 export const metadata: Metadata = { title: 'Settings · [Your Brand]' };
 
 const sections = [
+  { href: '/settings/company', title: 'Company profile', text: 'Name, GSTIN, state and address printed on quotes and invoices.' },
   { href: '/settings/team', title: 'Team', text: 'Invite people, change roles, deactivate leavers and see seats used.' },
   { href: '/settings/assignment', title: 'Lead assignment', text: 'Rules that give every new lead an owner: by source or taking turns.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },

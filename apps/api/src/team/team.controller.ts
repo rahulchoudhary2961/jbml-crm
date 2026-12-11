@@ -20,6 +20,16 @@ export class TeamController {
     return this.team.setMyName(ctx(req), body?.full_name);
   }
 
+  @Get('company')
+  async company(@NestRequest() req: any) {
+    return this.team.companyProfile(ctx(req));
+  }
+
+  @Put('company')
+  async updateCompany(@NestRequest() req: any, @Body() body: any) {
+    return this.team.updateCompanyProfile(ctx(req), body);
+  }
+
   @Get('team')
   async list(@NestRequest() req: any) {
     return this.team.list(ctx(req));

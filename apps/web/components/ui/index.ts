@@ -16,3 +16,4 @@ export {
 export { Avatar, type AvatarProps, type AvatarTone, type AvatarSize } from './Avatar';
 export { Tabs, type TabsProps, type TabItem } from './Tabs';
 export { Skeleton } from './Skeleton';
+export { Modal, Labeled, fieldClass } from './Modal';

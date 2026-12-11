@@ -1,0 +1,326 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Labeled, StatusChip, fieldClass } from '@/components/ui';
+import { cn } from '@/components/ui/cn';
+import { api } from '@/lib/api';
+import { waNumber } from '@/lib/csv';
+import { formatDay, parseRupees, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
+import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
+import type { Contact } from '../../contacts/contacts-view';
+
+interface Timeline {
+  deal: Deal;
+  activities: { id: string; activity_type: string; old_value: string | null; new_value: string | null; body: string | null; user_id: string | null; created_at: string; old_stage: string | null; new_stage: string | null }[];
+  tasks: { id: string; number: number; title: string; status: TaskStatus; responsible_id: string; deadline: string | null; created_at: string }[];
+  invoices: { id: string; invoice_number: string; invoice_type: string; status: string; total_in_paise: number; payment_status: string; created_at: string }[];
+}
+
+const LOG_TYPES = [
+  ['note', 'Note'],
+  ['call', 'Call'],
+  ['meeting', 'Meeting'],
+  ['email', 'Email'],
+  ['whatsapp', 'WhatsApp'],
+] as const;
+
+/** Deal page (CRM-07): details, stage, won/lost, and one timeline, newest first. */
+export function DealPage({ id }: { id: string }) {
+  const router = useRouter();
+  const [data, setData] = useState<Timeline | null>(null);
+  const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [me, setMe] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState('');
+  const [logType, setLogType] = useState<string>('note');
+  const [logText, setLogText] = useState('');
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [losing, setLosing] = useState(false);
+  const [lostReason, setLostReason] = useState('');
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [now] = useState(() => Date.now());
+
+  const load = useCallback(async () => {
+    try {
+      const t = await api<Timeline>(`/deals/${id}/timeline`);
+      setData(t);
+      setForm({
+        name: t.deal.name,
+        value: t.deal.value ? String(t.deal.value / 100) : '',
+        expected_close_date: t.deal.expected_close_date ?? '',
+        owner_id: t.deal.owner_id ?? '',
+        contact_id: t.deal.contact_id ?? '',
+        win_probability: String(t.deal.win_probability ?? 0),
+        description: t.deal.description ?? '',
+      });
+      setPipeline(await api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${t.deal.pipeline_id}`));
+      setError(null);
+    } catch (err) {
+      setError(err);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    // Loading data from the API when the page opens is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+    api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
+    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
+  }, [load]);
+
+  const update = async (body: Record<string, unknown>, ok?: string) => {
+    try {
+      await api(`/deals/${id}`, { method: 'PUT', body });
+      setNotice(ok ?? '');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not save');
+    }
+    await load();
+  };
+
+  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deal" onRetry={() => void load()} /></div>;
+  if (!data || !pipeline) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deal…</div>;
+
+  const { deal } = data;
+  const name = (uid: string | null) => personById(people, uid)?.name ?? 'Someone';
+  const stageIndex = pipeline.stages.findIndex((s) => s.id === deal.stage_id);
+  const wa = waNumber(deal.contact_phone);
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
+
+  // One timeline: activities, tasks and quotes/invoices, newest first.
+  type Entry = { key: string; at: string; who: string | null; text: React.ReactNode; body?: string | null };
+  const entries: Entry[] = [
+    ...data.activities.map((a) => ({
+      key: a.id,
+      at: a.created_at,
+      who: a.user_id,
+      body: a.body,
+      text:
+        a.activity_type === 'stage_change' ? `moved the deal from ${a.old_stage ?? '—'} to ${a.new_stage ?? '—'}`
+        : a.activity_type === 'value_change' ? `changed the value from ${rupees(Number(a.old_value))} to ${rupees(Number(a.new_value))}`
+        : a.activity_type === 'status_change' ? (a.new_value === 'won' ? 'marked the deal won 🎉' : a.new_value === 'lost' ? 'marked the deal lost' : 'reopened the deal')
+        : a.activity_type === 'owner_change' ? `gave the deal to ${name(a.new_value)}`
+        : a.activity_type === 'close_date_change' ? `changed the close date to ${formatDay(a.new_value)}`
+        : a.activity_type === 'probability_change' ? `set the win probability to ${a.new_value}%`
+        : a.activity_type === 'contact_change' ? 'changed the contact'
+        : a.activity_type === 'renamed' ? `renamed the deal to “${a.new_value}”`
+        : a.activity_type === 'created' ? 'created the deal'
+        : `logged a ${a.activity_type === 'whatsapp' ? 'WhatsApp message' : a.activity_type}`,
+    })),
+    ...data.tasks.map((t) => ({
+      key: `t-${t.id}`,
+      at: t.created_at,
+      who: null,
+      text: (
+        <>
+          Task <Link href={`/tasks/${t.id}`} className="text-primary hover:underline">{t.title}</Link> · {STATUS_LABEL[t.status]} · {name(t.responsible_id)}
+        </>
+      ),
+    })),
+    ...data.invoices.map((i) => ({
+      key: `i-${i.id}`,
+      at: i.created_at,
+      who: null,
+      text: (
+        <>
+          {i.invoice_type === 'quote' ? 'Quote' : 'Invoice'} <Link href={`/invoices?open=${i.id}`} className="text-primary hover:underline">{i.invoice_number}</Link> · {rupees(i.total_in_paise)} · {i.status}
+          {i.invoice_type === 'invoice' ? ` · ${i.payment_status}` : ''}
+        </>
+      ),
+    })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
+
+  return (
+    <div className="mx-auto flex max-w-design flex-col gap-4">
+      <nav className="text-sm text-ink-500">
+        <Link href="/deals" className="text-primary hover:underline">Deals</Link> / {pipeline.name}
+      </nav>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-3xl font-semibold">
+            {deal.name}
+            {deal.status !== 'open' && <StatusChip tone={deal.status === 'won' ? 'success' : 'neutral'}>{deal.status === 'won' ? 'Won' : 'Lost'}</StatusChip>}
+          </h1>
+          <p className="text-base text-ink-500">
+            {rupees(deal.value)} · {deal.win_probability}% · {deal.company_name ?? deal.contact_name ?? 'No contact'} · owner {name(deal.owner_id)}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {deal.status === 'open' ? (
+            <>
+              <Button onClick={() => setLosing(true)}>Lost</Button>
+              <Button variant="primary" onClick={() => void update({ status: 'won' }, 'Deal won!')}>Won</Button>
+            </>
+          ) : (
+            <Button onClick={() => void update({ status: 'open' }, 'Deal reopened.')}>Reopen</Button>
+          )}
+        </div>
+      </div>
+      {notice && <p role="status" className="rounded-lg border border-line bg-surface-subtle p-3 text-base">{notice}</p>}
+      {losing && (
+        <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line bg-surface p-3">
+          <Labeled label="Why was it lost?">
+            <input className={cn(fieldClass, 'w-80')} value={lostReason} onChange={(e) => setLostReason(e.target.value)} placeholder="Price, timing, went with a competitor…" list="lost-reasons" />
+            <datalist id="lost-reasons">
+              {['Price too high', 'Went with a competitor', 'No budget', 'No response', 'Timing'].map((r) => <option key={r} value={r} />)}
+            </datalist>
+          </Labeled>
+          <Button variant="danger" onClick={() => { setLosing(false); void update({ status: 'lost', lost_reason: lostReason }, 'Deal marked lost.'); }}>Mark lost</Button>
+          <Button onClick={() => setLosing(false)}>Cancel</Button>
+        </div>
+      )}
+
+      {/* Stage bar: click a stage to move the deal there (required fields are checked). */}
+      <ol className="flex overflow-x-auto rounded-lg border border-line bg-surface" aria-label="Stage">
+        {pipeline.stages.map((s, i) => (
+          <li key={s.id} className="min-w-32 flex-1">
+            <button
+              type="button"
+              onClick={() => void update({ stage_id: s.id })}
+              aria-current={s.id === deal.stage_id ? 'step' : undefined}
+              title={s.required_fields?.length ? `Needs: ${s.required_fields.map((f) => REQUIRABLE[f] ?? f).join(', ')}` : undefined}
+              className={cn('w-full px-3 py-2 text-sm font-medium', i <= stageIndex && deal.status === 'open' ? 'bg-ink text-white' : 'text-ink-700 hover:bg-surface-hover', i > 0 && 'border-l border-line')}
+            >
+              {s.name}
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="flex flex-col gap-4 lg:col-span-2">
+          <section className="rounded-lg border border-line bg-surface p-4" aria-label="Log activity">
+            <div className="mb-2 flex flex-wrap gap-1">
+              {LOG_TYPES.map(([t, label]) => (
+                <button key={t} type="button" aria-pressed={logType === t} onClick={() => setLogType(t)} className={cn('rounded-full border px-3 py-1 text-sm', logType === t ? 'border-ink bg-ink text-white' : 'border-line')}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!logText.trim()) return;
+                try {
+                  await api(`/deals/${id}/activities`, { method: 'POST', body: { type: logType, body: logText } });
+                  setLogText('');
+                  await load();
+                } catch (err) {
+                  setNotice(err instanceof Error ? err.message : 'Could not save');
+                }
+              }}
+              className="flex flex-col gap-2"
+            >
+              <textarea aria-label="What happened?" className="min-h-20 rounded-md border border-line bg-surface px-3 py-2 text-base" value={logText} onChange={(e) => setLogText(e.target.value)} placeholder={logType === 'note' ? 'Write a note…' : `What was said on the ${logType}?`} />
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" variant="primary" size="sm">Save to timeline</Button>
+                <Button type="button" size="sm" onClick={() => setTaskOpen(true)}>Add task</Button>
+                <Link href={`/invoices?new=quote&deal=${deal.id}`} className="inline-flex h-8 items-center rounded-md border border-line px-3 text-sm font-medium hover:bg-surface-hover">New quote</Link>
+                <Link href={`/invoices?new=invoice&deal=${deal.id}`} className="inline-flex h-8 items-center rounded-md border border-line px-3 text-sm font-medium hover:bg-surface-hover">New invoice</Link>
+              </div>
+            </form>
+          </section>
+
+          <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="tl-h">
+            <h2 id="tl-h" className="mb-2 text-md font-semibold">Timeline</h2>
+            <ul className="flex flex-col gap-3">
+              {entries.map((e) => (
+                <li key={e.key} className="flex flex-col gap-1 border-l-2 border-line pl-3">
+                  <p className="text-sm">
+                    {e.who && <span className="font-medium">{name(e.who)} </span>}
+                    {e.text}
+                    <span className="text-ink-500" title={formatDateTime(e.at)}> · {timeAgo(e.at, now)}</span>
+                  </p>
+                  {e.body && <p className="whitespace-pre-wrap text-base text-ink-700">{e.body}</p>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+
+        <aside className="flex flex-col gap-4">
+          <form
+            className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const value = parseRupees(form.value);
+              if (form.value && value === null) return setNotice('Enter the value in rupees');
+              void update(
+                {
+                  name: form.name,
+                  value,
+                  expected_close_date: form.expected_close_date || null,
+                  owner_id: form.owner_id || null,
+                  contact_id: form.contact_id || null,
+                  win_probability: Number(form.win_probability) || 0,
+                  description: form.description,
+                },
+                'Deal saved.',
+              );
+            }}
+          >
+            <Labeled label="Deal name"><input className={fieldClass} value={form.name} onChange={set('name')} required /></Labeled>
+            <Labeled label="Value (₹)"><input inputMode="decimal" className={fieldClass} value={form.value} onChange={set('value')} /></Labeled>
+            <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={form.win_probability} onChange={set('win_probability')} /></Labeled>
+            <Labeled label="Expected close date"><input type="date" className={fieldClass} value={form.expected_close_date} onChange={set('expected_close_date')} /></Labeled>
+            <Labeled label="Contact">
+              <select className={fieldClass} value={form.contact_id} onChange={set('contact_id')}>
+                <option value="">None</option>
+                {contacts.map((c) => (
+                  <option key={c.id} value={c.id}>{[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}</option>
+                ))}
+              </select>
+            </Labeled>
+            <Labeled label="Owner">
+              <select className={fieldClass} value={form.owner_id} onChange={set('owner_id')}>
+                <option value="">Nobody</option>
+                {people.filter((p) => p.status !== 'deactivated' || p.id === deal.owner_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </Labeled>
+            <Labeled label="Description"><textarea className="min-h-16 rounded-md border border-line bg-surface px-3 py-2 text-base" value={form.description} onChange={set('description')} /></Labeled>
+            <Button type="submit" variant="primary">Save</Button>
+          </form>
+          {deal.contact_id && (
+            <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4" aria-label="Contact">
+              <p className="font-medium">{deal.contact_name}</p>
+              {deal.company_name && <p className="text-sm text-ink-500">{deal.company_name}</p>}
+              <div className="flex flex-wrap gap-2">
+                {wa && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-hover" href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer">WhatsApp</a>}
+                {wa && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-hover" href={`tel:+${wa}`}>Call</a>}
+                {deal.contact_email && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-hover" href={`mailto:${deal.contact_email}`}>Email</a>}
+              </div>
+            </section>
+          )}
+          <button
+            type="button"
+            className="self-start text-sm text-danger-text hover:underline"
+            onClick={async () => {
+              if (!confirm(`Delete the deal “${deal.name}”? Its timeline is deleted too.`)) return;
+              await api(`/deals/${id}`, { method: 'DELETE' });
+              router.push('/deals');
+            }}
+          >
+            Delete deal
+          </button>
+        </aside>
+      </div>
+
+      {taskOpen && (
+        <NewTaskDialog
+          open
+          onClose={() => setTaskOpen(false)}
+          onCreated={() => void load()}
+          people={activePeople(people)}
+          me={me}
+          projects={[]}
+          defaults={{ title: `Follow up: ${deal.name}`, responsible_id: deal.owner_id ?? me, related_type: 'deal', related_id: deal.id }}
+        />
+      )}
+    </div>
+  );
+}

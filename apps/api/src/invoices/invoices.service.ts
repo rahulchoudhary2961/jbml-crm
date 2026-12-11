@@ -1,7 +1,26 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-
-export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue'] as const;
+import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
+import { GST_STATES } from '../common/gst.js';
+
+export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue', 'cancelled'] as const;
+
+const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
+  i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
+  i.created_at, i.bill_to_name, i.contact_id, i.deal_id,
+  (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at`;
+
+function cleanDate(v: unknown, what: string): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new BadRequestException(`${what} must look like 2026-12-31`);
+  return v;
+}
+function cleanState(v: unknown): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  const s = String(v as string).padStart(2, '0');
+  if (!GST_STATES[s]) throw new BadRequestException('Place of supply must be a GST state code');
+  return s;
+}
 
 @Injectable()
 export class InvoicesService {
@@ -18,80 +37,71 @@ export class InvoicesService {
     return `${start}-${String(start + 1).slice(-2)}`;
   }
 
-  // Quotes and invoices are separate series so invoice numbers stay consecutive.
-  async getNextInvoiceNumber(
-    tenantId: string,
-    financialYear: string,
-    invoiceType: 'quote' | 'invoice' = 'invoice'
-  ): Promise<string> {
-    const result = await this.db.query(
+  // Quotes and invoices are separate series so invoice numbers stay consecutive (CRM-11).
+  private async nextNumber(client: PoolClient, tenantId: string, financialYear: string, type: 'quote' | 'invoice') {
+    // Lock the series so two invoices created at once can't get the same number.
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${tenantId}:${financialYear}:${type}`]);
+    const result = await client.query(
       `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
-       FROM invoices WHERE tenant_id = $1 AND financial_year = $2 AND invoice_type = $3`,
-      [tenantId, financialYear, invoiceType],
-      { tenantId }
+       FROM invoices WHERE financial_year = $1 AND invoice_type = $2`,
+      [financialYear, type]
     );
-
     const nextNum = (result.rows[0]?.max_num || 0) + 1;
-    const prefix = invoiceType === 'quote' ? 'Q/' : '';
-    return `${prefix}${financialYear}/${String(nextNum).padStart(5, '0')}`;
+    return `${type === 'quote' ? 'Q/' : ''}${financialYear}/${String(nextNum).padStart(5, '0')}`;
   }
 
-  calculateGST(
-    subtotalInPaise: number,
-    gstRate: number,
-    placeOfSupply: string,
-    tenantState?: string
-  ) {
+  calculateGST(subtotalInPaise: number, gstRate: number, placeOfSupply: string, tenantState?: string) {
     const gstAmountInPaise = Math.round((subtotalInPaise * gstRate) / 100);
-
     let cgst = 0,
       sgst = 0,
       igst = 0;
-
-    if (placeOfSupply === tenantState || !placeOfSupply) {
+    // Same state (or unknown) -> CGST + SGST; another state -> IGST.
+    if (!placeOfSupply || !tenantState || placeOfSupply === tenantState) {
       cgst = Math.round(gstAmountInPaise / 2);
       sgst = gstAmountInPaise - cgst;
     } else {
       igst = gstAmountInPaise;
     }
-
     return { cgst, sgst, igst };
   }
 
   async getInvoices(
     tenantId: string,
-    { skip = 0, take = 50, type = 'invoice', status }: { skip?: number; take?: number; type?: string; status?: string } = {}
+    { skip = 0, take = 500, type = 'invoice', status }: { skip?: number; take?: number; type?: string; status?: string } = {}
   ) {
-    let query = `SELECT id, invoice_number, invoice_date, due_date, invoice_type, status,
-                        subtotal_in_paise, total_tax_in_paise, total_in_paise,
-                        payment_status, paid_amount_in_paise, created_at,
-                        (SELECT MAX(p.paid_at) FROM invoice_payments p
-                          WHERE p.invoice_id = invoices.id) AS last_paid_at
-                 FROM invoices WHERE tenant_id = $1 AND invoice_type = $2`;
-    const params: unknown[] = [tenantId, type];
-    let paramCount = 3;
-
-    if (status) {
-      query += ` AND status = $${paramCount++}`;
-      params.push(status);
-    }
-
-    query += ` ORDER BY created_at DESC LIMIT $${paramCount++} OFFSET $${paramCount++}`;
-    params.push(take, skip);
-
-    const result = await this.db.query(query, params, { tenantId });
-
-    const countQuery = `SELECT COUNT(*) as count FROM invoices
-                       WHERE tenant_id = $1 AND invoice_type = $2${status ? ` AND status = $3` : ''}`;
-    const countResult = await this.db.query(
-      countQuery,
-      status ? [tenantId, type, status] : [tenantId, type],
+    if (!['quote', 'invoice'].includes(type)) throw new BadRequestException('type must be quote or invoice');
+    const params: unknown[] = [type];
+    let where = `i.invoice_type = $1`;
+    if (status) where += ` AND i.status = $${params.push(status)}`;
+    const result = await this.db.query(
+      `SELECT ${LIST_COLUMNS} FROM invoices i WHERE ${where}
+       ORDER BY i.invoice_date DESC, i.created_at DESC LIMIT $${params.push(Math.min(take, 2000))} OFFSET $${params.push(skip)}`,
+      params,
       { tenantId }
     );
+    const count = await this.db.query(`SELECT COUNT(*) as count FROM invoices i WHERE ${where}`, params.slice(0, status ? 2 : 1), { tenantId });
+    return { invoices: result.rows, total: parseInt(count.rows[0].count) };
+  }
 
+  /** Who the invoice is for, from the contact and their company, kept on the invoice as billed. */
+  private async billTo(client: PoolClient, contactId: string | null) {
+    if (!contactId) return null;
+    const r = await client.query(
+      `SELECT p.first_name || COALESCE(' ' || p.last_name, '') AS person, p.email, p.phone_normalized,
+              COALESCE(p.billing_address, c.billing_address) AS address, c.name AS company, c.gstin,
+              COALESCE(c.state_code, p.state_code) AS state
+       FROM contacts p LEFT JOIN companies c ON c.id = p.company_id WHERE p.id = $1`,
+      [contactId]
+    );
+    if (r.rows.length === 0) throw new BadRequestException('That contact does not exist');
+    const b = r.rows[0];
     return {
-      invoices: result.rows,
-      total: parseInt(countResult.rows[0].count),
+      name: b.company ? `${b.company} (${b.person})` : b.person,
+      address: b.address,
+      gstin: b.gstin,
+      phone: b.phone_normalized,
+      email: b.email,
+      state: b.state as string | null,
     };
   }
 
@@ -107,220 +117,324 @@ export class InvoicesService {
       notes?: string;
       terms_conditions?: string;
       owner_id?: string;
-    }
+    },
+    userId?: string
   ) {
+    if (!['quote', 'invoice'].includes(data?.invoice_type)) throw new BadRequestException('invoice_type must be quote or invoice');
+    const invoiceDate = cleanDate(data.invoice_date, 'Invoice date') ?? this.todayInIST();
+    const dueDate = cleanDate(data.due_date, 'Due date');
+    if (dueDate && dueDate < invoiceDate) throw new BadRequestException('The due date is before the invoice date');
     const financialYear = this.getCurrentFinancialYear();
-    const invoiceNumber = await this.getNextInvoiceNumber(tenantId, financialYear, data.invoice_type);
 
-    const result = await this.db.query(
-      `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number,
-                             financial_year, invoice_date, due_date, place_of_supply,
-                             notes, terms_conditions, owner_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       RETURNING id, invoice_number, invoice_date, invoice_type, status,
-                 subtotal_in_paise, total_tax_in_paise, total_in_paise, payment_status`,
-      [
-        tenantId,
-        data.deal_id || null,
-        data.contact_id || null,
-        data.invoice_type,
-        invoiceNumber,
-        financialYear,
-        data.invoice_date || this.todayInIST(),
-        data.due_date || null,
-        data.place_of_supply || null,
-        data.notes || null,
-        data.terms_conditions || null,
-        data.owner_id || null,
-      ],
-      { tenantId }
-    );
-
-    return result.rows[0];
+    const id = await this.db.transaction(async (client) => {
+      if (data.deal_id && (await client.query(`SELECT 1 FROM deals WHERE id = $1`, [data.deal_id])).rows.length === 0) {
+        throw new BadRequestException('That deal does not exist');
+      }
+      let contactId = data.contact_id || null;
+      if (!contactId && data.deal_id) {
+        contactId = (await client.query(`SELECT contact_id FROM deals WHERE id = $1`, [data.deal_id])).rows[0]?.contact_id ?? null;
+      }
+      const bill = await this.billTo(client, contactId);
+      const tenant = (await client.query(`SELECT state, invoice_terms FROM tenants WHERE id = $1`, [tenantId])).rows[0];
+      const place = cleanState(data.place_of_supply) ?? bill?.state ?? tenant?.state ?? null;
+      const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
+      const r = await client.query(
+        `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
+                               due_date, place_of_supply, notes, terms_conditions, owner_id, status,
+                               bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17)
+         RETURNING id`,
+        [
+          tenantId, data.deal_id || null, contactId, data.invoice_type, number, financialYear, invoiceDate, dueDate, place,
+          data.notes?.trim() || null, data.terms_conditions?.trim() || tenant?.invoice_terms || null, data.owner_id || userId || null,
+          bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
+        ]
+      );
+      return r.rows[0].id as string;
+    }, { tenantId });
+    return this.getInvoice(tenantId, id);
   }
 
+  private async editable(client: PoolClient, invoiceId: string) {
+    const inv = (await client.query(`SELECT id, status, invoice_type, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId])).rows[0];
+    if (!inv) throw new NotFoundException('Invoice not found');
+    if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled');
+    if (inv.invoice_type === 'invoice' && Number(inv.paid_amount_in_paise) > 0) {
+      throw new BadRequestException('An invoice with payments cannot be changed');
+    }
+    return inv;
+  }
+
+  /** Change the invoice header: customer, dates, place of supply, notes and terms. */
+  async updateInvoice(tenantId: string, invoiceId: string, body: Record<string, unknown>) {
+    const allowed = ['contact_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions'];
+    const unknown = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
+    if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
+    await this.db.transaction(async (client) => {
+      await this.editable(client, invoiceId);
+      const sets: string[] = [];
+      const values: unknown[] = [invoiceId];
+      const set = (col: string, v: unknown) => sets.push(`${col} = $${values.push(v)}`);
+      if (body.contact_id !== undefined) {
+        const bill = await this.billTo(client, (body.contact_id as string) || null);
+        set('contact_id', body.contact_id || null);
+        set('bill_to_name', bill?.name ?? null);
+        set('bill_to_address', bill?.address ?? null);
+        set('bill_to_gstin', bill?.gstin ?? null);
+        set('bill_to_phone', bill?.phone ?? null);
+        set('bill_to_email', bill?.email ?? null);
+        if (body.place_of_supply === undefined && bill?.state) set('place_of_supply', bill.state);
+      }
+      if (body.invoice_date !== undefined) set('invoice_date', cleanDate(body.invoice_date, 'Invoice date') ?? this.todayInIST());
+      if (body.due_date !== undefined) set('due_date', cleanDate(body.due_date, 'Due date'));
+      if (body.place_of_supply !== undefined) set('place_of_supply', cleanState(body.place_of_supply));
+      if (body.notes !== undefined) set('notes', typeof body.notes === 'string' ? body.notes.trim() || null : null);
+      if (body.terms_conditions !== undefined) set('terms_conditions', typeof body.terms_conditions === 'string' ? body.terms_conditions.trim() || null : null);
+      if (sets.length) await client.query(`UPDATE invoices SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, values);
+      await this.recalculate(client, tenantId, invoiceId);
+    }, { tenantId });
+    return this.getInvoice(tenantId, invoiceId);
+  }
+
+  /** Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). */
   async addLineItem(
     tenantId: string,
     invoiceId: string,
-    data: {
-      product_id?: string;
-      description: string;
-      quantity: number;
-      unit_price_in_paise: number;
-      gst_rate: number;
-    }
+    data: { product_id?: string; description?: string; quantity: number; unit_price_in_paise?: number; gst_rate?: number; hsn_sac_code?: string; unit?: string }
   ) {
-    const quantity = Number(data?.quantity);
-    const unitPrice = data?.unit_price_in_paise;
-    const gstRate = Number(data?.gst_rate ?? 0);
-    if (!data?.description?.trim()) throw new BadRequestException('description is required');
-    if (!(quantity > 0)) throw new BadRequestException('quantity must be greater than 0');
-    if (!Number.isInteger(unitPrice) || unitPrice < 0) {
-      throw new BadRequestException('unit_price_in_paise must be a whole number of paise, 0 or more');
-    }
-    if (!(gstRate >= 0 && gstRate <= 100)) throw new BadRequestException('gst_rate must be between 0 and 100');
+    await this.db.transaction(async (client) => {
+      await this.editable(client, invoiceId);
+      let product: { name: string; description: string | null; price_in_paise: number; gst_rate: string; hsn_sac_code: string | null; unit: string | null } | undefined;
+      if (data?.product_id) {
+        product = (await client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id])).rows[0];
+        if (!product) throw new BadRequestException('That product does not exist');
+      }
+      const description = (data?.description?.trim() || product?.name || '').slice(0, 255);
+      const quantity = Number(data?.quantity ?? 1);
+      const unitPrice = data?.unit_price_in_paise ?? product?.price_in_paise;
+      const gstRate = Number(data?.gst_rate ?? product?.gst_rate ?? 0);
+      if (!description) throw new BadRequestException('Describe the item');
+      if (!(quantity > 0) || quantity > 1e7) throw new BadRequestException('Quantity must be more than 0');
+      if (!Number.isInteger(unitPrice) || (unitPrice as number) < 0) throw new BadRequestException('Price must be a whole number of paise, 0 or more');
+      if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(gstRate)) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
+      await client.query(
+        `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
+                                         line_total_in_paise, hsn_sac_code, unit, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+                 COALESCE((SELECT max(position) + 1 FROM invoice_line_items WHERE invoice_id = $1), 0))`,
+        [invoiceId, data?.product_id || null, description, quantity, unitPrice, gstRate, Math.round(quantity * (unitPrice as number)),
+         (data?.hsn_sac_code ?? product?.hsn_sac_code ?? null) || null, (data?.unit ?? product?.unit ?? null) || null]
+      );
+      await this.recalculate(client, tenantId, invoiceId);
+    }, { tenantId });
+    return this.getInvoice(tenantId, invoiceId);
+  }
 
-    const exists = await this.db.query(`SELECT 1 FROM invoices WHERE id = $1`, [invoiceId], { tenantId });
-    if (exists.rows.length === 0) throw new NotFoundException('Invoice not found');
+  async updateLineItem(tenantId: string, invoiceId: string, itemId: string, data: { description?: string; quantity?: number; unit_price_in_paise?: number; gst_rate?: number }) {
+    await this.db.transaction(async (client) => {
+      await this.editable(client, invoiceId);
+      const item = (await client.query(`SELECT * FROM invoice_line_items WHERE id = $1 AND invoice_id = $2`, [itemId, invoiceId])).rows[0];
+      if (!item) throw new NotFoundException('Line not found');
+      const q = data.quantity !== undefined ? Number(data.quantity) : Number(item.quantity);
+      const p = data.unit_price_in_paise !== undefined ? data.unit_price_in_paise : Number(item.unit_price_in_paise);
+      const g = data.gst_rate !== undefined ? Number(data.gst_rate) : Number(item.gst_rate);
+      if (!(q > 0)) throw new BadRequestException('Quantity must be more than 0');
+      if (!Number.isInteger(p) || p < 0) throw new BadRequestException('Price must be a whole number of paise');
+      if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(g)) throw new BadRequestException('GST rate must be a valid slab');
+      await client.query(
+        `UPDATE invoice_line_items SET description = $3, quantity = $4, unit_price_in_paise = $5, gst_rate = $6, line_total_in_paise = $7
+         WHERE id = $1 AND invoice_id = $2`,
+        [itemId, invoiceId, data.description?.trim() || item.description, q, p, g, Math.round(q * p)]
+      );
+      await this.recalculate(client, tenantId, invoiceId);
+    }, { tenantId });
+    return this.getInvoice(tenantId, invoiceId);
+  }
 
-    const lineTotal = Math.round(quantity * unitPrice);
-
-    const result = await this.db.query(
-      `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity,
-                                       unit_price_in_paise, gst_rate, line_total_in_paise)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise`,
-      [
-        invoiceId,
-        data.product_id || null,
-        data.description.trim(),
-        quantity,
-        unitPrice,
-        gstRate,
-        lineTotal,
-      ],
-      { tenantId }
-    );
-
-    await this.recalculateInvoiceTotals(tenantId, invoiceId);
-    return result.rows[0];
+  async deleteLineItem(tenantId: string, invoiceId: string, itemId: string) {
+    await this.db.transaction(async (client) => {
+      await this.editable(client, invoiceId);
+      const r = await client.query(`DELETE FROM invoice_line_items WHERE id = $1 AND invoice_id = $2 RETURNING id`, [itemId, invoiceId]);
+      if (r.rows.length === 0) throw new NotFoundException('Line not found');
+      await this.recalculate(client, tenantId, invoiceId);
+    }, { tenantId });
+    return this.getInvoice(tenantId, invoiceId);
   }
 
   async getLineItems(tenantId: string, invoiceId: string) {
     const result = await this.db.query(
-      `SELECT id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise
-       FROM invoice_line_items WHERE invoice_id = $1`,
+      `SELECT id, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit
+       FROM invoice_line_items WHERE invoice_id = $1 ORDER BY position, created_at`,
       [invoiceId],
       { tenantId }
     );
-
     return result.rows;
   }
 
-  async recalculateInvoiceTotals(tenantId: string, invoiceId: string) {
-    const lineItemsResult = await this.db.query(
-      `SELECT line_total_in_paise, gst_rate
-       FROM invoice_line_items WHERE invoice_id = $1`,
-      [invoiceId],
-      { tenantId }
-    );
-
-    const subtotal = lineItemsResult.rows.reduce((sum, row) => sum + (row.line_total_in_paise || 0), 0);
-
-    const invoiceResult = await this.db.query(
-      `SELECT place_of_supply FROM invoices WHERE id = $1`,
-      [invoiceId],
-      { tenantId }
-    );
-
-    const tenantResult = await this.db.query(
-      `SELECT state FROM tenants WHERE id = $1`,
-      [tenantId],
-      { tenantId }
-    );
-
-    const placeOfSupply = invoiceResult.rows[0]?.place_of_supply;
-    const tenantState = tenantResult.rows[0]?.state;
-
-    let totalCgst = 0, totalSgst = 0, totalIgst = 0;
-
-    for (const item of lineItemsResult.rows) {
-      const { cgst, sgst, igst } = this.calculateGST(
-        item.line_total_in_paise,
-        item.gst_rate,
-        placeOfSupply,
-        tenantState
-      );
-      totalCgst += cgst;
-      totalSgst += sgst;
-      totalIgst += igst;
+  private async recalculate(client: PoolClient, tenantId: string, invoiceId: string) {
+    const items = (await client.query(`SELECT line_total_in_paise, gst_rate FROM invoice_line_items WHERE invoice_id = $1`, [invoiceId])).rows;
+    const place = (await client.query(`SELECT place_of_supply FROM invoices WHERE id = $1`, [invoiceId])).rows[0]?.place_of_supply;
+    const tenantState = (await client.query(`SELECT state FROM tenants WHERE id = $1`, [tenantId])).rows[0]?.state;
+    let subtotal = 0, cgst = 0, sgst = 0, igst = 0;
+    for (const item of items) {
+      subtotal += Number(item.line_total_in_paise);
+      const t = this.calculateGST(Number(item.line_total_in_paise), Number(item.gst_rate), place, tenantState);
+      cgst += t.cgst;
+      sgst += t.sgst;
+      igst += t.igst;
     }
-
-    const totalTax = totalCgst + totalSgst + totalIgst;
-    const total = subtotal + totalTax;
-
-    await this.db.query(
-      `UPDATE invoices
-       SET subtotal_in_paise = $1, cgst_amount_in_paise = $2, sgst_amount_in_paise = $3,
-           igst_amount_in_paise = $4, total_tax_in_paise = $5, total_in_paise = $6,
-           updated_at = now()
+    const tax = cgst + sgst + igst;
+    await client.query(
+      `UPDATE invoices SET subtotal_in_paise = $1, cgst_amount_in_paise = $2, sgst_amount_in_paise = $3,
+              igst_amount_in_paise = $4, total_tax_in_paise = $5, total_in_paise = $6,
+              payment_status = CASE WHEN paid_amount_in_paise >= $6 AND $6 > 0 THEN 'paid'
+                                    WHEN paid_amount_in_paise > 0 THEN 'partial' ELSE 'unpaid' END,
+              updated_at = now()
        WHERE id = $7`,
-      [subtotal, totalCgst, totalSgst, totalIgst, totalTax, total, invoiceId],
-      { tenantId }
+      [subtotal, cgst, sgst, igst, tax, subtotal + tax, invoiceId]
     );
+  }
+
+  /** Kept for callers outside this service; recalculates in its own transaction. */
+  async recalculateInvoiceTotals(tenantId: string, invoiceId: string) {
+    await this.db.transaction((client) => this.recalculate(client, tenantId, invoiceId), { tenantId });
   }
 
   async getInvoice(tenantId: string, invoiceId: string) {
     const result = await this.db.query(
-      `SELECT id, invoice_number, invoice_date, due_date, invoice_type, status,
-              subtotal_in_paise, cgst_amount_in_paise, sgst_amount_in_paise,
-              igst_amount_in_paise, total_tax_in_paise, total_in_paise,
-              payment_status, paid_amount_in_paise, notes, terms_conditions,
-              deal_id, contact_id, created_at
-       FROM invoices WHERE id = $1`,
+      `SELECT i.*, (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at,
+              d.name AS deal_name
+       FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id WHERE i.id = $1`,
       [invoiceId],
       { tenantId }
     );
-
     if (result.rows.length === 0) return null;
-
-    const invoice = result.rows[0];
-    const lineItems = await this.getLineItems(tenantId, invoiceId);
-
-    return { ...invoice, line_items: lineItems };
+    const [lineItems, payments, company] = await Promise.all([
+      this.getLineItems(tenantId, invoiceId),
+      this.db.query(
+        `SELECT id, amount_in_paise, payment_method, transaction_id, notes, paid_at FROM invoice_payments
+         WHERE invoice_id = $1 ORDER BY paid_at`,
+        [invoiceId],
+        { tenantId }
+      ),
+      this.db.query(
+        `SELECT name, gstin, state, address, phone, email, pan, bank_details, upi_id FROM tenants WHERE id = $1`,
+        [tenantId],
+        { tenantId }
+      ),
+    ]);
+    const inv = result.rows[0];
+    return {
+      ...inv,
+      place_of_supply_name: inv.place_of_supply ? GST_STATES[inv.place_of_supply] ?? null : null,
+      line_items: lineItems,
+      payments: payments.rows,
+      seller: { ...company.rows[0], state_name: company.rows[0]?.state ? GST_STATES[company.rows[0].state] ?? null : null },
+    };
   }
 
-  async updateInvoiceStatus(
-    tenantId: string,
-    invoiceId: string,
-    status: string
-  ) {
+  async updateInvoiceStatus(tenantId: string, invoiceId: string, status: string) {
     if (!INVOICE_STATUSES.includes(status as (typeof INVOICE_STATUSES)[number])) {
       throw new BadRequestException(`Status must be one of: ${INVOICE_STATUSES.join(', ')}`);
     }
     const result = await this.db.query(
-      `UPDATE invoices SET status = $1, updated_at = now() WHERE id = $2
-       RETURNING id, invoice_number, status, payment_status`,
+      `UPDATE invoices SET status = $1::text, sent_at = CASE WHEN $1::text = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END,
+              updated_at = now()
+       WHERE id = $2 RETURNING id, invoice_number, status, payment_status`,
       [status, invoiceId],
       { tenantId }
     );
-
     return result.rows[0] || null;
+  }
+
+  /** Quote -> invoice: copies the customer and lines into a new numbered invoice. */
+  async convertQuote(tenantId: string, quoteId: string, userId?: string) {
+    const quote = await this.getInvoice(tenantId, quoteId);
+    if (!quote) throw new NotFoundException('Quote not found');
+    if (quote.invoice_type !== 'quote') throw new BadRequestException('Only a quote can be turned into an invoice');
+    if (quote.line_items.length === 0) throw new BadRequestException('Add items to the quote first');
+    const existing = await this.db.query(`SELECT id FROM invoices WHERE source_quote_id = $1 AND status <> 'cancelled'`, [quoteId], { tenantId });
+    if (existing.rows.length) throw new BadRequestException('This quote already has an invoice');
+
+    const inv = await this.createInvoice(tenantId, {
+      invoice_type: 'invoice',
+      contact_id: quote.contact_id ?? undefined,
+      deal_id: quote.deal_id ?? undefined,
+      place_of_supply: quote.place_of_supply ?? undefined,
+      notes: quote.notes ?? undefined,
+      terms_conditions: quote.terms_conditions ?? undefined,
+    }, userId);
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
+                                         line_total_in_paise, hsn_sac_code, unit, position)
+         SELECT $2, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit, position
+         FROM invoice_line_items WHERE invoice_id = $1`,
+        [quoteId, inv!.id]
+      );
+      await client.query(`UPDATE invoices SET source_quote_id = $1 WHERE id = $2`, [quoteId, inv!.id]);
+      await client.query(`UPDATE invoices SET status = 'accepted', updated_at = now() WHERE id = $1`, [quoteId]);
+      await this.recalculate(client, tenantId, inv!.id);
+    }, { tenantId });
+    return this.getInvoice(tenantId, inv!.id);
+  }
+
+  /**
+   * Quotes can be deleted. Invoices are cancelled instead, so the numbering stays
+   * consecutive (CRM-11).
+   */
+  async removeInvoice(tenantId: string, invoiceId: string) {
+    const inv = (await this.db.query(`SELECT invoice_type, paid_amount_in_paise FROM invoices WHERE id = $1`, [invoiceId], { tenantId })).rows[0];
+    if (!inv) throw new NotFoundException('Not found');
+    if (inv.invoice_type === 'quote') {
+      await this.db.query(`DELETE FROM invoices WHERE id = $1`, [invoiceId], { tenantId });
+      return { deleted: true };
+    }
+    if (Number(inv.paid_amount_in_paise) > 0) throw new BadRequestException('An invoice with payments cannot be cancelled');
+    await this.db.query(`UPDATE invoices SET status = 'cancelled', updated_at = now() WHERE id = $1`, [invoiceId], { tenantId });
+    return { cancelled: true };
   }
 
   async recordPayment(
     tenantId: string,
     invoiceId: string,
-    data: { amount_in_paise: number; payment_method?: string; transaction_id?: string }
+    data: { amount_in_paise: number; payment_method?: string; transaction_id?: string; paid_at?: string; notes?: string }
   ) {
     const amount = data?.amount_in_paise;
     if (!Number.isInteger(amount) || amount <= 0) {
       throw new BadRequestException('amount_in_paise must be a positive whole number');
     }
+    const methods = ['upi', 'cash', 'bank_transfer', 'cheque', 'card', 'net_banking', 'nach', 'other'];
+    if (data.payment_method && !methods.includes(data.payment_method)) {
+      throw new BadRequestException(`payment_method must be one of: ${methods.join(', ')}`);
+    }
+    const paidAt = cleanDate(data.paid_at, 'Payment date');
 
     return this.db.transaction(async (client) => {
       // Lock the invoice row so two payments at once cannot both read the old total.
       const invoice = await client.query(
-        `SELECT total_in_paise, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`,
+        `SELECT total_in_paise, paid_amount_in_paise, invoice_type, status FROM invoices WHERE id = $1 FOR UPDATE`,
         [invoiceId]
       );
-      if (invoice.rows.length === 0) {
-        throw new NotFoundException('Invoice not found');
+      if (invoice.rows.length === 0) throw new NotFoundException('Invoice not found');
+      const inv = invoice.rows[0];
+      if (inv.invoice_type !== 'invoice') throw new BadRequestException('Payments are recorded on invoices, not quotes');
+      if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled');
+      const newPaid = Number(inv.paid_amount_in_paise) + amount;
+      if (newPaid > Number(inv.total_in_paise)) {
+        throw new BadRequestException(`That is more than the ₹${((Number(inv.total_in_paise) - Number(inv.paid_amount_in_paise)) / 100).toFixed(2)} still due`);
       }
 
       await client.query(
-        `INSERT INTO invoice_payments (invoice_id, amount_in_paise, payment_method, transaction_id)
-         VALUES ($1, $2, $3, $4)`,
-        [invoiceId, amount, data.payment_method || null, data.transaction_id || null]
+        `INSERT INTO invoice_payments (invoice_id, amount_in_paise, payment_method, transaction_id, notes, paid_at)
+         VALUES ($1, $2, $3, $4, $5, COALESCE($6::date::timestamptz, now()))`,
+        [invoiceId, amount, data.payment_method || null, data.transaction_id?.trim() || null, data.notes?.trim() || null, paidAt]
       );
-
-      const { total_in_paise: total, paid_amount_in_paise: paid } = invoice.rows[0];
-      const newPaid = Number(paid) + amount;
-      const paymentStatus = newPaid >= Number(total) ? 'paid' : 'partial';
-
+      const paymentStatus = newPaid >= Number(inv.total_in_paise) ? 'paid' : 'partial';
       const result = await client.query(
         `UPDATE invoices
-         SET paid_amount_in_paise = $1, payment_status = $2, updated_at = now()
+         SET paid_amount_in_paise = $1, payment_status = $2::text,
+             status = CASE WHEN $2::text = 'paid' THEN 'paid' ELSE status END, updated_at = now()
          WHERE id = $3
          RETURNING paid_amount_in_paise, payment_status`,
         [newPaid, paymentStatus, invoiceId]

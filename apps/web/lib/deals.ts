@@ -1,0 +1,64 @@
+// Deals client types and helpers (CRM-06, CRM-07).
+
+export interface Stage {
+  id: string;
+  name: string;
+  position: number;
+  win_probability: number | null;
+  required_fields: string[];
+}
+export interface Pipeline {
+  id: string;
+  name: string;
+  is_default: boolean;
+  open_deals?: number;
+  stages?: Stage[];
+}
+export interface Deal {
+  id: string;
+  name: string;
+  description: string | null;
+  pipeline_id: string;
+  stage_id: string | null;
+  value: number | null;
+  win_probability: number;
+  expected_close_date: string | null;
+  owner_id: string | null;
+  contact_id: string | null;
+  contact_name: string | null;
+  company_id: string | null;
+  company_name: string | null;
+  contact_phone: string | null;
+  contact_email: string | null;
+  status: 'open' | 'won' | 'lost';
+  lost_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export const REQUIRABLE: Record<string, string> = {
+  value: 'Deal value',
+  expected_close_date: 'Expected close date',
+  contact_id: 'Contact',
+  owner_id: 'Owner',
+};
+
+/** ₹ amount from paise with Indian grouping: 15000000 -> "₹1,50,000". */
+export function rupees(paise: number | null | undefined): string {
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format((paise ?? 0) / 100);
+}
+
+/** "1,50,000" or "1500.50" -> paise; null when blank or invalid. */
+export function parseRupees(input: string): number | null {
+  const cleaned = input.replace(/[₹,\s]/g, '');
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
+}
+
+/** "2026-12-31" -> "31 Dec 2026". */
+export function formatDay(day: string | null | undefined): string {
+  if (!day) return '—';
+  const [y, m, d] = day.slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}

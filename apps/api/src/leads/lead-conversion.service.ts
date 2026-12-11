@@ -37,6 +37,9 @@ export class LeadConversionService {
       const lastName = lastNameParts.join(' ') || null;
 
       let companyId = data?.company_id || null;
+      if (companyId && (await client.query(`SELECT 1 FROM companies WHERE id = $1`, [companyId])).rows.length === 0) {
+        throw new BadRequestException('That company does not exist');
+      }
       if (data?.create_company && data.company_name?.trim()) {
         const companyResult = await client.query(
           `INSERT INTO companies (tenant_id, name) VALUES ($1, $2) RETURNING id`,
@@ -83,6 +86,11 @@ export class LeadConversionService {
   ) {
     return this.db.transaction(async (client) => {
       const lead = await this.getLeadOrThrow(client, leadId);
+      for (const [table, id] of [['contacts', data?.contact_id], ['pipelines', data?.pipeline_id]] as const) {
+        if (id && (await client.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).rows.length === 0) {
+          throw new BadRequestException(`That ${table === 'contacts' ? 'contact' : 'pipeline'} does not exist`);
+        }
+      }
 
       let pipelineId = data?.pipeline_id;
       if (!pipelineId) {
@@ -169,6 +177,9 @@ export class LeadConversionService {
       const full = (await client.query(`SELECT owner_id, gstin FROM leads WHERE id = $1`, [leadId])).rows[0];
 
       let companyId = data?.company_id || null;
+      if (companyId && (await client.query(`SELECT 1 FROM companies WHERE id = $1`, [companyId])).rows.length === 0) {
+        throw new BadRequestException('That company does not exist');
+      }
       if (!companyId && data?.company_name?.trim()) {
         companyId = (
           await client.query(
@@ -191,6 +202,9 @@ export class LeadConversionService {
       let deal = null;
       if (data?.create_deal !== false) {
         let pipelineId = data?.pipeline_id;
+        if (pipelineId && (await client.query(`SELECT 1 FROM pipelines WHERE id = $1`, [pipelineId])).rows.length === 0) {
+          throw new BadRequestException('That pipeline does not exist');
+        }
         if (!pipelineId) {
           pipelineId = (
             await client.query(`SELECT id FROM pipelines WHERE tenant_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, [tenantId])
