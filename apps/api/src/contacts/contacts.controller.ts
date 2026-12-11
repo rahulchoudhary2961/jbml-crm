@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ContactsService } from './contacts.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('contacts')
 @UseGuards(AuthGuard)
@@ -51,7 +52,7 @@ export class ContactsController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.contacts.getContact(req.tenantId, id);
+    return found(await this.contacts.getContact(req.tenantId, id), 'Contact');
   }
 
   @Put(':id')
@@ -60,12 +61,12 @@ export class ContactsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.contacts.updateContact(req.tenantId, id, body);
+    return found(await this.contacts.updateContact(req.tenantId, id, body), 'Contact');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    const deleted = await this.contacts.deleteContact(req.tenantId, id);
-    return { deleted };
+    found((await this.contacts.deleteContact(req.tenantId, id)) || null, 'Contact');
+    return { deleted: true };
   }
 }

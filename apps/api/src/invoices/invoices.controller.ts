@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { InvoicesService } from './invoices.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('invoices')
 @UseGuards(AuthGuard)
@@ -66,7 +67,7 @@ export class InvoicesController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.invoices.updateInvoiceStatus(req.tenantId, id, body.status);
+    return found(await this.invoices.updateInvoiceStatus(req.tenantId, id, body.status), 'Invoice');
   }
 
   @Post(':id/payments')

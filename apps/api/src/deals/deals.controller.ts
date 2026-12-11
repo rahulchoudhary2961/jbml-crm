@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { DealsService } from './deals.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('deals')
 @UseGuards(AuthGuard)
@@ -27,7 +28,7 @@ export class DealsController {
     @NestRequest() req: any,
     @Param('pipelineId') pipelineId: string
   ) {
-    return this.deals.getPipelineWithStages(req.tenantId, pipelineId);
+    return found(await this.deals.getPipelineWithStages(req.tenantId, pipelineId), 'Pipeline');
   }
 
   @Get('pipeline/:pipelineId')
@@ -57,7 +58,7 @@ export class DealsController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.deals.getDeal(req.tenantId, id);
+    return found(await this.deals.getDeal(req.tenantId, id), 'Deal');
   }
 
   @Put(':id')
@@ -66,12 +67,12 @@ export class DealsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.deals.updateDeal(req.tenantId, id, body);
+    return found(await this.deals.updateDeal(req.tenantId, id, body), 'Deal');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    const deleted = await this.deals.deleteDeal(req.tenantId, id);
-    return { deleted };
+    found((await this.deals.deleteDeal(req.tenantId, id)) || null, 'Deal');
+    return { deleted: true };
   }
 }

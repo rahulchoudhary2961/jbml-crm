@@ -13,6 +13,7 @@ import {
 import { LeadsService } from './leads.service.js';
 import { LeadConversionService } from './lead-conversion.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('leads')
 @UseGuards(AuthGuard)
@@ -67,7 +68,7 @@ export class LeadsController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.leads.getLead(req.tenantId, id);
+    return found(await this.leads.getLead(req.tenantId, id), 'Lead');
   }
 
   @Put(':id')
@@ -76,13 +77,13 @@ export class LeadsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.leads.updateLead(req.tenantId, id, body);
+    return found(await this.leads.updateLead(req.tenantId, id, body), 'Lead');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    const deleted = await this.leads.deleteLead(req.tenantId, id);
-    return { deleted };
+    found((await this.leads.deleteLead(req.tenantId, id)) || null, 'Lead');
+    return { deleted: true };
   }
 
   @Post(':id/convert-to-contact')

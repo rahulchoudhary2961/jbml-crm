@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { buildUpdate } from '../common/db-helpers.js';
 
 @Injectable()
 export class CompaniesService {
@@ -79,16 +80,11 @@ export class CompaniesService {
       employee_count: number;
     }>
   ) {
-    const fields: any[] = [];
-    const values: unknown[] = [companyId];
-    let paramCount = 2;
-
-    Object.entries(data).forEach(([key, value]) => {
-      if (value !== undefined) {
-        fields.push(`${key} = $${paramCount++}`);
-        values.push(value);
-      }
-    });
+    const update = buildUpdate(data, [
+      'name', 'gstin', 'pan', 'website', 'industry', 'employee_count',
+    ]);
+    const fields = update.fields;
+    const values: unknown[] = [companyId, ...update.values];
 
     if (fields.length === 0) {
       return this.getCompany(tenantId, companyId);

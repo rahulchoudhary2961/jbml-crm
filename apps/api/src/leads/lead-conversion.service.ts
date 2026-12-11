@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { InvoicesService } from '../invoices/invoices.service.js';
 
@@ -9,6 +10,17 @@ export class LeadConversionService {
     private invoices: InvoicesService,
   ) {}
 
+  private async getLeadOrThrow(client: PoolClient, leadId: string) {
+    const result = await client.query(
+      `SELECT id, name, email, phone_normalized, email_lower, status FROM leads WHERE id = $1`,
+      [leadId]
+    );
+    if (result.rows.length === 0) {
+      throw new NotFoundException('Lead not found');
+    }
+    return result.rows[0];
+  }
+
   async convertLeadToContact(
     tenantId: string,
     leadId: string,
@@ -16,187 +28,155 @@ export class LeadConversionService {
       company_id?: string;
       company_name?: string;
       create_company?: boolean;
-    }
+    } = {}
   ) {
-    const leadResult = await this.db.query(
-      `SELECT id, name, email, phone_normalized, email_lower FROM leads WHERE id = $1`,
-      [leadId],
-      { tenantId }
-    );
+    // One transaction: a failure part-way never leaves a stray company or contact behind.
+    return this.db.transaction(async (client) => {
+      const lead = await this.getLeadOrThrow(client, leadId);
+      const [firstName, ...lastNameParts] = String(lead.name).trim().split(/\s+/);
+      const lastName = lastNameParts.join(' ') || null;
 
-    if (leadResult.rows.length === 0) {
-      throw new Error('Lead not found');
-    }
+      let companyId = data?.company_id || null;
+      if (data?.create_company && data.company_name?.trim()) {
+        const companyResult = await client.query(
+          `INSERT INTO companies (tenant_id, name) VALUES ($1, $2) RETURNING id`,
+          [tenantId, data.company_name.trim()]
+        );
+        companyId = companyResult.rows[0].id;
+      }
 
-    const lead = leadResult.rows[0];
-    const [firstName, ...lastNameParts] = lead.name.split(' ');
-    const lastName = lastNameParts.join(' ') || '';
-
-    let companyId = data.company_id;
-
-    if (data.create_company && data.company_name) {
-      const companyResult = await this.db.query(
-        `INSERT INTO companies (tenant_id, name) VALUES ($1, $2)
-         RETURNING id`,
-        [tenantId, data.company_name],
-        { tenantId }
+      const contactResult = await client.query(
+        `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email,
+                               phone_normalized, email_lower, is_primary)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, true)
+         RETURNING id, first_name, last_name, email, company_id`,
+        [
+          tenantId,
+          companyId,
+          firstName,
+          lastName,
+          lead.email || null,
+          lead.phone_normalized || null,
+          lead.email_lower || null,
+        ]
       );
-      companyId = companyResult.rows[0].id;
-    }
 
-    const contactResult = await this.db.query(
-      `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email,
-                             phone_normalized, email_lower, is_primary)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, true)
-       RETURNING id, first_name, last_name, email, company_id`,
-      [
-        tenantId,
-        companyId || null,
-        firstName,
-        lastName,
-        lead.email || null,
-        lead.phone_normalized || null,
-        lead.email_lower || null,
-      ],
-      { tenantId }
-    );
+      await client.query(
+        `UPDATE leads SET status = 'converted', status_updated_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [leadId]
+      );
 
-    await this.db.query(
-      `UPDATE leads SET status = $1, updated_at = now() WHERE id = $2`,
-      ['converted', leadId],
-      { tenantId }
-    );
-
-    return {
-      contact: contactResult.rows[0],
-      company_id: companyId,
-    };
+      return { contact: contactResult.rows[0], company_id: companyId };
+    }, { tenantId });
   }
 
   async convertLeadToDeal(
     tenantId: string,
     leadId: string,
     data: {
-      contact_id: string;
+      contact_id?: string;
       pipeline_id?: string;
       deal_name?: string;
       deal_value_in_paise?: number;
-    }
+    } = {}
   ) {
-    const leadResult = await this.db.query(
-      `SELECT id, name FROM leads WHERE id = $1`,
-      [leadId],
-      { tenantId }
-    );
+    return this.db.transaction(async (client) => {
+      const lead = await this.getLeadOrThrow(client, leadId);
 
-    if (leadResult.rows.length === 0) {
-      throw new Error('Lead not found');
-    }
+      let pipelineId = data?.pipeline_id;
+      if (!pipelineId) {
+        const defaultPipeline = await client.query(
+          `SELECT id FROM pipelines WHERE tenant_id = $1
+           ORDER BY is_default DESC, created_at LIMIT 1`,
+          [tenantId]
+        );
+        pipelineId = defaultPipeline.rows[0]?.id;
+      }
+      if (!pipelineId) {
+        throw new BadRequestException('No sales pipeline exists for this company yet');
+      }
 
-    const lead = leadResult.rows[0];
-
-    let pipelineId = data.pipeline_id;
-    if (!pipelineId) {
-      const defaultPipeline = await this.db.query(
-        `SELECT id FROM pipelines WHERE tenant_id = $1 AND is_default = true LIMIT 1`,
-        [tenantId],
-        { tenantId }
+      const stagesResult = await client.query(
+        `SELECT id FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position ASC LIMIT 1`,
+        [pipelineId]
       );
-      pipelineId = defaultPipeline.rows[0]?.id;
-    }
 
-    const stagesResult = await this.db.query(
-      `SELECT id FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position ASC LIMIT 1`,
-      [pipelineId],
-      { tenantId }
-    );
+      const dealResult = await client.query(
+        `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value, contact_id, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'open')
+         RETURNING id, name, value, stage_id, status, contact_id`,
+        [
+          tenantId,
+          pipelineId,
+          stagesResult.rows[0]?.id ?? null,
+          data?.deal_name || `Deal from ${lead.name}`,
+          data?.deal_value_in_paise ?? 0,
+          data?.contact_id || null,
+        ]
+      );
 
-    const firstStageId = stagesResult.rows[0]?.id;
+      await client.query(
+        `UPDATE leads SET status = 'converted', status_updated_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [leadId]
+      );
 
-    const dealResult = await this.db.query(
-      `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value,
-                         contact_id, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'open')
-       RETURNING id, name, value, stage_id, status`,
-      [
-        tenantId,
-        pipelineId,
-        firstStageId,
-        data.deal_name || `Deal from ${lead.name}`,
-        data.deal_value_in_paise || 0,
-        data.contact_id,
-      ],
-      { tenantId }
-    );
-
-    await this.db.query(
-      `UPDATE leads SET status = $1, updated_at = now() WHERE id = $2`,
-      ['converted', leadId],
-      { tenantId }
-    );
-
-    return dealResult.rows[0];
+      return dealResult.rows[0];
+    }, { tenantId });
   }
 
   async convertLeadToQuote(
     tenantId: string,
     leadId: string,
     data: {
-      contact_id: string;
+      contact_id?: string;
       deal_id?: string;
-    }
+    } = {}
   ) {
-    const leadResult = await this.db.query(
-      `SELECT id, name FROM leads WHERE id = $1`,
-      [leadId],
-      { tenantId }
-    );
-
-    if (leadResult.rows.length === 0) {
-      throw new Error('Lead not found');
-    }
+    await this.db.transaction((client) => this.getLeadOrThrow(client, leadId), { tenantId });
 
     return this.invoices.createInvoice(tenantId, {
       invoice_type: 'quote',
-      contact_id: data.contact_id,
-      deal_id: data.deal_id,
+      contact_id: data?.contact_id,
+      deal_id: data?.deal_id,
     });
   }
 
   async getLeadConversionStatus(tenantId: string, leadId: string) {
-    const leadResult = await this.db.query(
-      `SELECT id, status, name FROM leads WHERE id = $1`,
-      [leadId],
-      { tenantId }
-    );
+    return this.db.transaction(async (client) => {
+      const lead = await this.getLeadOrThrow(client, leadId);
 
-    if (leadResult.rows.length === 0) {
-      return null;
-    }
+      // The contact created from this lead carries the lead's email or phone.
+      let contact: { id: string } | undefined;
+      if (lead.email_lower || lead.phone_normalized) {
+        const contactResult = await client.query(
+          `SELECT id FROM contacts
+           WHERE ($1::text IS NOT NULL AND email_lower = $1)
+              OR ($2::text IS NOT NULL AND phone_normalized = $2)
+           ORDER BY created_at DESC LIMIT 1`,
+          [lead.email_lower || null, lead.phone_normalized || null]
+        );
+        contact = contactResult.rows[0];
+      }
 
-    const lead = leadResult.rows[0];
+      let dealId: string | null = null;
+      if (contact) {
+        const dealResult = await client.query(
+          `SELECT id FROM deals WHERE contact_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [contact.id]
+        );
+        dealId = dealResult.rows[0]?.id ?? null;
+      }
 
-    const contactResult = await this.db.query(
-      `SELECT id, company_id FROM contacts WHERE first_name LIKE $1 OR email_lower = $2 LIMIT 1`,
-      [lead.name.split(' ')[0] + '%', lead.email_lower || null],
-      { tenantId }
-    );
-
-    const dealResult = await this.db.query(
-      `SELECT id FROM deals WHERE contact_id IN
-       (SELECT id FROM contacts WHERE company_id IN
-        (SELECT company_id FROM contacts WHERE id = $1)) LIMIT 1`,
-      [contactResult.rows[0]?.id || null],
-      { tenantId }
-    );
-
-    return {
-      lead_id: leadId,
-      status: lead.status,
-      has_contact: contactResult.rows.length > 0,
-      contact_id: contactResult.rows[0]?.id || null,
-      has_deal: dealResult.rows.length > 0,
-      deal_id: dealResult.rows[0]?.id || null,
-    };
+      return {
+        lead_id: leadId,
+        status: lead.status,
+        has_contact: !!contact,
+        contact_id: contact?.id ?? null,
+        has_deal: !!dealId,
+        deal_id: dealId,
+      };
+    }, { tenantId });
   }
 }

@@ -157,11 +157,12 @@ export class DashboardService {
   }
 
   async getFullDashboard(tenantId: string) {
-    const [leads, deals, contacts, revenue] = await Promise.all([
+    const [leads, deals, contacts, revenue, funnel] = await Promise.all([
       this.getLeadsMetrics(tenantId),
       this.getDealsMetrics(tenantId),
       this.getContactsMetrics(tenantId),
       this.getRevenueMetrics(tenantId),
+      this.getConversionFunnel(tenantId),
     ]);
 
     return {
@@ -169,6 +170,7 @@ export class DashboardService {
       deals,
       contacts,
       revenue,
+      funnel,
       generated_at: new Date().toISOString(),
     };
   }

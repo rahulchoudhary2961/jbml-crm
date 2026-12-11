@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+
+export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue'] as const;
 import { DatabaseService } from '../database/database.service.js';
 
 @Injectable()
@@ -62,7 +64,9 @@ export class InvoicesService {
   ) {
     let query = `SELECT id, invoice_number, invoice_date, due_date, invoice_type, status,
                         subtotal_in_paise, total_tax_in_paise, total_in_paise,
-                        payment_status, paid_amount_in_paise, created_at
+                        payment_status, paid_amount_in_paise, created_at,
+                        (SELECT MAX(p.paid_at) FROM invoice_payments p
+                          WHERE p.invoice_id = invoices.id) AS last_paid_at
                  FROM invoices WHERE tenant_id = $1 AND invoice_type = $2`;
     const params: unknown[] = [tenantId, type];
     let paramCount = 3;
@@ -146,7 +150,20 @@ export class InvoicesService {
       gst_rate: number;
     }
   ) {
-    const lineTotal = Math.round(data.quantity * data.unit_price_in_paise);
+    const quantity = Number(data?.quantity);
+    const unitPrice = data?.unit_price_in_paise;
+    const gstRate = Number(data?.gst_rate ?? 0);
+    if (!data?.description?.trim()) throw new BadRequestException('description is required');
+    if (!(quantity > 0)) throw new BadRequestException('quantity must be greater than 0');
+    if (!Number.isInteger(unitPrice) || unitPrice < 0) {
+      throw new BadRequestException('unit_price_in_paise must be a whole number of paise, 0 or more');
+    }
+    if (!(gstRate >= 0 && gstRate <= 100)) throw new BadRequestException('gst_rate must be between 0 and 100');
+
+    const exists = await this.db.query(`SELECT 1 FROM invoices WHERE id = $1`, [invoiceId], { tenantId });
+    if (exists.rows.length === 0) throw new NotFoundException('Invoice not found');
+
+    const lineTotal = Math.round(quantity * unitPrice);
 
     const result = await this.db.query(
       `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity,
@@ -156,10 +173,10 @@ export class InvoicesService {
       [
         invoiceId,
         data.product_id || null,
-        data.description,
-        data.quantity,
-        data.unit_price_in_paise,
-        data.gst_rate,
+        data.description.trim(),
+        quantity,
+        unitPrice,
+        gstRate,
         lineTotal,
       ],
       { tenantId }
@@ -258,6 +275,9 @@ export class InvoicesService {
     invoiceId: string,
     status: string
   ) {
+    if (!INVOICE_STATUSES.includes(status as (typeof INVOICE_STATUSES)[number])) {
+      throw new BadRequestException(`Status must be one of: ${INVOICE_STATUSES.join(', ')}`);
+    }
     const result = await this.db.query(
       `UPDATE invoices SET status = $1, updated_at = now() WHERE id = $2
        RETURNING id, invoice_number, status, payment_status`,
@@ -273,38 +293,39 @@ export class InvoicesService {
     invoiceId: string,
     data: { amount_in_paise: number; payment_method?: string; transaction_id?: string }
   ) {
-    await this.db.query(
-      `INSERT INTO invoice_payments (invoice_id, amount_in_paise, payment_method, transaction_id)
-       VALUES ($1, $2, $3, $4)`,
-      [invoiceId, data.amount_in_paise, data.payment_method || null, data.transaction_id || null],
-      { tenantId }
-    );
-
-    const invoiceResult = await this.db.query(
-      `SELECT total_in_paise, paid_amount_in_paise FROM invoices WHERE id = $1`,
-      [invoiceId],
-      { tenantId }
-    );
-
-    const invoice = invoiceResult.rows[0];
-    const newPaidAmount = invoice.paid_amount_in_paise + data.amount_in_paise;
-    let paymentStatus = 'unpaid';
-    if (newPaidAmount >= invoice.total_in_paise) {
-      paymentStatus = 'paid';
-    } else if (newPaidAmount > 0) {
-      paymentStatus = 'partial';
+    const amount = data?.amount_in_paise;
+    if (!Number.isInteger(amount) || amount <= 0) {
+      throw new BadRequestException('amount_in_paise must be a positive whole number');
     }
 
-    const result = await this.db.query(
-      `UPDATE invoices
-       SET paid_amount_in_paise = paid_amount_in_paise + $1,
-           payment_status = $2, updated_at = now()
-       WHERE id = $3
-       RETURNING paid_amount_in_paise, payment_status`,
-      [data.amount_in_paise, paymentStatus, invoiceId],
-      { tenantId }
-    );
+    return this.db.transaction(async (client) => {
+      // Lock the invoice row so two payments at once cannot both read the old total.
+      const invoice = await client.query(
+        `SELECT total_in_paise, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`,
+        [invoiceId]
+      );
+      if (invoice.rows.length === 0) {
+        throw new NotFoundException('Invoice not found');
+      }
 
-    return result.rows[0];
+      await client.query(
+        `INSERT INTO invoice_payments (invoice_id, amount_in_paise, payment_method, transaction_id)
+         VALUES ($1, $2, $3, $4)`,
+        [invoiceId, amount, data.payment_method || null, data.transaction_id || null]
+      );
+
+      const { total_in_paise: total, paid_amount_in_paise: paid } = invoice.rows[0];
+      const newPaid = Number(paid) + amount;
+      const paymentStatus = newPaid >= Number(total) ? 'paid' : 'partial';
+
+      const result = await client.query(
+        `UPDATE invoices
+         SET paid_amount_in_paise = $1, payment_status = $2, updated_at = now()
+         WHERE id = $3
+         RETURNING paid_amount_in_paise, payment_status`,
+        [newPaid, paymentStatus, invoiceId]
+      );
+      return result.rows[0];
+    }, { tenantId });
   }
 }

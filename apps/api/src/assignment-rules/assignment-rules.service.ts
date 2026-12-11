@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { buildUpdate } from '../common/db-helpers.js';
 
 @Injectable()
 export class AssignmentRulesService {
@@ -74,16 +75,11 @@ export class AssignmentRulesService {
       is_active: boolean;
     }>
   ) {
-    const fields: any[] = [];
-    const values: unknown[] = [ruleId];
-    let paramCount = 2;
-
-    Object.entries(data).forEach(([key, value]) => {
-      if (value !== undefined) {
-        fields.push(`${key} = $${paramCount++}`);
-        values.push(value);
-      }
-    });
+    const update = buildUpdate(data, [
+      'name', 'source_match', 'assigned_to_user_id', 'round_robin_pool', 'priority', 'is_active',
+    ]);
+    const fields = update.fields;
+    const values: unknown[] = [ruleId, ...update.values];
 
     if (fields.length === 0) {
       return this.getRule(tenantId, ruleId);

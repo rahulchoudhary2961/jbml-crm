@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ProductsService } from './products.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('products')
 @UseGuards(AuthGuard)
@@ -37,7 +38,7 @@ export class ProductsController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.products.getProduct(req.tenantId, id);
+    return found(await this.products.getProduct(req.tenantId, id), 'Product');
   }
 
   @Put(':id')
@@ -46,12 +47,12 @@ export class ProductsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.products.updateProduct(req.tenantId, id, body);
+    return found(await this.products.updateProduct(req.tenantId, id, body), 'Product');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    const deleted = await this.products.deleteProduct(req.tenantId, id);
-    return { deleted };
+    found((await this.products.deleteProduct(req.tenantId, id)) || null, 'Product');
+    return { deleted: true };
   }
 }

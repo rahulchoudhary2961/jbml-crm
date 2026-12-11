@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { CompaniesService } from './companies.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('companies')
 @UseGuards(AuthGuard)
@@ -37,7 +38,7 @@ export class CompaniesController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.companies.getCompany(req.tenantId, id);
+    return found(await this.companies.getCompany(req.tenantId, id), 'Company');
   }
 
   @Put(':id')
@@ -46,12 +47,12 @@ export class CompaniesController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.companies.updateCompany(req.tenantId, id, body);
+    return found(await this.companies.updateCompany(req.tenantId, id, body), 'Company');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    const deleted = await this.companies.deleteCompany(req.tenantId, id);
-    return { deleted };
+    found((await this.companies.deleteCompany(req.tenantId, id)) || null, 'Company');
+    return { deleted: true };
   }
 }

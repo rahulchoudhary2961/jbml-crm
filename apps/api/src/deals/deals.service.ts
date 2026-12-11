@@ -58,6 +58,17 @@ export class DealsService {
       expected_close_date?: string;
     }
   ) {
+    // A deal with no stage would not show on the board, so start it in the first stage.
+    let stageId = data.stage_id || null;
+    if (!stageId) {
+      const stage = await this.db.query(
+        `SELECT id FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position LIMIT 1`,
+        [data.pipeline_id],
+        { tenantId }
+      );
+      stageId = stage.rows[0]?.id ?? null;
+    }
+
     const result = await this.db.query(
       `INSERT INTO deals (
         tenant_id, name, pipeline_id, stage_id, value,
@@ -70,9 +81,9 @@ export class DealsService {
         tenantId,
         data.name,
         data.pipeline_id,
-        data.stage_id || null,
-        data.value || null,
-        data.win_probability || 0,
+        stageId,
+        data.value ?? null,
+        data.win_probability ?? 0,
         data.owner_id || null,
         data.expected_close_date || null,
       ],

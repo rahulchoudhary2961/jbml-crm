@@ -1,77 +1,18 @@
-import { Injectable, ConflictException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 
 @Injectable()
 export class LeadsService {
   constructor(private db: DatabaseService) {}
 
-  private normalizePhone(phone?: string): string | null {
-    if (!phone) return null;
-    const cleaned = phone.replace(/\D/g, '');
-    if (cleaned.length === 10) return `+91${cleaned}`;
-    if (cleaned.length === 12 && cleaned.startsWith('91')) return `+${cleaned}`;
-    return cleaned.length === 12 ? `+${cleaned}` : null;
-  }
-
-  private normalizeLowercase(value?: string): string | null {
-    return value ? value.toLowerCase() : null;
-  }
-
-  async checkDuplicates(
-    tenantId: string,
-    phone?: string,
-    email?: string,
-    gstin?: string
-  ): Promise<{ has_duplicates: boolean; duplicate_ids: string[] }> {
-    const phoneNorm = this.normalizePhone(phone);
-    const emailLower = this.normalizeLowercase(email);
-
-    const conditions = [];
-    const params: any[] = [tenantId];
-    let paramCount = 2;
-
-    if (phoneNorm) {
-      conditions.push(`(phone_normalized = $${paramCount})`);
-      params.push(phoneNorm);
-      paramCount++;
-    }
-    if (emailLower) {
-      conditions.push(`(email_lower = $${paramCount})`);
-      params.push(emailLower);
-      paramCount++;
-    }
-    if (gstin) {
-      conditions.push(`(gstin = $${paramCount})`);
-      params.push(gstin);
-      paramCount++;
-    }
-
-    if (conditions.length === 0) {
-      return { has_duplicates: false, duplicate_ids: [] };
-    }
-
-    // Note: This method uses queryNoContext which won't apply RLS.
-    // It should only be used for internal duplicate detection logic.
-    // For client-side duplicate suggestions, use getDuplicates() instead.
-    const result = await this.db.queryNoContext(
-      `SELECT id FROM leads
-       WHERE tenant_id = $1 AND (${conditions.join(' OR ')})`,
-      params
-    );
-
-    return {
-      has_duplicates: result.rows.length > 0,
-      duplicate_ids: result.rows.map((r) => r.id),
-    };
-  }
-
   async getDuplicates(tenantId: string, phone?: string, email?: string, gstin?: string) {
-    const phoneNorm = this.normalizePhone(phone);
-    const emailLower = this.normalizeLowercase(email);
+    const phoneNorm = normalizePhone(phone);
+    const emailLower = normalizeLowercase(email);
 
-    const conditions = [];
-    const params: any[] = [];
-    let paramCount = 1;
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    let paramCount = 2; // $1 is the tenant id
 
     if (phoneNorm) {
       conditions.push(`phone_normalized = $${paramCount++}`);
@@ -113,8 +54,8 @@ export class LeadsService {
       owner_id?: string;
     }
   ) {
-    const phoneNorm = this.normalizePhone(data.phone);
-    const emailLower = this.normalizeLowercase(data.email);
+    const phoneNorm = normalizePhone(data.phone);
+    const emailLower = normalizeLowercase(data.email);
 
     const result = await this.db.query(
       `INSERT INTO leads (
@@ -204,13 +145,13 @@ export class LeadsService {
       fields.push(`email = $${paramCount++}`);
       values.push(data.email);
       fields.push(`email_lower = $${paramCount++}`);
-      values.push(this.normalizeLowercase(data.email));
+      values.push(normalizeLowercase(data.email));
     }
     if (data.phone !== undefined) {
       fields.push(`phone = $${paramCount++}`);
       values.push(data.phone);
       fields.push(`phone_normalized = $${paramCount++}`);
-      values.push(this.normalizePhone(data.phone));
+      values.push(normalizePhone(data.phone));
     }
     if (data.source !== undefined) {
       fields.push(`source = $${paramCount++}`);

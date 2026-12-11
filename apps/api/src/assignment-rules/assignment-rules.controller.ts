@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { AssignmentRulesService } from './assignment-rules.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { found } from '../common/db-helpers.js';
 
 @Controller('assignment-rules')
 @UseGuards(AuthGuard)
@@ -37,7 +38,7 @@ export class AssignmentRulesController {
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return this.rules.getRule(req.tenantId, id);
+    return found(await this.rules.getRule(req.tenantId, id), 'Rule');
   }
 
   @Put(':id')
@@ -46,13 +47,13 @@ export class AssignmentRulesController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return this.rules.updateRule(req.tenantId, id, body);
+    return found(await this.rules.updateRule(req.tenantId, id, body), 'Rule');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    const deleted = await this.rules.deleteRule(req.tenantId, id);
-    return { deleted };
+    found((await this.rules.deleteRule(req.tenantId, id)) || null, 'Rule');
+    return { deleted: true };
   }
 
   @Post('apply/:leadId')

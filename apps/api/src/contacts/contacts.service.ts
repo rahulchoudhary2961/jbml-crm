@@ -1,21 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { buildUpdate, normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 
 @Injectable()
 export class ContactsService {
   constructor(private db: DatabaseService) {}
-
-  private normalizePhone(phone?: string): string | null {
-    if (!phone) return null;
-    const cleaned = phone.replace(/\D/g, '');
-    if (cleaned.length === 10) return `+91${cleaned}`;
-    if (cleaned.length === 12 && cleaned.startsWith('91')) return `+${cleaned}`;
-    return cleaned.length === 12 ? `+${cleaned}` : null;
-  }
-
-  private normalizeLowercase(value?: string): string | null {
-    return value ? value.toLowerCase() : null;
-  }
 
   async getContacts(tenantId: string, { companyId, skip = 0, take = 50 }: { companyId?: string; skip?: number; take?: number } = {}) {
     let query = `SELECT id, company_id, first_name, last_name, email, phone_normalized,
@@ -72,8 +61,8 @@ export class ContactsService {
         data.first_name,
         data.last_name || null,
         data.email || null,
-        this.normalizePhone(data.phone),
-        this.normalizeLowercase(data.email),
+        normalizePhone(data.phone),
+        normalizeLowercase(data.email),
         data.title || null,
         data.department || null,
       ],
@@ -109,26 +98,25 @@ export class ContactsService {
       shipping_address: string;
     }>
   ) {
-    const fields: any[] = [];
-    const values: unknown[] = [contactId];
-    let paramCount = 2;
+    const { phone, email, ...rest } = data ?? {};
+    const update = buildUpdate(rest, [
+      'company_id', 'first_name', 'last_name', 'title', 'department', 'billing_address',
+      'shipping_address',
+    ]);
+    const fields = update.fields;
+    const values: unknown[] = [contactId, ...update.values];
+    let paramCount = values.length + 1;
 
-    Object.entries(data).forEach(([key, value]) => {
-      if (value !== undefined) {
-        if (key === 'phone') {
-          fields.push(`phone_normalized = $${paramCount++}`);
-          values.push(this.normalizePhone(value));
-        } else if (key === 'email') {
-          fields.push(`email = $${paramCount++}`);
-          values.push(value);
-          fields.push(`email_lower = $${paramCount++}`);
-          values.push(this.normalizeLowercase(value));
-        } else {
-          fields.push(`${key} = $${paramCount++}`);
-          values.push(value);
-        }
-      }
-    });
+    if (phone !== undefined) {
+      fields.push(`phone_normalized = $${paramCount++}`);
+      values.push(normalizePhone(phone));
+    }
+    if (email !== undefined) {
+      fields.push(`email = $${paramCount++}`);
+      values.push(email || null);
+      fields.push(`email_lower = $${paramCount++}`);
+      values.push(normalizeLowercase(email));
+    }
 
     if (fields.length === 0) {
       return this.getContact(tenantId, contactId);
