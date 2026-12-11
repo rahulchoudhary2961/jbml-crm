@@ -289,7 +289,7 @@ export function TaskPage({ id }: { id: string }) {
                     onChange={(e) => void run(() => api(`/tasks/${id}/checklist/${item.id}`, { method: 'PUT', body: { assignee_id: e.target.value || null } }))}
                   >
                     <option value="">Anyone</option>
-                    {people.map((p) => (
+                    {people.filter((p) => p.status !== 'deactivated' || p.id === item.assignee_id).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
@@ -432,7 +432,7 @@ export function TaskPage({ id }: { id: string }) {
             <dl className="flex flex-col divide-y divide-line text-base">
               <Row label="Responsible">
                 <select className={field} value={task.responsible_id} onChange={(e) => void update({ responsible_id: e.target.value })} aria-label="Responsible">
-                  {people.map((p) => (
+                  {people.filter((p) => p.status !== 'deactivated' || p.id === task.responsible_id).map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>

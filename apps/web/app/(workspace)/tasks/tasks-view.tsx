@@ -33,7 +33,7 @@ const VIEW_LABEL: Record<TaskView, string> = {
 };
 
 const BOARD_COLUMNS: TaskStatus[] = ['new', 'in_progress', 'waiting', 'review', 'done'];
-const deadlineTone = { danger: 'text-danger-text font-medium', warning: 'text-warning-text font-medium', default: 'text-ink-700', muted: 'text-ink-500' };
+const deadlineTone = { danger: 'text-danger-text font-medium', warning: 'text-warning-strong font-medium', default: 'text-ink-700', muted: 'text-ink-500' };
 
 export function TasksView() {
   const [view, setView] = useState<TaskView>('responsible');
@@ -147,8 +147,8 @@ export function TasksView() {
           {(
             [
               ['overdue', counts.overdue, 'Overdue', 'bg-danger-faint text-danger-text', 'text-danger-strong'],
-              ['due_today', counts.due_today, 'Due today', 'bg-warning-faint text-warning-text', 'text-warning-strong'],
-              ['open', counts.open, 'Open', 'bg-info-faint text-info-text', 'text-info-strong'],
+              ['due_today', counts.due_today, 'Due today', 'bg-warning-faint text-warning-strong', 'text-warning-strong'],
+              ['open', counts.open, 'Open', 'bg-info-faint text-info-strong', 'text-info-strong'],
               ['done', counts.done, 'Done', 'bg-surface text-ink-500', 'text-ink'],
             ] as const
           ).map(([id, n, label, chip, num]) => (
@@ -551,7 +551,7 @@ function CalendarView({ tasks, now }: { tasks: TaskCard[]; now: number }) {
                   href={`/tasks/${t.id}`}
                   className={cn(
                     'truncate rounded-sm px-1 text-xs',
-                    t.status === 'done' ? 'bg-surface-muted text-ink-500 line-through' : t.is_overdue ? 'bg-danger-faint text-danger-text' : 'bg-info-faint text-info-text',
+                    t.status === 'done' ? 'bg-surface-muted text-ink-500 line-through' : t.is_overdue ? 'bg-danger-faint text-danger-text' : 'bg-info-faint text-info-strong',
                   )}
                 >
                   {t.title}

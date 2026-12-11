@@ -9,6 +9,7 @@ export default function SignUpPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [tenantName, setTenantName] = useState('');
+  const [fullName, setFullName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -21,12 +22,12 @@ export default function SignUpPage() {
       const response = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, tenantName }),
+        body: JSON.stringify({ email, password, tenantName, fullName }),
       });
 
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.message || 'Sign up failed');
+        const data = await response.json().catch(() => ({}));
+        throw new Error(Array.isArray(data.message) ? data.message.join(', ') : data.message || 'Sign up failed');
       }
 
       const data = await response.json();
@@ -54,6 +55,19 @@ export default function SignUpPage() {
         </div>
 
         <form onSubmit={handleSignUp} className="space-y-4">
+          <div>
+            <Input
+              label="Your name"
+              id="fullName"
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Priya Sharma"
+              autoComplete="name"
+              required
+            />
+          </div>
+
           <div>
             <Input
               label="Company name"
@@ -86,13 +100,15 @@ export default function SignUpPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
+              minLength={8}
+              autoComplete="new-password"
               required
             />
             <p className="text-xs text-ink-500 mt-1">At least 8 characters</p>
           </div>
 
           {error && (
-            <div className="p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong">
+            <div className="p-3 bg-danger-faint border border-danger-line rounded text-sm text-danger-strong">
               {error}
             </div>
           )}

@@ -1,12 +1,17 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
 import { Bell, Search, Sparkles } from 'lucide-react';
-import { Avatar, Button, StatusChip } from '@/components/ui';
+import { Avatar, Button } from '@/components/ui';
+import { isAdmin, signOut, switchCompany, useMe } from '@/lib/session';
 
-/** Top bar: search (Ctrl K), work-day timer, Ask AI, notifications, profile. 56px including its border. */
+/** Top bar: search (Ctrl K), Ask AI, notifications, profile menu. 56px including its border. */
 export function Topbar() {
   const searchRef = useRef<HTMLInputElement>(null);
+  const me = useMe();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   // Ctrl K (or Cmd K) focuses search from anywhere.
   useEffect(() => {
@@ -15,10 +20,21 @@ export function Topbar() {
         e.preventDefault();
         searchRef.current?.focus();
       }
+      if (e.key === 'Escape') setMenuOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  // Close the profile menu when clicking elsewhere.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onClick = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onClick);
+    return () => document.removeEventListener('mousedown', onClick);
+  }, [menuOpen]);
 
   return (
     <header className="flex h-topbar shrink-0 items-center gap-3 border-b border-line bg-surface px-4">
@@ -40,23 +56,75 @@ export function Topbar() {
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        {/* Sample value: the real timer comes with clock-in (HR-03). */}
-        <StatusChip tone="success" dot className="hidden md:inline-flex">
-          Working · 3h 12m
-        </StatusChip>
-        <Button variant="secondary" leadingIcon={<Sparkles size={16} className="text-ai" />}>
+        <Button
+          variant="secondary"
+          disabled
+          title="The AI assistant comes in a later release"
+          leadingIcon={<Sparkles size={16} className="text-ai" />}
+        >
           Ask AI
         </Button>
-        <span className="relative inline-flex">
-          <Button variant="secondary" aria-label="Notifications, 6 unread" leadingIcon={<Bell size={16} />} className="px-2" />
-          <span
-            aria-hidden="true"
-            className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-2xs font-semibold text-white"
+        <Button variant="secondary" aria-label="Notifications" leadingIcon={<Bell size={16} />} className="px-2" />
+
+        <div className="relative" ref={menuRef}>
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((o) => !o)}
+            className="rounded-full focus-visible:outline-none focus-visible:ring"
           >
-            6
-          </span>
-        </span>
-        <Avatar initials="PS" label="Priya Sharma, profile" />
+            <Avatar initials={me?.user.initials ?? '…'} label={me ? `${me.user.name}, profile menu` : 'Profile menu'} />
+          </button>
+          {menuOpen && me && (
+            <div
+              role="menu"
+              className="absolute right-0 top-10 z-10 flex w-64 flex-col rounded-lg border border-line bg-surface p-2 shadow-sm"
+            >
+              <div className="border-b border-line px-2 pb-2">
+                <p className="text-md font-semibold">{me.user.name}</p>
+                <p className="truncate text-sm text-ink-500">{me.user.email}</p>
+                <p className="mt-1 text-sm text-ink-700">
+                  {me.company.name} · <span className="capitalize">{me.role}</span>
+                </p>
+              </div>
+              {me.companies.length > 1 && (
+                <div className="border-b border-line py-1">
+                  <p className="px-2 py-1 text-xs font-medium uppercase text-ink-500">Switch company</p>
+                  {me.companies
+                    .filter((c) => c.id !== me.company.id)
+                    .map((c) => (
+                      <button
+                        key={c.id}
+                        role="menuitem"
+                        type="button"
+                        onClick={() => switchCompany(c.id)}
+                        className="w-full rounded px-2 py-1 text-left text-base hover:bg-surface-hover"
+                      >
+                        {c.name}
+                      </button>
+                    ))}
+                </div>
+              )}
+              <div className="flex flex-col py-1">
+                <Link role="menuitem" href="/settings/team" onClick={() => setMenuOpen(false)} className="rounded px-2 py-1 text-base hover:bg-surface-hover">
+                  {isAdmin(me) ? 'Team and invites' : 'Team'}
+                </Link>
+                <Link role="menuitem" href="/settings/billing" onClick={() => setMenuOpen(false)} className="rounded px-2 py-1 text-base hover:bg-surface-hover">
+                  Billing and plan
+                </Link>
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="rounded px-2 py-1 text-left text-base text-danger-text hover:bg-surface-hover"
+                >
+                  Sign out
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

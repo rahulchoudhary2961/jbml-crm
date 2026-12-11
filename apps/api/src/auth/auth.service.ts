@@ -7,22 +7,35 @@ import { createHash, randomBytes } from 'crypto';
 export class AuthService {
   constructor(private db: DatabaseService) {}
 
-  async signUp(email: string, password: string, tenantName: string) {
-    // Validate inputs
-    if (!email || !password || !tenantName) {
-      throw new BadRequestException('Email, password, and tenant name are required');
+  /** Password rule shown on the sign-up and join pages (ADM-08 basics). */
+  static checkPassword(password: unknown): string {
+    if (typeof password !== 'string' || password.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters');
     }
+    if (password.length > 200) throw new BadRequestException('Password is too long');
+    return password;
+  }
+
+  async signUp(email: string, password: string, tenantName: string, fullName?: string) {
+    if (!email?.trim() || !tenantName?.trim()) {
+      throw new BadRequestException('Email, password and company name are required');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      throw new BadRequestException('Enter a valid email address');
+    }
+    AuthService.checkPassword(password);
+    const cleanEmail = email.trim().toLowerCase();
 
     const passwordHash = await bcrypt.hash(password, 10);
     const { token, tokenHash, expiresAt } = this.newSession();
 
     try {
       const result = await this.db.queryNoContext(
-        'SELECT out_user_id, out_tenant_id FROM auth_sign_up($1, $2, $3, $4, $5)',
-        [email, passwordHash, tenantName, tokenHash, expiresAt]
+        'SELECT out_user_id, out_tenant_id FROM auth_sign_up($1, $2, $3, $4, $5, $6)',
+        [cleanEmail, passwordHash, tenantName.trim(), tokenHash, expiresAt, fullName?.trim() || null]
       );
       const { out_user_id: id, out_tenant_id: tenantId } = result.rows[0];
-      return { id, email, token, tenantId };
+      return { id, email: cleanEmail, token, tenantId, companies: await this.getUserCompanies(id) };
     } catch (err: any) {
       if (err?.code === '23505') {
         throw new BadRequestException('User already exists');
@@ -31,7 +44,7 @@ export class AuthService {
     }
   }
 
-  private newSession() {
+  newSession() {
     const tokenBytes = randomBytes(32);
     return {
       token: tokenBytes.toString('hex'),
@@ -40,24 +53,24 @@ export class AuthService {
     };
   }
 
-  async signIn(email: string, password: string) {
+  /** Checks an email and password; returns the user row or throws 401. */
+  async verifyPassword(email: string, password: string) {
     const userResult = await this.db.queryNoContext(
       'SELECT id, email, password_hash FROM auth_find_user($1)',
-      [email]
+      [String(email ?? '').trim().toLowerCase()]
     );
-
-    if (userResult.rows.length === 0) {
+    if (userResult.rows.length === 0 || typeof password !== 'string') {
       throw new UnauthorizedException('Invalid credentials');
     }
-
     const user = userResult.rows[0];
-
-    // Check password
-    const passwordValid = await bcrypt.compare(password, user.password_hash);
-    if (!passwordValid) {
+    if (!(await bcrypt.compare(password, user.password_hash))) {
       throw new UnauthorizedException('Invalid credentials');
     }
+    return user as { id: string; email: string };
+  }
 
+  async signIn(email: string, password: string) {
+    const user = await this.verifyPassword(email, password);
     const { token, tokenHash, expiresAt } = this.newSession();
     await this.db.queryNoContext('SELECT auth_create_session($1, $2, $3)', [
       user.id,
@@ -65,16 +78,33 @@ export class AuthService {
       expiresAt,
     ]);
 
-    const tenants = await this.getUserTenants(user.id);
+    const companies = await this.getUserCompanies(user.id);
+    if (companies.length === 0) {
+      // Every membership is deactivated: don't leave a session behind.
+      await this.signOut(token);
+      throw new UnauthorizedException('Your access to this company has been turned off. Ask an admin.');
+    }
 
     return {
       id: user.id,
       email: user.email,
       token,
-      tenants,
-      // For now, default to first tenant. In production, user selects one.
-      tenantId: tenants[0],
+      companies,
+      tenants: companies.map((c) => c.id),
+      // The web app opens the first company; people in several switch from the profile menu.
+      tenantId: companies[0].id,
     };
+  }
+
+  async signOut(token: string) {
+    if (!token || !/^[0-9a-f]+$/i.test(token)) return;
+    const tokenHash = createHash('sha256').update(token, 'hex').digest('hex');
+    await this.db.queryNoContext('SELECT auth_end_session($1)', [tokenHash]);
+  }
+
+  async getUserCompanies(userId: string): Promise<{ id: string; name: string; role: string }[]> {
+    const result = await this.db.queryNoContext('SELECT id, name, role FROM auth_user_companies($1)', [userId]);
+    return result.rows;
   }
 
   async validateSession(token: string) {

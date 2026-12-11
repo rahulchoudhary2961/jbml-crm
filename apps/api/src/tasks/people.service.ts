@@ -8,6 +8,7 @@ export interface Person {
   role: string;
   name: string;
   initials: string;
+  status: string;
 }
 
 /** "priya.sharma@acme.in" -> "Priya Sharma". Users have no name column until invites (ADM-01) land. */
@@ -30,13 +31,13 @@ export function initialsOf(name: string): string {
 export class PeopleService {
   constructor(private db: DatabaseService) {}
 
-  private toPerson(row: { id: string; email: string; role: string }): Person {
-    const name = nameFromEmail(row.email);
-    return { id: row.id, email: row.email, role: row.role, name, initials: initialsOf(name) };
+  private toPerson(row: { id: string; email: string; role: string; full_name: string | null; status: string }): Person {
+    const name = row.full_name || nameFromEmail(row.email);
+    return { id: row.id, email: row.email, role: row.role, name, initials: initialsOf(name), status: row.status };
   }
 
   async list(tenantId: string, userId: string): Promise<Person[]> {
-    const result = await this.db.query('SELECT id, email, role FROM tenant_members()', [], {
+    const result = await this.db.query('SELECT id, email, role, full_name, status FROM tenant_members()', [], {
       tenantId,
       userId,
     });
@@ -44,7 +45,7 @@ export class PeopleService {
   }
 
   async listWith(client: PoolClient): Promise<Person[]> {
-    const result = await client.query('SELECT id, email, role FROM tenant_members()');
+    const result = await client.query('SELECT id, email, role, full_name, status FROM tenant_members()');
     return result.rows.map((r) => this.toPerson(r));
   }
 
@@ -74,11 +75,11 @@ export class PeopleService {
     const wanted = [...new Set(ids.filter((id): id is string => !!id))];
     if (wanted.length === 0) return;
     const result = await client.query(
-      'SELECT id FROM tenant_members() WHERE id = ANY($1::uuid[])',
+      "SELECT id FROM tenant_members() WHERE id = ANY($1::uuid[]) AND status = 'active'",
       [wanted]
     );
     if (result.rows.length !== wanted.length) {
-      throw new BadRequestException('Everyone on a task must be a member of this company');
+      throw new BadRequestException('Everyone on a task must be an active member of this company');
     }
   }
 }

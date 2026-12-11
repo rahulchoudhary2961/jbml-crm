@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Avatar, Button } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import {
+  activePeople,
   api,
   ApiError,
   fromIstInput,
@@ -98,7 +99,7 @@ export function PeoplePicker({
   onChange: (ids: string[]) => void;
   exclude?: string[];
 }) {
-  const options = people.filter((p) => !exclude.includes(p.id));
+  const options = activePeople(people).filter((p) => !exclude.includes(p.id));
   return (
     <fieldset className="flex flex-col gap-1">
       <legend className="text-sm font-medium text-ink-700">{label}</legend>
@@ -262,7 +263,7 @@ export function NewTaskDialog({
             <label className="flex flex-col gap-1">
               <span className="text-sm font-medium text-ink-700">Responsible</span>
               <select className={fieldClass} value={responsible} onChange={(e) => setResponsible(e.target.value)}>
-                {people.map((p) => (
+                {activePeople(people).map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.id === me ? `${p.name} (me)` : p.name}
                   </option>

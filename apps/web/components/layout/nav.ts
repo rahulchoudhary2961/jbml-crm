@@ -26,9 +26,9 @@ export const navGroups: NavGroup[] = [
     title: 'Workspace',
     items: [
       { label: 'Feed', href: '/feed', icon: Home },
-      { label: 'Messenger', href: '/messenger', icon: MessageCircle, badge: 12, built: true },
+      { label: 'Messenger', href: '/messenger', icon: MessageCircle, built: true },
       { label: 'Meetings', href: '/meetings', icon: Video },
-      { label: 'Calendar', href: '/calendar', icon: Calendar, badge: 4 },
+      { label: 'Calendar', href: '/calendar', icon: Calendar },
       { label: 'Drive', href: '/drive', icon: Folder },
       { label: 'Workgroups', href: '/workgroups', icon: Users },
       { label: 'Knowledge base', href: '/knowledge', icon: BookOpen },
@@ -37,10 +37,10 @@ export const navGroups: NavGroup[] = [
   {
     title: 'CRM',
     items: [
-      { label: 'Leads', href: '/leads', icon: Target, badge: 46, built: true },
+      { label: 'Leads', href: '/leads', icon: Target, built: true },
       { label: 'Deals', href: '/deals', icon: KanbanSquare, built: true },
       { label: 'Contacts', href: '/contacts', icon: Contact, built: true },
-      { label: 'Contact center', href: '/contact-center', icon: Headphones, badge: 24 },
+      { label: 'Contact center', href: '/contact-center', icon: Headphones },
       { label: 'Quotes & invoices', href: '/invoices', icon: FileText, built: true },
       { label: 'Catalog & store', href: '/catalog', icon: Package },
       { label: 'Marketing', href: '/marketing', icon: Megaphone },
@@ -61,7 +61,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { label: 'People', href: '/people', icon: Network },
       { label: 'Time & absence', href: '/time', icon: Clock },
-      { label: 'Approvals & e-sign', href: '/approvals', icon: CircleCheck, badge: 4 },
+      { label: 'Approvals & e-sign', href: '/approvals', icon: CircleCheck },
       { label: 'Automation', href: '/automation', icon: Zap },
     ],
   },

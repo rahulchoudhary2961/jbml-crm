@@ -24,15 +24,18 @@ export default function SignInPage() {
       });
 
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.message || 'Sign in failed');
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.message === 'Invalid credentials' ? 'Wrong email or password' : data.message || 'Sign in failed');
       }
 
       const data = await response.json();
 
       // Store token and tenant ID in localStorage (in production, use httpOnly cookies)
+      // Reopen the company used last time, if this person still belongs to it.
+      const last = localStorage.getItem('tenantId');
+      const companies: { id: string }[] = data.companies ?? [];
       localStorage.setItem('token', data.token);
-      localStorage.setItem('tenantId', data.tenantId);
+      localStorage.setItem('tenantId', companies.some((c) => c.id === last) && last ? last : data.tenantId);
       localStorage.setItem('userId', data.id);
 
       // Redirect to leads page
@@ -78,7 +81,7 @@ export default function SignInPage() {
           </div>
 
           {error && (
-            <div className="p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong">
+            <div className="p-3 bg-danger-faint border border-danger-line rounded text-sm text-danger-strong">
               {error}
             </div>
           )}

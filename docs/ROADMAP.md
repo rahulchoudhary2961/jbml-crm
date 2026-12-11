@@ -19,6 +19,7 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Analytics | `/analytics` | CRM-17 | UI only |
 | My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
 | Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |
+| Team | `/settings/team`, `/join` | ADM-01, ADM-03, ADM-04 | Built on real data: invite links, roles, deactivate with hand-over, seats |
 | Task page | `/tasks/[id]` | TSK-05 | Built on real data: checklist, subtasks, comments with @mentions, full change history. No files, timer or dependencies yet |
 | Messenger | `/messenger` | COL-03, TSK-06 | UI only. Messages are not sent |
 | Billing & subscription | `/settings/billing` | ADM-15 | UI only. Sidebar "Settings" opens it until other settings pages exist |
@@ -55,7 +56,8 @@ Build the NestJS app and the rules every later module depends on.
 **Remaining:**
 - Two-step sign-in (for now single-step only)
 - Password rules, idle sign-out, login history (ADM-08)
-- Invite workflow and kinds of users (ADM-01 to ADM-04)
+- ✓ Invites by copyable link (shared by WhatsApp or email), names at sign-up and join, deactivate with hand-over of open tasks, leads and deals, owner and admins up to the plan limit, seats shown and invites blocked when full, sign-out, company switcher (ADM-01, ADM-03, ADM-04). Migration `012_team.sql`, page `/settings/team`, join page `/join`.
+- Still to do for ADM-01 to ADM-04: invite by phone or CSV, guest and partner kinds of user (ADM-02), buying seats in-app (needs the payment gateway), transferring ownership, sending invite emails (needs an email provider)
 - Roles and permissions framework (ADM-05); departments (ADM-07)
 - Company profile settings: timezone, currency, date format (SET-01)
 - Activity log (ADM-10)
@@ -182,7 +184,7 @@ Infrastructure:
 - File attachments on tasks (TSK-01) need S3 file storage.
 - "The owner is notified at once" (TSK-01) and @mention alerts need notifications (COL-12, Phase 4). Mentions are already stored.
 - Create a task from a chat message (TSK-06) needs the real messenger (Phase 4).
-- People are named from their email until invites (ADM-01) add real names. Until invites exist, every sign-up is its own company, so assigning, mentions and private projects can only be tried by adding memberships in the database.
+- People who joined before names were added are named from their email until they set a name.
 - Project permissions (TSK-03, ADM-05): any member of the company can rename or delete a public project through the API. Limit this to the project owner and admins once roles exist.
 - Lists show the first 100 tasks; add paging before large teams use it.
 

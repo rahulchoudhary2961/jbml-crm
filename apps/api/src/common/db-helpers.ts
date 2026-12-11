@@ -1,4 +1,32 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+} from '@nestjs/common';
+
+/**
+ * Errors RAISEd by our own SQL functions carry a message meant for people.
+ * Turn them into the matching HTTP error; anything else is rethrown unchanged.
+ */
+export function pgToHttp(err: unknown): unknown {
+  const e = err as { code?: string; message?: string; where?: string };
+  if (err instanceof HttpException || !e?.code || !e.where?.includes('PL/pgSQL')) return err;
+  switch (e.code) {
+    case '42501':
+      return new ForbiddenException(e.message);
+    case 'P0002':
+      return new NotFoundException(e.message);
+    case '53400':
+      // Plan limit reached (seats, admins): PRD "limit reached" state.
+      return new HttpException({ statusCode: 402, message: e.message, limit: true }, HttpStatus.PAYMENT_REQUIRED);
+    case '22023':
+      return new BadRequestException(e.message);
+    default:
+      return err;
+  }
+}
 
 /**
  * Normalise an Indian phone number to E.164 (+91XXXXXXXXXX).

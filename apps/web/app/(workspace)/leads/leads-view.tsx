@@ -337,7 +337,7 @@ export function LeadsView() {
       </div>
 
       {error && (
-        <div className="p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong">
+        <div className="p-3 bg-danger-faint border border-danger-line rounded text-sm text-danger-strong">
           {error}
         </div>
       )}
@@ -645,7 +645,7 @@ export function LeadsView() {
                       <span className={`inline-block rounded px-2 py-1 text-xs font-medium ${
                         lead.status === 'new' ? 'bg-info-subtle text-info-strong' :
                         lead.status === 'contacted' ? 'bg-success-subtle text-success-strong' :
-                        lead.status === 'qualified' ? 'bg-success-faint text-success-strong' :
+                        lead.status === 'qualified' ? 'bg-success-subtle text-success-strong' :
                         'bg-surface-subtle text-ink-500'
                       }`}>
                         {lead.status}

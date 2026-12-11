@@ -1,0 +1,68 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { api, clearSession } from './api';
+
+export interface Me {
+  user: { id: string; email: string; name: string; initials: string; has_name: boolean };
+  company: { id: string; name: string; plan: string; plan_label: string };
+  role: 'owner' | 'admin' | 'member';
+  companies: { id: string; name: string; role: string }[];
+  seats: { used: number; pending: number; seat_limit: number; admins: number; admin_limit: number; free: number };
+}
+
+// One request shared by every component on the page; refreshMe() reloads it.
+let current: Me | null = null;
+let inflight: Promise<Me> | null = null;
+const listeners = new Set<(me: Me) => void>();
+
+function load(): Promise<Me> {
+  inflight ??= api<Me>('/me')
+    .then((me) => {
+      current = me;
+      listeners.forEach((l) => l(me));
+      return me;
+    })
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
+}
+
+export function refreshMe() {
+  return load();
+}
+
+/** The signed-in person and their company, or null while loading. */
+export function useMe(): Me | null {
+  const [me, setMe] = useState<Me | null>(current);
+  useEffect(() => {
+    listeners.add(setMe);
+    if (!current) void load().catch(() => {});
+    return () => {
+      listeners.delete(setMe);
+    };
+  }, []);
+  return me;
+}
+
+/** Opens another company the person belongs to. */
+export function switchCompany(tenantId: string) {
+  localStorage.setItem('tenantId', tenantId);
+  current = null;
+  // A full page load so no screen keeps the previous company's data.
+  window.location.replace('/tasks');
+}
+
+export async function signOut() {
+  try {
+    const token = localStorage.getItem('token');
+    if (token) await fetch('/api/auth/signout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+  } finally {
+    clearSession();
+    current = null;
+    window.location.replace('/signin');
+  }
+}
+
+export const isAdmin = (me: Me | null) => me?.role === 'owner' || me?.role === 'admin';

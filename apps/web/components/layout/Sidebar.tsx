@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Suspense } from 'react';
+import { useMe } from '@/lib/session';
 import { cn } from '@/components/ui/cn';
 import { navGroups, type NavItem } from './nav';
 
@@ -11,6 +12,9 @@ import { navGroups, type NavItem } from './nav';
  * PRD: below 1024px it shrinks to icons. Labels stay available to screen readers.
  */
 export function Sidebar() {
+  const me = useMe();
+  const seats = me?.seats;
+  const pct = seats ? Math.min(100, Math.round(((seats.used + seats.pending) / seats.seat_limit) * 100)) : 0;
   return (
     <aside className="sticky top-0 flex h-screen w-14 shrink-0 flex-col border-r border-line bg-surface-subtle lg:w-sidebar">
       <div className="flex h-14 shrink-0 items-center gap-2 px-2 lg:px-3">
@@ -22,7 +26,7 @@ export function Sidebar() {
         </span>
         <div className="hidden min-w-0 lg:block">
           <p className="truncate text-base font-semibold leading-4">[Your Brand]</p>
-          <p className="truncate text-xs text-ink-500">Sharma Textiles workspace</p>
+          <p className="truncate text-xs text-ink-500">{me ? `${me.company.name} workspace` : ' '}</p>
         </div>
       </div>
 
@@ -32,23 +36,29 @@ export function Sidebar() {
         <ActiveNavList />
       </Suspense>
 
-      <div className="hidden shrink-0 p-2 lg:block">
-        <div className="rounded-lg border border-line bg-surface p-3">
-          {/* Spec bug fix: Figma says "18 of 25"; the Professional plan has 100 users (PRD "Plans, pricing and limits"). */}
-          <p className="text-base font-medium">18 of 100 seats used</p>
-          <div
-            role="progressbar"
-            aria-label="Seats used"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={18}
-            className="mt-2 h-1 overflow-hidden rounded-full bg-surface-track"
-          >
-            <div className="h-full w-[18%] rounded-full bg-ink" />
+      {seats && (
+        <div className="hidden shrink-0 p-2 lg:block">
+          <div className="rounded-lg border border-line bg-surface p-3">
+            <p className="text-base font-medium">
+              {seats.used} of {seats.seat_limit} seats used
+            </p>
+            {seats.pending > 0 && <p className="text-xs text-ink-500">{seats.pending} invite{seats.pending === 1 ? '' : 's'} waiting</p>}
+            <div
+              role="progressbar"
+              aria-label="Seats used"
+              aria-valuemin={0}
+              aria-valuemax={seats.seat_limit}
+              aria-valuenow={seats.used + seats.pending}
+              className="mt-2 h-1 overflow-hidden rounded-full bg-surface-track"
+            >
+              <div className="h-full rounded-full bg-ink" style={{ width: `${pct}%` }} />
+            </div>
+            <Link href="/settings/team" className="mt-2 inline-block text-base text-primary hover:underline">
+              {me?.role === 'member' ? 'See the team' : 'Invite people'}
+            </Link>
           </div>
-          <span className="mt-2 inline-block text-base text-primary">Invite people</span>
         </div>
-      </div>
+      )}
     </aside>
   );
 }

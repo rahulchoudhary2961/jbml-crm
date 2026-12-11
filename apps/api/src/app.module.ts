@@ -12,6 +12,7 @@ import { InvoicesModule } from './invoices/invoices.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { AssignmentRulesModule } from './assignment-rules/assignment-rules.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
+import { TeamModule } from './team/team.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -35,6 +36,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     DashboardModule,
     AssignmentRulesModule,
     TasksModule,
+    TeamModule,
   ],
   controllers: [AppController],
   providers: [AppService],

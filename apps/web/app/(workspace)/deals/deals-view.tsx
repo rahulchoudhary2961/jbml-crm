@@ -246,7 +246,7 @@ export function DealsView() {
       </div>
 
       {error && (
-        <div className="p-3 bg-critical-faint border border-critical-line rounded text-sm text-critical-strong">
+        <div className="p-3 bg-danger-faint border border-danger-line rounded text-sm text-danger-strong">
           {error}
         </div>
       )}

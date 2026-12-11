@@ -1,6 +1,27 @@
-import { redirect } from 'next/navigation';
+import type { Metadata } from 'next';
+import Link from 'next/link';
 
-// Billing is the only settings page built so far (ADM-15); other settings pages come later.
+export const metadata: Metadata = { title: 'Settings · [Your Brand]' };
+
+const sections = [
+  { href: '/settings/team', title: 'Team', text: 'Invite people, change roles, deactivate leavers and see seats used.' },
+  { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
+];
+
 export default function SettingsPage() {
-  redirect('/settings/billing');
+  return (
+    <div className="mx-auto flex max-w-design flex-col gap-4">
+      <h1 className="text-3xl font-semibold">Settings</h1>
+      <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {sections.map((s) => (
+          <li key={s.href}>
+            <Link href={s.href} className="block rounded-lg border border-line bg-surface p-4 hover:bg-surface-hover">
+              <p className="text-md font-semibold">{s.title}</p>
+              <p className="mt-1 text-base text-ink-500">{s.text}</p>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }

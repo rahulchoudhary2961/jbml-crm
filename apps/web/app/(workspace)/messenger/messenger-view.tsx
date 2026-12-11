@@ -74,7 +74,7 @@ export function MessengerView() {
                   </div>
                   <p className="text-sm text-ink-500 truncate">{chat.lastMessage}</p>
                   {chat.isExternal && (
-                    <p className="text-xs text-warning-text font-medium">External</p>
+                    <p className="text-xs text-warning-strong font-medium">External</p>
                   )}
                 </div>
                 {chat.unread && (
