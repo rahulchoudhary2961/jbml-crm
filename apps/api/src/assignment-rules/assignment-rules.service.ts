@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { buildUpdate } from '../common/db-helpers.js';
 
@@ -17,6 +17,34 @@ export class AssignmentRulesService {
       priority?: number;
     }
   ) {
+    if (!data?.name?.trim()) throw new BadRequestException('Give the rule a name');
+    if (!['source', 'round_robin', 'fixed_user'].includes(data.rule_type)) {
+      throw new BadRequestException('rule_type must be source, round_robin or fixed_user');
+    }
+    if (data.rule_type === 'source' && !data.source_match?.trim()) {
+      throw new BadRequestException('Say which lead source this rule matches');
+    }
+    const pool = Array.isArray(data.round_robin_pool)
+      ? (data.round_robin_pool as string[])
+      : String(data.round_robin_pool ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const people = data.rule_type === 'round_robin' ? pool : [data.assigned_to_user_id ?? ''];
+    if (people.length === 0 || people.some((p) => !p)) {
+      throw new BadRequestException(data.rule_type === 'round_robin' ? 'Pick the people to rotate between' : 'Pick who gets the leads');
+    }
+    const active = await this.db.query(
+      `SELECT id FROM tenant_members() WHERE status = 'active' AND id = ANY($1::uuid[])`,
+      [people],
+      { tenantId }
+    );
+    if (active.rows.length !== new Set(people).size) {
+      throw new BadRequestException('Everyone in a rule must be an active member of this company');
+    }
+    data = {
+      ...data,
+      name: data.name.trim(),
+      round_robin_pool: data.rule_type === 'round_robin' ? pool.join(',') : undefined,
+      assigned_to_user_id: data.rule_type === 'round_robin' ? undefined : data.assigned_to_user_id,
+    };
     const result = await this.db.query(
       `INSERT INTO assignment_rules (tenant_id, name, rule_type, source_match,
                                      assigned_to_user_id, round_robin_pool, priority)
@@ -106,48 +134,73 @@ export class AssignmentRulesService {
     return result.rows.length > 0;
   }
 
+  /**
+   * Gives a lead an owner from the first matching active rule (CRM-04) and
+   * records the rule's name on the lead. Deactivated people are skipped.
+   */
   async assignLead(tenantId: string, leadId: string, source?: string) {
-    const rules = await this.db.query(
-      `SELECT id, rule_type, source_match, assigned_to_user_id,
-              round_robin_pool, round_robin_index
-       FROM assignment_rules
-       WHERE tenant_id = $1 AND is_active = true
-       ORDER BY priority DESC`,
-      [tenantId],
-      { tenantId }
-    );
+    return this.db.transaction(async (client) => {
+      const active = new Set(
+        (await client.query(`SELECT id FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => r.id as string)
+      );
+      const rules = await client.query(
+        `SELECT id, name, rule_type, source_match, assigned_to_user_id, round_robin_pool, round_robin_index
+         FROM assignment_rules WHERE is_active = true
+         ORDER BY priority DESC, created_at
+         FOR UPDATE`
+      );
 
-    let assignedUserId: string | null = null;
-
-    for (const rule of rules.rows) {
-      if (rule.rule_type === 'source' && rule.source_match === source) {
-        assignedUserId = rule.assigned_to_user_id;
-        break;
-      } else if (rule.rule_type === 'fixed_user') {
-        assignedUserId = rule.assigned_to_user_id;
-        break;
-      } else if (rule.rule_type === 'round_robin' && rule.round_robin_pool) {
-        const pool = rule.round_robin_pool.split(',').map((id: string) => id.trim());
-        const nextIndex = (rule.round_robin_index || 0) % pool.length;
-        assignedUserId = pool[nextIndex];
-
-        await this.db.query(
-          `UPDATE assignment_rules SET round_robin_index = $1 WHERE id = $2`,
-          [nextIndex + 1, rule.id],
-          { tenantId }
-        );
+      let assignedUserId: string | null = null;
+      let ruleName: string | null = null;
+      for (const rule of rules.rows) {
+        if (rule.rule_type === 'source') {
+          if (!source || String(rule.source_match ?? '').toLowerCase() !== source.toLowerCase()) continue;
+          if (!active.has(rule.assigned_to_user_id)) continue;
+          assignedUserId = rule.assigned_to_user_id;
+        } else if (rule.rule_type === 'fixed_user') {
+          if (!active.has(rule.assigned_to_user_id)) continue;
+          assignedUserId = rule.assigned_to_user_id;
+        } else if (rule.rule_type === 'round_robin' && rule.round_robin_pool) {
+          const pool = String(rule.round_robin_pool)
+            .split(',')
+            .map((id: string) => id.trim())
+            .filter((id: string) => active.has(id));
+          if (pool.length === 0) continue;
+          const index = (rule.round_robin_index || 0) % pool.length;
+          assignedUserId = pool[index];
+          await client.query(`UPDATE assignment_rules SET round_robin_index = $1 WHERE id = $2`, [index + 1, rule.id]);
+        } else {
+          continue;
+        }
+        ruleName = rule.name;
         break;
       }
-    }
 
-    if (assignedUserId) {
-      await this.db.query(
-        `UPDATE leads SET owner_id = $1, updated_at = now() WHERE id = $2`,
-        [assignedUserId, leadId],
-        { tenantId }
-      );
-    }
+      if (assignedUserId) {
+        await client.query(
+          `UPDATE leads SET owner_id = $1, assigned_at = now(), assigned_rule = $3, updated_at = now()
+           WHERE id = $2 AND owner_id IS NULL`,
+          [assignedUserId, leadId, ruleName]
+        );
+      }
+      return { lead_id: leadId, assigned_to_user_id: assignedUserId, rule: ruleName };
+    }, { tenantId });
+  }
 
-    return { lead_id: leadId, assigned_to_user_id: assignedUserId };
+  /** Runs the rules for every lead that has no owner yet (after an import). */
+  async assignUnowned(tenantId: string) {
+    const hasRules = await this.db.query(`SELECT 1 FROM assignment_rules WHERE is_active LIMIT 1`, [], { tenantId });
+    if (hasRules.rows.length === 0) return { assigned: 0 };
+    const leads = await this.db.query(
+      `SELECT id, source FROM leads WHERE owner_id IS NULL ORDER BY created_at LIMIT 5000`,
+      [],
+      { tenantId }
+    );
+    let assigned = 0;
+    for (const l of leads.rows) {
+      const r = await this.assignLead(tenantId, l.id, l.source ?? undefined);
+      if (r.assigned_to_user_id) assigned++;
+    }
+    return { assigned };
   }
 }

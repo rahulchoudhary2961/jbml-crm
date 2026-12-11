@@ -1,0 +1,133 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+  Param,
+  Post,
+  Put,
+  Req,
+  UseGuards,
+  Request as NestRequest,
+} from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { AuthGuard } from '../auth/auth.guard.js';
+import { DatabaseService } from '../database/database.service.js';
+import { buildUpdate, normalizeLowercase, normalizePhone, pgToHttp } from '../common/db-helpers.js';
+import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
+
+/** Web forms that create leads (CRM-01), managed by signed-in people. */
+@Controller('lead-forms')
+@UseGuards(AuthGuard)
+export class LeadFormsController {
+  constructor(private db: DatabaseService) {}
+
+  @Get()
+  async list(@NestRequest() req: any) {
+    const r = await this.db.query(
+      `SELECT id, key, name, thank_you, is_active, submissions, created_at FROM lead_forms ORDER BY created_at DESC`,
+      [],
+      { tenantId: req.tenantId }
+    );
+    return { forms: r.rows };
+  }
+
+  @Post()
+  async create(@NestRequest() req: any, @Body() body: { name?: string; thank_you?: string }) {
+    const name = body?.name?.trim();
+    if (!name) throw new BadRequestException('Give the form a name, e.g. "Website enquiry"');
+    const r = await this.db.query(
+      `INSERT INTO lead_forms (tenant_id, key, name, thank_you, created_by)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, key, name, thank_you, is_active, submissions, created_at`,
+      [req.tenantId, randomBytes(12).toString('base64url'), name.slice(0, 120), body.thank_you?.trim() || null, req.userId],
+      { tenantId: req.tenantId }
+    );
+    return r.rows[0];
+  }
+
+  @Put(':id')
+  async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    const { fields, values } = buildUpdate(body, ['name', 'thank_you', 'is_active']);
+    if (fields.length === 0) throw new BadRequestException('Nothing to change');
+    const r = await this.db.query(
+      `UPDATE lead_forms SET ${fields.join(', ')} WHERE id = $1
+       RETURNING id, key, name, thank_you, is_active, submissions, created_at`,
+      [id, ...values],
+      { tenantId: req.tenantId }
+    );
+    if (r.rows.length === 0) throw new NotFoundException('Form not found');
+    return r.rows[0];
+  }
+
+  @Delete(':id')
+  async remove(@NestRequest() req: any, @Param('id') id: string) {
+    const r = await this.db.query(`DELETE FROM lead_forms WHERE id = $1 RETURNING id`, [id], { tenantId: req.tenantId });
+    if (r.rows.length === 0) throw new NotFoundException('Form not found');
+    return { deleted: true };
+  }
+}
+
+// Simple per-address limit for the public form: 10 submissions a minute.
+const hits = new Map<string, number[]>();
+function rateLimit(key: string) {
+  const now = Date.now();
+  const recent = (hits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= 10) {
+    throw new HttpException('Too many submissions. Please try again in a minute.', HttpStatus.TOO_MANY_REQUESTS);
+  }
+  recent.push(now);
+  hits.set(key, recent);
+  if (hits.size > 10_000) hits.clear();
+}
+
+/** The public side of a lead form: no sign-in. */
+@Controller('public/forms')
+export class PublicFormsController {
+  constructor(
+    private db: DatabaseService,
+    private rules: AssignmentRulesService
+  ) {}
+
+  @Get(':key')
+  async info(@Param('key') key: string) {
+    const r = await this.db.queryNoContext('SELECT company, form_name, thank_you FROM public_form_info($1)', [key]);
+    if (r.rows.length === 0) throw new NotFoundException('This form is not available');
+    return r.rows[0];
+  }
+
+  @Post(':key')
+  async submit(
+    @Req() req: any,
+    @Param('key') key: string,
+    @Body() body: { name?: string; email?: string; phone?: string; message?: string; website?: string }
+  ) {
+    // "website" is a hidden field people never see; bots fill it in.
+    if (body?.website) return { received: true };
+    rateLimit(`${req.headers['x-forwarded-for'] ?? req.ip}:${key}`);
+    const name = String(body?.name ?? '').trim();
+    const email = String(body?.email ?? '').trim();
+    const phone = String(body?.phone ?? '').trim();
+    if (!name) throw new BadRequestException('Please enter your name');
+    if (!email && !phone) throw new BadRequestException('Please enter a phone number or an email');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Please enter a valid email');
+    if (phone && !normalizePhone(phone)) throw new BadRequestException('Please enter a 10-digit mobile number');
+
+    try {
+      const r = await this.db.queryNoContext(
+        'SELECT out_lead_id, out_tenant_id FROM public_form_submit($1, $2, $3, $4, $5, $6, $7)',
+        [key, name, email, phone, normalizePhone(phone), normalizeLowercase(email), String(body?.message ?? '')]
+      );
+      const { out_lead_id: leadId, out_tenant_id: tenantId } = r.rows[0];
+      // New web leads get an owner straight away (CRM-04).
+      await this.rules.assignLead(tenantId, leadId, 'Web form').catch(() => undefined);
+      return { received: true };
+    } catch (err) {
+      throw pgToHttp(err);
+    }
+  }
+}

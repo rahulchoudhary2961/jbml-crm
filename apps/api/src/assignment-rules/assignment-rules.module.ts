@@ -8,5 +8,6 @@ import { AuthModule } from '../auth/auth.module.js';
   imports: [DatabaseModule, AuthModule],
   controllers: [AssignmentRulesController],
   providers: [AssignmentRulesService],
+  exports: [AssignmentRulesService],
 })
 export class AssignmentRulesModule {}

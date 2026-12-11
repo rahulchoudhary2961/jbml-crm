@@ -143,6 +143,87 @@ export class LeadConversionService {
     });
   }
 
+  /**
+   * One step (CRM-05): the lead becomes a contact, optionally a company and a deal,
+   * all in one transaction. Tasks linked to the lead move to the deal (or contact),
+   * so nothing from the lead's history is lost.
+   */
+  async convertLead(
+    tenantId: string,
+    leadId: string,
+    data: {
+      company_id?: string;
+      company_name?: string;
+      create_deal?: boolean;
+      deal_name?: string;
+      deal_value_in_paise?: number;
+      pipeline_id?: string;
+    } = {}
+  ) {
+    if (data?.deal_value_in_paise !== undefined && (!Number.isInteger(data.deal_value_in_paise) || data.deal_value_in_paise < 0)) {
+      throw new BadRequestException('Deal value must be a whole number of paise, 0 or more');
+    }
+    return this.db.transaction(async (client) => {
+      const lead = await this.getLeadOrThrow(client, leadId);
+      if (lead.status === 'converted') throw new BadRequestException('This lead was already converted');
+      const full = (await client.query(`SELECT owner_id, gstin FROM leads WHERE id = $1`, [leadId])).rows[0];
+
+      let companyId = data?.company_id || null;
+      if (!companyId && data?.company_name?.trim()) {
+        companyId = (
+          await client.query(
+            `INSERT INTO companies (tenant_id, name, gstin) VALUES ($1, $2, $3) RETURNING id`,
+            [tenantId, data.company_name.trim(), full.gstin ?? null]
+          )
+        ).rows[0].id;
+      }
+
+      const [firstName, ...rest] = String(lead.name).trim().split(/s+/);
+      const contact = (
+        await client.query(
+          `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email, phone_normalized, email_lower, is_primary)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, true)
+           RETURNING id, first_name, last_name, email, company_id`,
+          [tenantId, companyId, firstName, rest.join(' ') || null, lead.email || null, lead.phone_normalized || null, lead.email_lower || null]
+        )
+      ).rows[0];
+
+      let deal = null;
+      if (data?.create_deal !== false) {
+        let pipelineId = data?.pipeline_id;
+        if (!pipelineId) {
+          pipelineId = (
+            await client.query(`SELECT id FROM pipelines WHERE tenant_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, [tenantId])
+          ).rows[0]?.id;
+        }
+        if (!pipelineId) throw new BadRequestException('No sales pipeline exists for this company yet');
+        const stage = (
+          await client.query(`SELECT id FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position LIMIT 1`, [pipelineId])
+        ).rows[0];
+        deal = (
+          await client.query(
+            `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value, contact_id, owner_id, status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'open')
+             RETURNING id, name, value, stage_id, status, contact_id`,
+            [tenantId, pipelineId, stage?.id ?? null, data?.deal_name?.trim() || `Deal from ${lead.name}`, data?.deal_value_in_paise ?? 0, contact.id, full.owner_id ?? null]
+          )
+        ).rows[0];
+      }
+
+      // The lead's tasks follow it to the deal (or the contact when there is no deal).
+      await client.query(
+        `UPDATE tasks SET related_type = $2, related_id = $3, updated_at = now()
+         WHERE related_type = 'lead' AND related_id = $1`,
+        [leadId, deal ? 'deal' : 'contact', deal ? deal.id : contact.id]
+      );
+      await client.query(
+        `UPDATE leads SET status = 'converted', status_updated_at = now(), updated_at = now() WHERE id = $1`,
+        [leadId]
+      );
+      return { contact, company_id: companyId, deal };
+    }, { tenantId });
+  }
+
   async getLeadConversionStatus(tenantId: string, leadId: string) {
     return this.db.transaction(async (client) => {
       const lead = await this.getLeadOrThrow(client, leadId);

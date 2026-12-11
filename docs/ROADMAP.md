@@ -12,7 +12,7 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Screen | Route | Requirement IDs | State |
 |---|---|---|---|
 | Workspace layout (sidebar, top bar) | all | — | Built |
-| Leads | `/leads` | CRM-01, CRM-03 | UI only |
+| Leads | `/leads`, `/f/[key]`, `/settings/assignment` | CRM-01, CRM-03, CRM-04, CRM-05 | Built on real data: duplicate checks (phone, email, GSTIN), CSV import (Excel saved as CSV), export, web forms, bulk assign/status/delete, assignment rules, one-step convert, WhatsApp/call/email links. Saved views not built yet |
 | Deals (board) | `/deals` | CRM-03, CRM-06 | UI only. Drag and drop works in the browser but is not saved |
 | Contacts | `/contacts` | CRM-08 | UI only. Detail panel has sample data for Jaipur Handlooms only |
 | Quotes & invoices | `/invoices` | CRM-11 | UI only. Tax shown is sample text, not calculated |

@@ -30,8 +30,8 @@ export class LeadsController {
     @Query('take') take?: string
   ) {
     return this.leads.getLeads(req.tenantId, {
-      skip: skip ? parseInt(skip) : 0,
-      take: take ? parseInt(take) : 50,
+      skip: skip ? parseInt(skip) || 0 : 0,
+      take: take ? parseInt(take) || 1000 : 1000,
     });
   }
 
@@ -47,7 +47,22 @@ export class LeadsController {
       owner_id?: string;
     }
   ) {
-    return this.leads.createLead(req.tenantId, body);
+    return this.leads.createLead(req.tenantId, body, req.userId);
+  }
+
+  @Post('import')
+  async importLeads(@NestRequest() req: any, @Body() body: any) {
+    return this.leads.importLeads(req.tenantId, body);
+  }
+
+  @Post('bulk')
+  async bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.leads.bulk(req.tenantId, body);
+  }
+
+  @Post(':id/convert')
+  async convert(@NestRequest() req: any, @Param('id') leadId: string, @Body() body: any) {
+    return this.conversion.convertLead(req.tenantId, leadId, body);
   }
 
   @Get('check-duplicates')

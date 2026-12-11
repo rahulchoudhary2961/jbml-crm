@@ -152,7 +152,16 @@ export function NewTaskDialog({
   people: Person[];
   me: string;
   projects: Project[];
-  defaults?: { project_id?: string; stage_id?: string; parent_task_id?: string; title?: string };
+  defaults?: {
+    project_id?: string;
+    stage_id?: string;
+    parent_task_id?: string;
+    title?: string;
+    responsible_id?: string;
+    /** Link the task to a CRM record (TSK-01). */
+    related_type?: string;
+    related_id?: string;
+  };
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState('');
@@ -184,7 +193,7 @@ export function NewTaskDialog({
     setOpenedFor(defaults);
     setTitle(defaults?.title ?? '');
     setDescription('');
-    setResponsible(me);
+    setResponsible(defaults?.responsible_id ?? me);
     setHelpers([]);
     setWatchers([]);
     setDeadline('');
@@ -217,6 +226,8 @@ export function NewTaskDialog({
           project_id: projectId || null,
           stage_id: projectId && projectId === defaults?.project_id ? defaults?.stage_id : undefined,
           parent_task_id: defaults?.parent_task_id,
+          related_type: defaults?.related_type,
+          related_id: defaults?.related_id,
           tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
           checklist: checklist.split('\n').map((c) => c.trim()).filter(Boolean),
         },
