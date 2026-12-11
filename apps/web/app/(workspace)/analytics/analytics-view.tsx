@@ -1,19 +1,6 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  Cell,
-  PieChart,
-  Pie,
-} from 'recharts';
 import { Button, KpiTile } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { formatCompactINR } from '@/lib/format';

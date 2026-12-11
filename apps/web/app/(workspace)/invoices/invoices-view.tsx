@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Button, KpiTile, Card } from '@/components/ui';
+import { useEffect, useMemo, useState } from 'react';
+import { Button, KpiTile } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { formatCompactINR, formatINR } from '@/lib/format';
 import { apiFetch } from '@/lib/api-client';
@@ -36,6 +36,7 @@ interface Invoice {
   subtotal_in_paise: number;
   payment_status: string;
   paid_amount_in_paise: number;
+  last_paid_at?: string | null;
   line_items?: LineItem[];
 }
 
@@ -47,13 +48,41 @@ export function InvoicesView() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [loading, setLoading] = useState(true);
-  const [stats, setStats] = useState({
-    outstanding: { value: 0, count: 0 },
-    overdue: { value: 0, count: 0, oldestDays: 0 },
-    paidThisMonth: { value: 0, count: 0 },
-    avgTimeToPay: 0,
-    avgTimeToPayChange: 0,
-  });
+  // Today's date in IST (YYYY-MM-DD), fixed when the page opens.
+  const [todayIST] = useState(() =>
+    new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10),
+  );
+
+  const stats = useMemo(() => {
+    const monthIST = todayIST.slice(0, 7);
+    const toIstDate = (iso: string) =>
+      new Date(new Date(iso).getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const s = {
+      outstanding: { value: 0, count: 0 },
+      overdue: { value: 0, count: 0 },
+      paidThisMonth: { value: 0, count: 0 },
+    };
+    for (const inv of invoices) {
+      const due = (inv.total_in_paise || 0) - (inv.paid_amount_in_paise || 0);
+      if (inv.payment_status !== 'paid' && due > 0) {
+        s.outstanding.value += due;
+        s.outstanding.count++;
+        if (inv.due_date && inv.due_date < todayIST) {
+          s.overdue.value += due;
+          s.overdue.count++;
+        }
+      }
+      if (
+        inv.payment_status === 'paid' &&
+        inv.last_paid_at &&
+        toIstDate(inv.last_paid_at).startsWith(monthIST)
+      ) {
+        s.paidThisMonth.value += inv.total_in_paise || 0;
+        s.paidThisMonth.count++;
+      }
+    }
+    return s;
+  }, [invoices, todayIST]);
 
   useEffect(() => {
     const fetchInvoices = async () => {

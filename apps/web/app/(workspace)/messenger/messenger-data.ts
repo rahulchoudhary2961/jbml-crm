@@ -57,8 +57,6 @@ const RV = { id: 'rv', name: 'Rohit Verma', initials: 'RV', online: true };
 const NK = { id: 'nk', name: 'Neha Kapoor', initials: 'NK', online: true };
 const AM = { id: 'am', name: 'Arjun Mehta', initials: 'AM', online: false };
 const PS = { id: 'ps', name: 'Priya Sharma', initials: 'PS', online: true };
-const AR = { id: 'ar', name: 'Ananya Roy', initials: 'AR', online: true };
-const KN = { id: 'kn', name: 'Kavya Nair', initials: 'KN', online: false };
 
 export const chats: Chat[] = [
   {

@@ -11,7 +11,8 @@ export async function apiFetch(endpoint: string, options?: RequestInit) {
   if (res.status === 401) {
     localStorage.removeItem('token');
     localStorage.removeItem('tenantId');
-    window.location.href = '/signin';
+    // A full page load clears any in-memory state from the expired session.
+    window.location.replace('/signin');
     throw new Error('Unauthorized');
   }
 

@@ -94,7 +94,7 @@ export default function SignInPage() {
         </form>
 
         <p className="text-sm text-ink-500 text-center mt-4">
-          Don't have an account?{' '}
+          Don&apos;t have an account?{' '}
           <a href="/signup" className="text-primary hover:underline font-medium">
             Sign up
           </a>

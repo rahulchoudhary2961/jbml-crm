@@ -153,7 +153,7 @@ export function ContactsView() {
             ) : q && people.length === 0 ? (
               <div className="rounded-lg border border-line bg-surface px-3 py-8 text-center">
                 <p className="text-md font-semibold">
-                  No contacts match "{query}"
+                  No contacts match &ldquo;{query}&rdquo;
                 </p>
                 <p className="mt-1 text-base text-ink-500">
                   Try a different search.

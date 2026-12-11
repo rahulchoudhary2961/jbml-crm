@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button, Card } from '@/components/ui';
 
@@ -50,11 +50,10 @@ export function LeadsView() {
   const [bulkNewStatus, setBulkNewStatus] = useState('');
   const [bulkProcessing, setBulkProcessing] = useState(false);
 
-  useEffect(() => {
-    fetchLeads();
-  }, [activeTab]);
+  // Fixed when the page opens, so "new this week" doesn't change on every render.
+  const [weekAgo] = useState(() => Date.now() - 7 * 24 * 60 * 60 * 1000);
 
-  const fetchLeads = async () => {
+  const fetchLeads = useCallback(async () => {
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
@@ -84,7 +83,13 @@ export function LeadsView() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [router]);
+
+  useEffect(() => {
+    // Loading data from the API when the page opens is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void fetchLeads();
+  }, [fetchLeads]);
 
   const handleCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,7 +111,8 @@ export function LeadsView() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to create lead');
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.message || 'Failed to create lead');
       }
 
       const created = await response.json();
@@ -244,15 +250,18 @@ export function LeadsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
+      let failed = 0;
       for (const leadId of selectedLeads) {
-        await fetch(`/api/leads/${leadId}`, {
+        const res = await fetch(`/api/leads/${leadId}`, {
           method: 'DELETE',
           headers: {
             'Authorization': `Bearer ${token}`,
             'X-Tenant-ID': tenantId,
           },
         });
+        if (!res.ok) failed++;
       }
+      if (failed) setError(`${failed} lead(s) could not be deleted`);
 
       await fetchLeads();
       setBulkAction(null);
@@ -271,8 +280,9 @@ export function LeadsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
+      let failed = 0;
       for (const leadId of selectedLeads) {
-        await fetch(`/api/leads/${leadId}`, {
+        const res = await fetch(`/api/leads/${leadId}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -281,7 +291,9 @@ export function LeadsView() {
           },
           body: JSON.stringify({ status: bulkNewStatus }),
         });
+        if (!res.ok) failed++;
       }
+      if (failed) setError(`${failed} lead(s) could not be updated`);
 
       await fetchLeads();
       setBulkAction(null);
@@ -312,7 +324,7 @@ export function LeadsView() {
         <div>
           <h1 className="text-3xl font-semibold">Leads</h1>
           <p className="text-base text-ink-500">
-            {leads.length} leads · {leads.filter(l => l.created_at && new Date(l.created_at).getTime() > Date.now() - 7 * 24 * 60 * 60 * 1000).length} new this week
+            {leads.length} leads · {leads.filter(l => l.created_at && new Date(l.created_at).getTime() > weekAgo).length} new this week
           </p>
         </div>
         <div className="flex gap-2">

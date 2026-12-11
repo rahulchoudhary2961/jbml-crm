@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Button, Avatar } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { FileText, Paperclip, MessageCircle, Lightbulb, Send, Plus, Zap } from 'lucide-react';
+import { FileText, Paperclip, MessageCircle, Lightbulb, Send, Plus } from 'lucide-react';
 import { chats, salesTeamMessages, salesTeamInfo } from './messenger-data';
 
 export function MessengerView() {
@@ -292,7 +292,7 @@ export function MessengerView() {
 
           {/* Retention */}
           <p className="text-xs text-ink-500">
-            Messages are kept for: <span className="font-medium">forever</span> · Guests can't see history from before they joined
+            Messages are kept for: <span className="font-medium">forever</span> · Guests can&apos;t see history from before they joined
           </p>
         </div>
       )}

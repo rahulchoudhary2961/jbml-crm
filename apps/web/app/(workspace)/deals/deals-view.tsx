@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button, Card } from '@/components/ui';
 
@@ -31,9 +31,16 @@ interface PipelineWithStages extends Pipeline {
   stages: Stage[];
 }
 
+/** "1,50,000" or "1500.50" rupees -> paise; null when blank or not a number. */
+function parseRupeesToPaise(input: string): number | null {
+  const cleaned = input.replace(/[₹,s]/g, '');
+  if (!cleaned) return null;
+  const rupees = Number(cleaned);
+  return Number.isFinite(rupees) && rupees >= 0 ? Math.round(rupees * 100) : null;
+}
+
 export function DealsView() {
   const router = useRouter();
-  const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [currentPipeline, setCurrentPipeline] = useState<PipelineWithStages | null>(null);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,17 +50,28 @@ export function DealsView() {
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState('');
 
-  useEffect(() => {
-    fetchPipelines();
+  const loadPipeline = useCallback(async (pipelineId: string) => {
+    try {
+      const token = localStorage.getItem('token');
+      const tenantId = localStorage.getItem('tenantId') ?? '';
+
+      const response = await fetch(`/api/deals/pipelines/${pipelineId}`, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'X-Tenant-ID': tenantId,
+        },
+      });
+
+      if (!response.ok) throw new Error('Failed to load pipeline');
+
+      const pipeline = await response.json();
+      setCurrentPipeline(pipeline);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load pipeline');
+    }
   }, []);
 
-  useEffect(() => {
-    if (currentPipeline) {
-      fetchDeals();
-    }
-  }, [currentPipeline]);
-
-  const fetchPipelines = async () => {
+  const fetchPipelines = useCallback(async () => {
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
@@ -74,7 +92,6 @@ export function DealsView() {
       if (!response.ok) throw new Error('Failed to fetch pipelines');
 
       const pipelinesList = await response.json();
-      setPipelines(pipelinesList);
 
       const defaultPipeline = pipelinesList.find((p: Pipeline) => p.is_default) || pipelinesList[0];
       if (defaultPipeline) {
@@ -85,30 +102,9 @@ export function DealsView() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [router, loadPipeline]);
 
-  const loadPipeline = async (pipelineId: string) => {
-    try {
-      const token = localStorage.getItem('token');
-      const tenantId = localStorage.getItem('tenantId') ?? '';
-
-      const response = await fetch(`/api/deals/pipelines/${pipelineId}`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'X-Tenant-ID': tenantId,
-        },
-      });
-
-      if (!response.ok) throw new Error('Failed to load pipeline');
-
-      const pipeline = await response.json();
-      setCurrentPipeline(pipeline);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load pipeline');
-    }
-  };
-
-  const fetchDeals = async () => {
+  const fetchDeals = useCallback(async () => {
     if (!currentPipeline) return;
 
     try {
@@ -129,7 +125,18 @@ export function DealsView() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to fetch deals');
     }
-  };
+  }, [currentPipeline]);
+
+  // Loading data from the API is what these effects are for.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void fetchPipelines();
+  }, [fetchPipelines]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void fetchDeals();
+  }, [fetchDeals]);
 
   const handleCreateDeal = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -150,11 +157,14 @@ export function DealsView() {
         body: JSON.stringify({
           name: newDeal.name,
           pipeline_id: currentPipeline.id,
-          value: newDeal.value ? parseInt(newDeal.value) * 100 : null,
+          value: parseRupeesToPaise(newDeal.value),
         }),
       });
 
-      if (!response.ok) throw new Error('Failed to create deal');
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.message || 'Failed to create deal');
+      }
 
       setNewDeal({ name: '', value: '' });
       setShowNewDealForm(false);
@@ -171,7 +181,7 @@ export function DealsView() {
       const token = localStorage.getItem('token');
       const tenantId = localStorage.getItem('tenantId') ?? '';
 
-      await fetch(`/api/deals/${dealId}`, {
+      const response = await fetch(`/api/deals/${dealId}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -180,6 +190,7 @@ export function DealsView() {
         },
         body: JSON.stringify({ stage_id: newStageId }),
       });
+      if (!response.ok) throw new Error('Failed to move deal');
 
       await fetchDeals();
     } catch (err) {
