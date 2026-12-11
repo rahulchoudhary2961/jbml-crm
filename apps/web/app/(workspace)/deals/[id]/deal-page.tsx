@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Labeled, StatusChip, fieldClass } from '@/components/ui';
+import { Button, Labeled, StatusChip, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
@@ -165,7 +165,7 @@ export function DealPage({ id }: { id: string }) {
       {losing && (
         <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line bg-surface p-3">
           <Labeled label="Why was it lost?">
-            <input className={cn(fieldClass, 'w-80')} value={lostReason} onChange={(e) => setLostReason(e.target.value)} placeholder="Price, timing, went with a competitor…" list="lost-reasons" />
+            <input className={cn(fieldBase, 'w-80')} value={lostReason} onChange={(e) => setLostReason(e.target.value)} placeholder="Price, timing, went with a competitor…" list="lost-reasons" />
             <datalist id="lost-reasons">
               {['Price too high', 'Went with a competitor', 'No budget', 'No response', 'Timing'].map((r) => <option key={r} value={r} />)}
             </datalist>

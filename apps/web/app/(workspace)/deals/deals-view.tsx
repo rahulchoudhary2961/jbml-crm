@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Labeled, Modal, Tabs, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, parseRupees, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
@@ -104,7 +104,7 @@ export function DealsView() {
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-3xl font-semibold">Deals</h1>
-            <select aria-label="Pipeline" className={cn(fieldClass, 'w-auto')} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
+            <select aria-label="Pipeline" className={cn(fieldBase, 'w-auto')} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
               {pipelines.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -145,8 +145,8 @@ export function DealsView() {
           idPrefix="deals"
         />
         <div className="flex gap-2">
-          <input type="search" aria-label="Search deals" placeholder="Search deal, contact, company" value={query} onChange={(e) => setQuery(e.target.value)} className={cn(fieldClass, 'w-64')} />
-          <select aria-label="Owner" className={cn(fieldClass, 'w-48')} value={owner} onChange={(e) => setOwner(e.target.value)}>
+          <input type="search" aria-label="Search deals" placeholder="Search deal, contact, company" value={query} onChange={(e) => setQuery(e.target.value)} className={cn(fieldBase, 'w-64')} />
+          <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => setOwner(e.target.value)}>
             <option value="any">Owner: anyone</option>
             {people.map((p) => (
               <option key={p.id} value={p.id}>
@@ -393,10 +393,10 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
             {stages.map((s, i) => (
               <li key={s.id ?? `new-${i}`} className="flex flex-col gap-2 rounded-md border border-line p-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <input aria-label="Stage name" className={cn(fieldClass, 'w-48')} value={s.name ?? ''} onChange={(e) => update(i, { name: e.target.value })} />
+                  <input aria-label="Stage name" className={cn(fieldBase, 'w-48')} value={s.name ?? ''} onChange={(e) => update(i, { name: e.target.value })} />
                   <label className="flex items-center gap-1 text-sm">
                     Win %
-                    <input aria-label="Win probability" type="number" min={0} max={100} className={cn(fieldClass, 'w-20')} value={s.win_probability ?? ''} onChange={(e) => update(i, { win_probability: e.target.value === '' ? null : Number(e.target.value) })} />
+                    <input aria-label="Win probability" type="number" min={0} max={100} className={cn(fieldBase, 'w-20')} value={s.win_probability ?? ''} onChange={(e) => update(i, { win_probability: e.target.value === '' ? null : Number(e.target.value) })} />
                   </label>
                   <Button size="sm" onClick={() => moveStage(i, -1)} aria-label="Move up">↑</Button>
                   <Button size="sm" onClick={() => moveStage(i, 1)} aria-label="Move down">↓</Button>
@@ -419,7 +419,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
             ))}
           </ol>
           <div className="flex gap-2">
-            <input aria-label="New stage name" placeholder="New stage" className={cn(fieldClass, 'w-48')} value={newName} onChange={(e) => setNewName(e.target.value)} />
+            <input aria-label="New stage name" placeholder="New stage" className={cn(fieldBase, 'w-48')} value={newName} onChange={(e) => setNewName(e.target.value)} />
             <Button size="sm" onClick={() => { if (newName.trim()) { setStages([...stages, { name: newName.trim(), required_fields: [] }]); setNewName(''); } }}>
               Add stage
             </Button>

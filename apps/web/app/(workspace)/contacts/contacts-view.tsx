@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Avatar, Button, Labeled, Modal, Tabs, fieldClass } from '@/components/ui';
+import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
@@ -156,9 +156,9 @@ export function ContactsView() {
       />
 
       <div className="flex flex-wrap items-center gap-2">
-        <input type="search" aria-label="Search" placeholder={tab === 'people' ? 'Search name, phone, email, company' : 'Search company, GSTIN, industry'} value={query} onChange={(e) => setQuery(e.target.value)} className={cn(fieldClass, 'w-80')} />
+        <input type="search" aria-label="Search" placeholder={tab === 'people' ? 'Search name, phone, email, company' : 'Search company, GSTIN, industry'} value={query} onChange={(e) => setQuery(e.target.value)} className={cn(fieldBase, 'w-80')} />
         {tab === 'people' && (
-          <select aria-label="Company" className={cn(fieldClass, 'w-56')} value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
+          <select aria-label="Company" className={cn(fieldBase, 'w-56')} value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
             <option value="any">Company: any</option>
             <option value="none">No company</option>
             {companies.map((c) => (

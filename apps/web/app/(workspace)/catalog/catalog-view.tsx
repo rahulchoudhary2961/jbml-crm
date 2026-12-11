@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Labeled, Modal, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, parseCsv, rowsToObjects, toCsv } from '@/lib/csv';
@@ -104,7 +104,7 @@ export function CatalogView() {
           <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)} className="px-2">×</button>
         </p>
       )}
-      <input type="search" aria-label="Search products" placeholder="Search name, SKU, HSN" className={cn(fieldClass, 'w-72')} value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input type="search" aria-label="Search products" placeholder="Search name, SKU, HSN" className={cn(fieldBase, 'w-72')} value={query} onChange={(e) => setQuery(e.target.value)} />
       {loading ? (
         <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>
       ) : error ? (

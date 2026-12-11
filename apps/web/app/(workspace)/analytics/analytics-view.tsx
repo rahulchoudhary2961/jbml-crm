@@ -1,225 +1,303 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Button, KpiTile } from '@/components/ui';
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, KpiTile, fieldBase } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { api } from '@/lib/api';
+import { downloadText, toCsv } from '@/lib/csv';
+import { formatDay, rupees, type Pipeline } from '@/lib/deals';
 import { formatCompactINR } from '@/lib/format';
-import { apiFetch } from '@/lib/api-client';
+import { personById, type Person } from '@/lib/tasks';
+import { ErrorState, StateBox } from '../tasks/task-ui';
 
-interface DashboardData {
-  leads: { total: number; conversion_rate_percent: number; by_status: Record<string, number> };
-  deals: { total: number; total_value_in_rupees: string; by_stage: Array<{ stage: string; count: number; value_in_rupees: string }> };
-  contacts: { total_contacts: number; total_companies: number };
-  revenue: { realized_revenue_in_rupees: string; pending_revenue_in_rupees: string; total_invoiced_in_rupees: string; invoice_count: number };
-  funnel: Record<string, number>;
+interface Dashboard {
+  range: { from: string; to: string };
+  leads: { total: number; converted: number; conversion_rate_percent: number; by_status: { status: string; n: number }[]; by_source: { source: string; n: number }[] };
+  deals: {
+    open: number;
+    open_value_in_paise: number;
+    weighted_value_in_paise: number;
+    won: number;
+    lost: number;
+    won_value_in_paise: number;
+    win_rate_percent: number | null;
+    by_stage: { pipeline: string; stage: string; position: number; n: number; value: number }[];
+  };
+  revenue: {
+    invoiced_in_paise: number;
+    invoice_count: number;
+    gst_in_paise: number;
+    collected_in_paise: number;
+    outstanding_in_paise: number;
+    outstanding_count: number;
+    overdue_in_paise: number;
+    overdue_count: number;
+    by_month: { month: string; invoiced: number; collected: number }[];
+    by_rep: { owner_id: string; invoiced: number; won_value: number; won: number; open: number }[];
+  };
+  funnel: { leads: number; contacts: number; deals: number; invoices: number };
 }
 
-const COLORS = ['#4F46E5', '#7C3AED', '#EC4899', '#F59E0B', '#10B981'];
+type Period = 'month' | 'last_month' | 'quarter' | 'fy' | 'custom';
+const istToday = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 
+/** IST date range for a preset. Indian financial year runs April to March. */
+function presetRange(p: Period, today: string): { from: string; to: string } {
+  const [y, m] = today.split('-').map(Number);
+  const iso = (yy: number, mm: number, dd: number) => `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  const lastDay = (yy: number, mm: number) => new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  if (p === 'month') return { from: iso(y, m, 1), to: today };
+  if (p === 'last_month') {
+    const ly = m === 1 ? y - 1 : y;
+    const lm = m === 1 ? 12 : m - 1;
+    return { from: iso(ly, lm, 1), to: iso(ly, lm, lastDay(ly, lm)) };
+  }
+  if (p === 'quarter') {
+    const q = Math.floor(((m + 8) % 12) / 3); // FY quarters: Apr-Jun = 0
+    const startM = ((q * 3 + 3) % 12) + 1;
+    return { from: iso(startM > m ? y - 1 : y, startM, 1), to: today };
+  }
+  return { from: iso(m >= 4 ? y : y - 1, 4, 1), to: today };
+}
+
+const STATUS_LABEL: Record<string, string> = { new: 'New', contacted: 'Contacted', qualified: 'Qualified', unqualified: 'Not a fit', converted: 'Converted' };
+const monthLabel = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+
+/** Standard sales dashboard (CRM-17). */
 export function AnalyticsView() {
-  const [tab, setTab] = useState<'overview' | 'sales' | 'team' | 'marketing' | 'bi'>(
-    'overview',
-  );
-  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [today] = useState(istToday);
+  const [period, setPeriod] = useState<Period>('fy');
+  const [custom, setCustom] = useState(() => presetRange('month', istToday()));
+  const [pipelineId, setPipelineId] = useState('');
+  const [ownerId, setOwnerId] = useState('');
+  const [pipelines, setPipelines] = useState<Pipeline[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [asTable, setAsTable] = useState(false);
+
+  const range = period === 'custom' ? custom : presetRange(period, today);
+
+  const load = useCallback(async () => {
+    try {
+      const q = new URLSearchParams({ from: range.from, to: range.to });
+      if (pipelineId) q.set('pipeline_id', pipelineId);
+      if (ownerId) q.set('owner_id', ownerId);
+      setData(await api<Dashboard>(`/dashboard?${q}`));
+      setError(null);
+    } catch (err) {
+      setError(err);
+    }
+  }, [range.from, range.to, pipelineId, ownerId]);
 
   useEffect(() => {
-    const fetchDashboard = async () => {
-      try {
-        setDashboard(await apiFetch('/api/dashboard'));
-      } catch {
-        setError(true);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchDashboard();
+    // Loading data from the API when the filters change is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load]);
+  useEffect(() => {
+    api<Pipeline[]>('/deals/pipelines').then(setPipelines).catch(() => {});
+    api<{ people: Person[] }>('/people').then((d) => setPeople(d.people)).catch(() => {});
   }, []);
+
+  const stages = useMemo(() => data?.deals.by_stage ?? [], [data]);
+  const maxStage = Math.max(1, ...stages.map((s) => s.value));
+  const maxMonth = Math.max(1, ...(data?.revenue.by_month ?? []).flatMap((m) => [m.invoiced, m.collected]));
+  const maxSource = Math.max(1, ...(data?.leads.by_source ?? []).map((s) => s.n));
+
+  const exportCsv = () => {
+    if (!data) return;
+    const rows: (string | number | null)[][] = [
+      ['Period', `${data.range.from} to ${data.range.to}`, ''],
+      ['Invoiced (₹)', data.revenue.invoiced_in_paise / 100, `${data.revenue.invoice_count} invoices`],
+      ['Collected (₹)', data.revenue.collected_in_paise / 100, ''],
+      ['Outstanding (₹)', data.revenue.outstanding_in_paise / 100, `${data.revenue.outstanding_count} invoices`],
+      ['Open pipeline (₹)', data.deals.open_value_in_paise / 100, `${data.deals.open} deals`],
+      ['Win rate (%)', data.deals.win_rate_percent ?? '', `${data.deals.won} won, ${data.deals.lost} lost`],
+      ['Lead conversion (%)', data.leads.conversion_rate_percent, `${data.leads.total} leads`],
+      [],
+      ['Month', 'Invoiced (₹)', 'Collected (₹)'],
+      ...data.revenue.by_month.map((m) => [m.month, m.invoiced / 100, m.collected / 100]),
+      [],
+      ['Pipeline / stage', 'Open deals', 'Value (₹)'],
+      ...stages.map((s) => [`${s.pipeline} / ${s.stage}`, s.n, s.value / 100]),
+      [],
+      ['Rep', 'Invoiced (₹)', 'Won value (₹)'],
+      ...data.revenue.by_rep.map((r) => [personById(people, r.owner_id)?.name ?? r.owner_id, r.invoiced / 100, r.won_value / 100]),
+    ];
+    downloadText(`sales-dashboard-${data.range.from}-to-${data.range.to}.csv`, toCsv(['Measure', 'Value', 'Note'], rows));
+  };
+
+  const empty = data && data.funnel.leads + data.funnel.deals + data.funnel.invoices + data.deals.open === 0 && data.revenue.outstanding_count === 0;
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-semibold">Analytics</h1>
-          <p className="text-base text-ink-500">
-            Sales, team and marketing reports · build your own in BI dashboards
-          </p>
+          <p className="text-base text-ink-500">Sales dashboard · {formatDay(range.from)} to {formatDay(range.to)}</p>
         </div>
         <div className="flex gap-2">
-          <Button size="sm">Export</Button>
-          <Button variant="primary">New dashboard</Button>
+          <Button onClick={() => setAsTable((t) => !t)} aria-pressed={asTable}>{asTable ? 'Show charts' : 'Show as tables'}</Button>
+          <Button onClick={exportCsv} disabled={!data}>Export</Button>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex gap-6 border-b border-line">
-        {(['overview', 'sales', 'team', 'marketing', 'bi'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={cn(
-              'border-b-2 py-2 text-base font-medium capitalize',
-              tab === t ? 'border-primary text-ink' : 'border-transparent text-ink-500',
-            )}
-          >
-            {t === 'bi' ? 'BI dashboards' : t}
-          </button>
-        ))}
+      {/* Filters in one row above the charts. */}
+      <div className="flex flex-wrap items-end gap-2">
+        <select aria-label="Period" className={cn(fieldBase, 'w-44')} value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+          <option value="month">This month</option>
+          <option value="last_month">Last month</option>
+          <option value="quarter">This quarter</option>
+          <option value="fy">This financial year</option>
+          <option value="custom">Custom dates</option>
+        </select>
+        {period === 'custom' && (
+          <>
+            <input type="date" aria-label="From" className={cn(fieldBase, 'w-40')} value={custom.from} max={custom.to} onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
+            <input type="date" aria-label="To" className={cn(fieldBase, 'w-40')} value={custom.to} min={custom.from} onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
+          </>
+        )}
+        <select aria-label="Pipeline" className={cn(fieldBase, 'w-44')} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
+          <option value="">All pipelines</option>
+          {pipelines.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <select aria-label="Owner" className={cn(fieldBase, 'w-44')} value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
+          <option value="">Whole team</option>
+          {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
       </div>
 
-      {/* Filters */}
-      {tab === 'overview' && (
-        <div className="flex gap-2">
-          <select className="h-8 rounded-md border border-line bg-surface px-2 text-sm focus-visible:outline-none focus-visible:ring">
-            <option>This quarter</option>
-          </select>
-          <select className="h-8 rounded-md border border-line bg-surface px-2 text-sm focus-visible:outline-none focus-visible:ring">
-            <option>Pipeline: All</option>
-          </select>
-          <select className="h-8 rounded-md border border-line bg-surface px-2 text-sm focus-visible:outline-none focus-visible:ring">
-            <option>Team: All</option>
-          </select>
-        </div>
-      )}
-
-      {/* Content */}
-      {tab === 'overview' && (
-        <div className="flex flex-col gap-4">
-          {error ? (
-            <p className="p-4 text-ink-500">Could not load the dashboard. Refresh to try again.</p>
-          ) : loading || !dashboard ? (
-            <p className="p-4 text-ink-500">Loading dashboard...</p>
-          ) : (
-            <>
-              {/* KPI Cards */}
-              <div className="grid grid-cols-5 gap-3">
-                <KpiTile
-                  label="Total Revenue"
-                  value={formatCompactINR(parseFloat(dashboard.revenue.total_invoiced_in_rupees))}
-                  delta={`${dashboard.revenue.invoice_count} invoices`}
-                />
-                <KpiTile
-                  label="Conversion Rate"
-                  value={`${dashboard.leads.conversion_rate_percent}%`}
-                  delta={`${dashboard.leads.total} leads`}
-                  sentiment={dashboard.leads.conversion_rate_percent > 20 ? 'positive' : 'neutral'}
-                />
-                <KpiTile
-                  label="Open Deals"
-                  value={formatCompactINR(parseFloat(dashboard.deals.total_value_in_rupees))}
-                  delta={`${dashboard.deals.total} deals`}
-                />
-                <KpiTile
-                  label="Total Contacts"
-                  value={dashboard.contacts.total_contacts}
-                  delta={`${dashboard.contacts.total_companies} companies`}
-                  sentiment="neutral"
-                />
-                <KpiTile
-                  label="Pending Revenue"
-                  value={formatCompactINR(parseFloat(dashboard.revenue.pending_revenue_in_rupees))}
-                  delta={`vs ₹${dashboard.revenue.realized_revenue_in_rupees} realized`}
-                  sentiment="neutral"
-                />
-              </div>
-
-              {/* Funnel and stages charts */}
-              <div className="grid grid-cols-2 gap-4">
-                {/* Sales funnel */}
-                <div className="rounded-lg border border-line bg-surface-subtle p-4">
-                  <h2 className="mb-4 text-base font-semibold">Sales Funnel</h2>
-                  <div className="space-y-3">
-                    {Object.entries(dashboard.funnel).map(([stage, count], idx) => {
-                      const max = Math.max(...Object.values(dashboard.funnel));
-                      const percentage = (count / max) * 100;
-                      return (
-                        <div key={stage}>
-                          <div className="mb-1 flex justify-between text-xs">
-                            <span className="capitalize font-medium text-ink">{stage}</span>
-                            <span className="text-ink-500">{count}</span>
-                          </div>
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
-                            <div
-                              className="h-full"
-                              style={{
-                                width: `${percentage}%`,
-                                backgroundColor: COLORS[idx % COLORS.length],
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Deal stages breakdown */}
-                <div className="rounded-lg border border-line bg-surface-subtle p-4">
-                  <h2 className="mb-4 text-base font-semibold">Pipeline by Stage</h2>
-                  <div className="space-y-2 text-sm">
-                    {dashboard.deals.by_stage.map((stage, idx) => (
-                      <div key={stage.stage} className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <div
-                            className="h-3 w-3 rounded"
-                            style={{ backgroundColor: COLORS[idx % COLORS.length] }}
-                          />
-                          <span className="text-ink">{stage.stage}</span>
-                        </div>
-                        <div className="text-right">
-                          <p className="font-medium text-ink">{stage.count}</p>
-                          <p className="text-xs text-ink-500">₹{stage.value_in_rupees}</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Status breakdown */}
-              <div className="rounded-lg border border-line bg-surface-subtle p-4">
-                <h2 className="mb-4 text-base font-semibold">Lead Status Distribution</h2>
-                <div className="space-y-2">
-                  {Object.entries(dashboard.leads.by_status).map(([status, count], idx) => {
-                    const total = dashboard.leads.total;
-                    const percentage = (count / total) * 100;
-                    return (
-                      <div key={status}>
-                        <div className="mb-1 flex justify-between text-xs">
-                          <span className="capitalize font-medium text-ink">{status}</span>
-                          <span className="text-ink-500">{count} ({percentage.toFixed(0)}%)</span>
-                        </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
-                          <div
-                            className="h-full"
-                            style={{
-                              width: `${percentage}%`,
-                              backgroundColor: COLORS[idx % COLORS.length],
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </>
-          )}
+      {error ? (
+        <ErrorState error={error} what="dashboard" onRetry={() => void load()} />
+      ) : !data ? (
+        <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading dashboard…</div>
+      ) : empty ? (
+        <StateBox title="Nothing to show for this period" action={<Link href="/leads" className="text-primary underline">Add leads</Link>}>
+          The dashboard fills in as you add leads, deals and invoices. Try a longer period.
+        </StateBox>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <KpiTile label="Invoiced" value={formatCompactINR(data.revenue.invoiced_in_paise / 100)} delta={`${data.revenue.invoice_count} invoices`} />
+            <KpiTile label="Collected" value={formatCompactINR(data.revenue.collected_in_paise / 100)} delta="payments received" />
+            <KpiTile label="Outstanding" value={formatCompactINR(data.revenue.outstanding_in_paise / 100)} delta={`${data.revenue.overdue_count} overdue`} sentiment={data.revenue.overdue_count ? 'negative' : 'neutral'} />
+            <KpiTile label="Open pipeline" value={formatCompactINR(data.deals.open_value_in_paise / 100)} delta={`${data.deals.open} deals · ${formatCompactINR(data.deals.weighted_value_in_paise / 100)} weighted`} />
+            <KpiTile label="Win rate" value={data.deals.win_rate_percent === null ? '—' : `${data.deals.win_rate_percent}%`} delta={`${data.deals.won} won · ${data.deals.lost} lost`} />
           </div>
-      )}
 
-      {/* Placeholder tabs */}
-      {(tab === 'sales' || tab === 'team' || tab === 'marketing' || tab === 'bi') && (
-        <div className="rounded-lg border border-line bg-surface px-6 py-12 text-center">
-          <p className="text-md font-semibold capitalize">
-            {tab === 'bi' ? 'BI dashboards' : tab} view coming soon
-          </p>
-          <p className="mt-2 text-base text-ink-500">
-            The overview dashboard shows real-time pipeline data.
-          </p>
-        </div>
+          <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="rev-h">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 id="rev-h" className="text-md font-semibold">Revenue by month</h2>
+              <p className="flex items-center gap-3 text-sm text-ink-700" aria-label="Legend">
+                <span className="flex items-center gap-1"><span aria-hidden="true" className="h-3 w-3 rounded-sm bg-primary" />Invoiced</span>
+                <span className="flex items-center gap-1"><span aria-hidden="true" className="h-3 w-3 rounded-sm bg-pink-800" />Collected</span>
+              </p>
+            </div>
+            {asTable ? (
+              <table className="w-full text-sm">
+                <thead className="text-ink-500"><tr><th className="p-1 text-left">Month</th><th className="p-1 text-right">Invoiced</th><th className="p-1 text-right">Collected</th></tr></thead>
+                <tbody>{data.revenue.by_month.map((m) => <tr key={m.month}><td className="p-1">{monthLabel(m.month)}</td><td className="p-1 text-right">{rupees(m.invoiced)}</td><td className="p-1 text-right">{rupees(m.collected)}</td></tr>)}</tbody>
+              </table>
+            ) : (
+              <div className="flex h-48 items-end gap-3 border-b border-line" role="img" aria-label="Invoiced and collected by month. Use 'Show as tables' for the numbers.">
+                {data.revenue.by_month.map((m) => (
+                  <div key={m.month} className="flex h-full flex-1 flex-col justify-end" title={`${monthLabel(m.month)} · Invoiced ${rupees(m.invoiced)} · Collected ${rupees(m.collected)}`}>
+                    <div className="flex flex-1 items-end justify-center gap-0.5">
+                      <div className="w-1/3 max-w-6 rounded-t-sm bg-primary" style={{ height: `${(m.invoiced / maxMonth) * 100}%`, minHeight: m.invoiced ? 2 : 0 }} />
+                      <div className="w-1/3 max-w-6 rounded-t-sm bg-pink-800" style={{ height: `${(m.collected / maxMonth) * 100}%`, minHeight: m.collected ? 2 : 0 }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!asTable && (
+              <div className="mt-1 flex gap-3 text-xs text-ink-500">
+                {data.revenue.by_month.map((m) => <span key={m.month} className="flex-1 text-center">{monthLabel(m.month)}</span>)}
+              </div>
+            )}
+          </section>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="stage-h">
+              <h2 id="stage-h" className="mb-3 text-md font-semibold">Open pipeline by stage</h2>
+              <ul className="flex flex-col gap-2">
+                {stages.map((s) => (
+                  <li key={`${s.pipeline}-${s.stage}`} className="grid grid-cols-3 items-center gap-2 text-sm" title={`${s.n} deals · ${rupees(s.value)}`}>
+                    <span className="truncate text-ink-700">{pipelines.length > 1 && !pipelineId ? `${s.pipeline} · ` : ''}{s.stage}</span>
+                    {asTable ? <span>{s.n} deals</span> : (
+                      <span className="h-3 rounded-full bg-surface-track"><span className="block h-3 rounded-full bg-primary" style={{ width: `${(s.value / maxStage) * 100}%` }} /></span>
+                    )}
+                    <span className="text-right">{rupees(s.value)} <span className="text-ink-500">· {s.n}</span></span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="rep-h">
+              <h2 id="rep-h" className="mb-3 text-md font-semibold">Revenue by rep</h2>
+              {data.revenue.by_rep.length === 0 ? (
+                <p className="text-base text-ink-500">No invoices or won deals with an owner in this period.</p>
+              ) : (
+                <table className="w-full text-sm">
+                  <thead className="text-ink-500"><tr><th className="p-1 text-left">Rep</th><th className="p-1 text-right">Invoiced</th><th className="p-1 text-right">Won</th><th className="p-1 text-right">Open deals</th></tr></thead>
+                  <tbody className="divide-y divide-line">
+                    {data.revenue.by_rep.map((r) => (
+                      <tr key={r.owner_id}>
+                        <td className="p-1">{personById(people, r.owner_id)?.name ?? 'Former member'}</td>
+                        <td className="p-1 text-right">{rupees(r.invoiced)}</td>
+                        <td className="p-1 text-right">{rupees(r.won_value)} <span className="text-ink-500">· {r.won}</span></td>
+                        <td className="p-1 text-right">{r.open}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </section>
+
+            <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="src-h">
+              <h2 id="src-h" className="mb-1 text-md font-semibold">Leads by source</h2>
+              <p className="mb-3 text-sm text-ink-500">{data.leads.total} leads · {data.leads.conversion_rate_percent}% converted</p>
+              <ul className="flex flex-col gap-2">
+                {data.leads.by_source.map((s) => (
+                  <li key={s.source} className="grid grid-cols-3 items-center gap-2 text-sm" title={`${s.source}: ${s.n}`}>
+                    <span className="truncate text-ink-700">{s.source}</span>
+                    {asTable ? <span /> : <span className="h-3 rounded-full bg-surface-track"><span className="block h-3 rounded-full bg-primary" style={{ width: `${(s.n / maxSource) * 100}%` }} /></span>}
+                    <span className="text-right">{s.n}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 text-sm text-ink-500">
+                By status: {data.leads.by_status.map((s) => `${STATUS_LABEL[s.status] ?? s.status} ${s.n}`).join(' · ') || '—'}
+              </p>
+            </section>
+
+            <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="fun-h">
+              <h2 id="fun-h" className="mb-3 text-md font-semibold">Funnel</h2>
+              <ol className="flex flex-col gap-2">
+                {(
+                  [
+                    ['Leads', data.funnel.leads, '/leads'],
+                    ['Contacts', data.funnel.contacts, '/contacts'],
+                    ['Deals', data.funnel.deals, '/deals'],
+                    ['Invoices', data.funnel.invoices, '/invoices'],
+                  ] as const
+                ).map(([label, n, href]) => {
+                  const top = Math.max(1, data.funnel.leads, data.funnel.contacts, data.funnel.deals, data.funnel.invoices);
+                  return (
+                    <li key={label} className="grid grid-cols-3 items-center gap-2 text-sm">
+                      <Link href={href} className="text-ink-700 hover:underline">{label}</Link>
+                      {asTable ? <span /> : <span className="h-3 rounded-full bg-surface-track"><span className="block h-3 rounded-full bg-primary" style={{ width: `${(n / top) * 100}%` }} /></span>}
+                      <span className="text-right">{n}</span>
+                    </li>
+                  );
+                })}
+              </ol>
+              <p className="mt-3 text-sm text-ink-500">GST billed in the period: {rupees(data.revenue.gst_in_paise)}</p>
+            </section>
+          </div>
+        </>
       )}
     </div>
   );

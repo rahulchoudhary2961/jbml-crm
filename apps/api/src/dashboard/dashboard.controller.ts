@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Query,
   UseGuards,
   Request as NestRequest,
 } from '@nestjs/common';
@@ -13,8 +14,14 @@ export class DashboardController {
   constructor(private dashboard: DashboardService) {}
 
   @Get()
-  async getFullDashboard(@NestRequest() req: any) {
-    return this.dashboard.getFullDashboard(req.tenantId);
+  async getFullDashboard(
+    @NestRequest() req: any,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('pipeline_id') pipelineId?: string,
+    @Query('owner_id') ownerId?: string
+  ) {
+    return this.dashboard.getFullDashboard(req.tenantId, { from, to, pipeline_id: pipelineId, owner_id: ownerId });
   }
 
   @Get('leads')

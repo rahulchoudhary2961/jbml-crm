@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldClass } from '@/components/ui';
+import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, toCsv, waNumber } from '@/lib/csv';
@@ -151,8 +151,8 @@ export function InvoicesView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs tabs={[{ id: 'invoice', label: 'Invoices' }, { id: 'quote', label: 'Quotes' }]} value={tab} onChange={(t) => { setTab(t as Tab); setStatus('any'); }} label="Document type" idPrefix="inv" />
         <div className="flex gap-2">
-          <input type="search" aria-label="Search" placeholder="Search number or customer" className={cn(fieldClass, 'w-64')} value={query} onChange={(e) => setQuery(e.target.value)} />
-          <select aria-label="Status" className={cn(fieldClass, 'w-44')} value={status} onChange={(e) => setStatus(e.target.value)}>
+          <input type="search" aria-label="Search" placeholder="Search number or customer" className={cn(fieldBase, 'w-64')} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <select aria-label="Status" className={cn(fieldBase, 'w-44')} value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="any">Status: any</option>
             {tab === 'invoice' && <option value="unpaid">Not paid</option>}
             {tab === 'invoice' && <option value="overdue">Overdue</option>}

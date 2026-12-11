@@ -18,13 +18,13 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Quotes & invoices | `/invoices`, `/print/invoice/[id]` | CRM-09, CRM-11 | Built on real data: products fill price, GST and HSN; CGST+SGST or IGST by place of supply; consecutive numbers; quote to invoice; payments; print/PDF; WhatsApp, email and UPI link. Gateway payment links need Razorpay |
 | Catalog | `/catalog` | CRM-09 | Built on real data: products with HSN/SAC, unit, price and GST rate; CSV import/export |
 | Company profile | `/settings/company` | SET-01 | Built: GSTIN, state, address, bank and UPI details printed on invoices |
-| Analytics | `/analytics` | CRM-17 | UI only |
+| Analytics | `/analytics` | CRM-17 | Built on real data: invoiced, collected, outstanding, open pipeline, win rate; revenue by month and by rep; pipeline by stage; leads by source; funnel; period/pipeline/owner filters; table view and CSV export |
 | My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
 | Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |
 | Team | `/settings/team`, `/join` | ADM-01, ADM-03, ADM-04 | Built on real data: invite links, roles, deactivate with hand-over, seats |
 | Task page | `/tasks/[id]` | TSK-05 | Built on real data: checklist, subtasks, comments with @mentions, full change history. No files, timer or dependencies yet |
 | Messenger | `/messenger` | COL-03, TSK-06 | UI only. Messages are not sent |
-| Billing & subscription | `/settings/billing` | ADM-15 | UI only. Sidebar "Settings" opens it until other settings pages exist |
+| Billing & plan | `/settings/billing` | ADM-15 | Real plan, seats, admins and pipelines against plan limits (pipeline limit enforced). Paying and changing plans wait for the payment gateway |
 
 Note: some early commit messages cite the wrong IDs (Deals as CRM-02, Contacts as CRM-03, Invoices as CRM-04, Analytics as CRM-05). The table above is correct.
 

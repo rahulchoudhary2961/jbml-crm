@@ -48,6 +48,8 @@ export function Labeled({ label, children, className }: { label: string; childre
   );
 }
 
-/** Standard text-input classes from the design tokens. */
-export const fieldClass =
-  'h-9 w-full rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle';
+/** Text-input classes from the design tokens, without a width: add one (w-64, min-w-0 flex-1…). */
+export const fieldBase =
+  'h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle';
+/** Full-width text input (inside forms and grids). */
+export const fieldClass = `${fieldBase} w-full`;

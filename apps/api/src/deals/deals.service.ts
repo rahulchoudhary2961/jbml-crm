@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -100,6 +100,16 @@ export class DealsService {
   async createPipeline(ctx: Ctx, body: { name?: string }) {
     const name = cleanName(body?.name, 'Pipeline name');
     return this.db.transaction(async (client) => {
+      // Plan limit (PRD "Plans, pricing and limits"): Free 1, Start 2, Standard 10.
+      const plan = (await client.query(`SELECT plan FROM tenants WHERE id = $1`, [ctx.tenantId])).rows[0]?.plan ?? 'free';
+      const limit = ({ free: 1, start: 2, standard: 10 } as Record<string, number>)[plan];
+      const count = (await client.query(`SELECT count(*)::int AS n FROM pipelines`)).rows[0].n;
+      if (limit !== undefined && count >= limit) {
+        throw new HttpException(
+          { statusCode: 402, limit: true, message: `Your plan allows ${limit} pipeline${limit === 1 ? '' : 's'}. Upgrade to add more.` },
+          HttpStatus.PAYMENT_REQUIRED
+        );
+      }
       const p = await client.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, $2, false) RETURNING id`, [ctx.tenantId, name]);
       for (const [i, [stage, prob]] of DEFAULT_STAGES.entries()) {
         await client.query(`INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability) VALUES ($1, $2, $3, $4)`, [p.rows[0].id, stage, i + 1, prob]);
