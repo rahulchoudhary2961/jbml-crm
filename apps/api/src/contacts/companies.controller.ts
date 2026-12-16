@@ -33,7 +33,17 @@ export class CompaniesController {
 
   @Post()
   async create(@NestRequest() req: any, @Body() body: any) {
-    return this.companies.createCompany(req.tenantId, body);
+    return this.companies.createCompany(req.tenantId, body, req.userId);
+  }
+
+  @Get('check-duplicates')
+  async checkDuplicates(@NestRequest() req: any, @Query('name') name?: string, @Query('gstin') gstin?: string) {
+    return { duplicates: await this.companies.getDuplicates(req.tenantId, { name, gstin }) };
+  }
+
+  @Get(':id/related')
+  async related(@NestRequest() req: any, @Param('id') id: string) {
+    return found(await this.companies.getRelated(req.tenantId, id), 'Company');
   }
 
   @Get(':id')
@@ -47,12 +57,12 @@ export class CompaniesController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return found(await this.companies.updateCompany(req.tenantId, id, body), 'Company');
+    return found(await this.companies.updateCompany(req.tenantId, id, body, req.userId), 'Company');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    found((await this.companies.deleteCompany(req.tenantId, id)) || null, 'Company');
+    found((await this.companies.deleteCompany(req.tenantId, id, req.userId)) || null, 'Company');
     return { deleted: true };
   }
 }

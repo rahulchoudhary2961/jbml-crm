@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Button, Card, Input } from '@/components/ui';
+import { useOnce } from '@/lib/use-once';
 
 /** Public lead form (CRM-01). Anyone with the link can send an enquiry; it becomes a lead. */
 export function PublicForm({ formKey }: { formKey: string }) {
@@ -21,6 +22,8 @@ export function PublicForm({ formKey }: { formKey: string }) {
       .catch(() => setUnavailable(true));
   }, [formKey]);
 
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSending(true);
@@ -58,7 +61,7 @@ export function PublicForm({ formKey }: { formKey: string }) {
             <p className="text-base text-ink-700">{info.thank_you || `${info.company} has your message and will get back to you soon.`}</p>
           </div>
         ) : (
-          <form onSubmit={submit} className="flex flex-col gap-4">
+          <form onSubmit={(e) => { e.preventDefault(); void once(async () => submit(e)); }} className="flex flex-col gap-4">
             <div>
               <h1 className="text-2xl font-semibold">{info.company}</h1>
               <p className="text-sm text-ink-500">{info.form_name}</p>

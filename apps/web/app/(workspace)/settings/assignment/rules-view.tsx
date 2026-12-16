@@ -1,12 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { ListSelect } from '@/components/crm/ListSelect';
 import { Button, StatusChip } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { isAdmin, useMe } from '@/lib/session';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
+import { useOnce } from '@/lib/use-once';
 
 interface Rule {
   id: string;
@@ -56,6 +58,8 @@ export function RulesView() {
     await load();
   };
 
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const create = (e: React.FormEvent) => {
     e.preventDefault();
     void act(
@@ -133,7 +137,7 @@ export function RulesView() {
       )}
 
       {admin ? (
-        <form onSubmit={create} className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4">
+        <form onSubmit={(e) => { e.preventDefault(); void once(async () => create(e)); }} className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4">
           <h2 className="text-md font-semibold">Add a rule</h2>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <label className="flex flex-col gap-1">
@@ -157,12 +161,7 @@ export function RulesView() {
             {form.rule_type === 'source' && (
               <label className="flex flex-col gap-1">
                 <span className="text-sm font-medium text-ink-700">Lead source</span>
-                <input required className={field} value={form.source_match} onChange={(e) => setForm({ ...form, source_match: e.target.value })} placeholder="Website" list="rule-sources" />
-                <datalist id="rule-sources">
-                  {['Website', 'Web form', 'WhatsApp', 'Referral', 'IndiaMART', 'Trade fair', 'Excel import'].map((s) => (
-                    <option key={s} value={s} />
-                  ))}
-                </datalist>
+                <ListSelect list="source" required value={form.source_match} onChange={(v) => setForm({ ...form, source_match: v })} />
               </label>
             )}
             {form.rule_type !== 'round_robin' && (

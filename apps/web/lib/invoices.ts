@@ -39,6 +39,8 @@ export interface InvoiceSummary {
   created_at: string;
 }
 export interface Invoice extends InvoiceSummary {
+  /** Custom field values by field code (ADM-13). */
+  custom?: Record<string, unknown>;
   place_of_supply: string | null;
   place_of_supply_name: string | null;
   cgst_amount_in_paise: number;

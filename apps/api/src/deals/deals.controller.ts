@@ -46,6 +46,11 @@ export class DealsController {
     return this.deals.getDealsByPipeline(req.tenantId, pipelineId, ['open', 'won', 'lost', 'all'].includes(status ?? '') ? status : 'open');
   }
 
+  @Post('bulk')
+  async bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.deals.bulk(ctx(req), body ?? {});
+  }
+
   @Post()
   async create(@NestRequest() req: any, @Body() body: any) {
     return this.deals.createDeal(ctx(req), body);
@@ -73,7 +78,7 @@ export class DealsController {
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    found((await this.deals.deleteDeal(req.tenantId, id)) || null, 'Deal');
+    found((await this.deals.deleteDeal(req.tenantId, id, req.userId)) || null, 'Deal');
     return { deleted: true };
   }
 }

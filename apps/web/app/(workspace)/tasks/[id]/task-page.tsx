@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, StatusChip } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import {
@@ -74,7 +74,11 @@ export function TaskPage({ id }: { id: string }) {
   }, [load]);
 
   /** Every change goes through the API, which records it in the task history. */
+  const inFlight = useRef(false);
   const run = async (fn: () => Promise<TaskDetail | unknown>) => {
+    // One change at a time: a double click must not post a comment twice.
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       const result = await fn();
@@ -83,6 +87,7 @@ export function TaskPage({ id }: { id: string }) {
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not save the change');
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -183,6 +188,12 @@ export function TaskPage({ id }: { id: string }) {
             Created by {name(task.created_by)}
             {task.created_at ? ` on ${formatDate(task.created_at)}` : creatorEntry ? ` on ${formatDate(creatorEntry.created_at)}` : ''}
             {task.deadline ? ` · deadline ${formatDateTime(task.deadline)}` : ' · no deadline'}
+            {task.source_chat_id && (
+              <>
+                {' · '}
+                <Link href={`/messenger?chat=${task.source_chat_id}`} className="text-primary hover:underline">from a chat message</Link>
+              </>
+            )}
           </p>
         </div>
         <div className="flex gap-2">
@@ -298,7 +309,7 @@ export function TaskPage({ id }: { id: string }) {
                   <button
                     type="button"
                     aria-label={`Remove “${item.text}”`}
-                    className="rounded-sm px-1 text-ink-500 hover:bg-surface-hover"
+                    className="rounded-sm px-1 text-ink-500 hover:bg-surface-subtle"
                     onClick={() => void run(() => api(`/tasks/${id}/checklist/${item.id}`, { method: 'DELETE' }))}
                   >
                     ×

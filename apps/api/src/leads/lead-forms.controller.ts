@@ -123,6 +123,10 @@ export class PublicFormsController {
         [key, name, email, phone, normalizePhone(phone), normalizeLowercase(email), String(body?.message ?? '')]
       );
       const { out_lead_id: leadId, out_tenant_id: tenantId } = r.rows[0];
+      // The lead's timeline starts with where it came from (CRM-20).
+      await this.db
+        .query(`INSERT INTO lead_activities (tenant_id, lead_id, activity_type, new_value) VALUES ($1, $2, 'created', 'Web form')`, [tenantId, leadId], { tenantId })
+        .catch(() => undefined);
       // New web leads get an owner straight away (CRM-04).
       await this.rules.assignLead(tenantId, leadId, 'Web form').catch(() => undefined);
       return { received: true };

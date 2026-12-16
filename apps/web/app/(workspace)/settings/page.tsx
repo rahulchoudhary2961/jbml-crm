@@ -7,6 +7,10 @@ const sections = [
   { href: '/settings/company', title: 'Company profile', text: 'Name, GSTIN, state and address printed on quotes and invoices.' },
   { href: '/settings/team', title: 'Team', text: 'Invite people, change roles, deactivate leavers and see seats used.' },
   { href: '/settings/assignment', title: 'Lead assignment', text: 'Rules that give every new lead an owner: by source or taking turns.' },
+  { href: '/settings/custom-fields', title: 'Custom fields', text: 'Add your own fields to leads, deals, contacts, companies, quotes and invoices. Make them required or private.' },
+  { href: '/settings/form-layouts', title: 'Form layouts', text: 'Arrange the fields of each form into sections, hide what you do not need, and set the order. Per pipeline for deals.' },
+  { href: '/settings/lists', title: 'Dropdown lists', text: 'Lead sources, contact and company types, industries, deal types and salutations. Rename a value and every record follows.' },
+  { href: '/settings/lead-stages', title: 'Lead stages', text: 'Name the steps a lead goes through, mark lost stages, and choose what a lead needs before each step.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
 ];
 
@@ -17,7 +21,7 @@ export default function SettingsPage() {
       <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {sections.map((s) => (
           <li key={s.href}>
-            <Link href={s.href} className="block rounded-lg border border-line bg-surface p-4 hover:bg-surface-hover">
+            <Link href={s.href} className="block rounded-lg border border-line bg-surface p-4 hover:bg-surface-subtle">
               <p className="text-md font-semibold">{s.title}</p>
               <p className="mt-1 text-base text-ink-500">{s.text}</p>
             </Link>

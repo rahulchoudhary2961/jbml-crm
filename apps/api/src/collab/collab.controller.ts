@@ -1,0 +1,88 @@
+import { Body, Controller, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard.js';
+import { ChatService } from './chat.service.js';
+import { NotificationsService } from './notifications.service.js';
+import { SearchService } from './search.service.js';
+
+const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
+
+/** Messenger (COL-03, TSK-06), notifications (COL-12) and search (COL-13). */
+@Controller()
+@UseGuards(AuthGuard)
+export class CollabController {
+  constructor(
+    private chat: ChatService,
+    private notifications: NotificationsService,
+    private searchService: SearchService
+  ) {}
+
+  @Get('chats')
+  list(@NestRequest() req: any) {
+    return this.chat.listChats(ctx(req));
+  }
+
+  @Post('chats/direct')
+  direct(@NestRequest() req: any, @Body() body: { user_id?: string }) {
+    return this.chat.openDirect(ctx(req), body?.user_id ?? '');
+  }
+
+  @Post('chats/group')
+  group(@NestRequest() req: any, @Body() body: any) {
+    return this.chat.createGroup(ctx(req), body);
+  }
+
+  @Get('chats/:id/messages')
+  messages(@NestRequest() req: any, @Param('id') id: string) {
+    return this.chat.getMessages(ctx(req), id);
+  }
+
+  @Post('chats/:id/messages')
+  send(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.chat.send(ctx(req), id, body);
+  }
+
+  @Post('chats/:id/read')
+  read(@NestRequest() req: any, @Param('id') id: string) {
+    return this.chat.markRead(ctx(req), id);
+  }
+
+  @Put('chats/:id/mute')
+  mute(@NestRequest() req: any, @Param('id') id: string, @Body() body: { muted?: boolean }) {
+    return this.chat.setMuted(ctx(req), id, !!body?.muted);
+  }
+
+  @Post('chats/:id/members')
+  addMembers(@NestRequest() req: any, @Param('id') id: string, @Body() body: { user_ids?: string[] }) {
+    return this.chat.addMembers(ctx(req), id, body?.user_ids ?? []);
+  }
+
+  @Post('chats/:id/leave')
+  leave(@NestRequest() req: any, @Param('id') id: string) {
+    return this.chat.leave(ctx(req), id);
+  }
+
+  @Put('messages/:id')
+  edit(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.chat.editMessage(ctx(req), id, body);
+  }
+
+  @Post('messages/:id/task')
+  task(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.chat.taskFromMessage(ctx(req), id, body);
+  }
+
+  @Get('notifications')
+  notificationsList(@NestRequest() req: any) {
+    return this.notifications.list(ctx(req));
+  }
+
+  @Post('notifications/read')
+  notificationsRead(@NestRequest() req: any, @Body() body: { ids?: string[] }) {
+    return this.notifications.markRead(ctx(req), body?.ids);
+  }
+
+  @Get('search')
+  search(@NestRequest() req: any, @Query('q') q?: string) {
+    return this.searchService.search(ctx(req), q ?? '');
+  }
+}

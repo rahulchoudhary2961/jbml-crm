@@ -43,8 +43,8 @@ These are the PRD requirements we build before the first paying customer. Everyt
 
 | Area | In the launch | Moved to after launch |
 |---|---|---|
-| Sign-in and admin | ADM-01, 02, 03, 04, 05, 07, 08, 10, 11, 15; SET-01 | — |
-| CRM | CRM-01, 03, 04, 05, 06, 07, 08, 09, 11, 17 | CRM-13 (WhatsApp and email inbox) |
+| Sign-in and admin | ADM-01, 02, 03, 04, 05, 07, 08, 10, 11, 13, 15; SET-01 | — |
+| CRM | CRM-01, 03, 04, 05, 06, 07, 08, 09, 11, 17, 20 to 45 (full Bitrix24 CRM plan, docs/CRM-PLAN.md, approved 16 Dec 2026) | CRM-13 (WhatsApp and email inbox); CRM-46, 47 (workflows, custom record types) |
 | Tasks | TSK-01, 02, 03, 04, 05, 06 | — |
 | Chat and collaboration | COL-03 (messenger), COL-12 (notifications), COL-13 (search) | COL-01 (feed), COL-06 (calendar), COL-08 (drive) |
 | HR | — | HR-01 (directory), HR-03 (clock-in and top-bar timer) |

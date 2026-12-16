@@ -43,8 +43,10 @@ export class DashboardService {
          FROM leads WHERE created_at BETWEEN $1 AND $2 AND ($3::uuid IS NULL OR owner_id = $3)`,
         [r.fromTs, r.toTs, owner], ctx),
       this.db.query(
-        `SELECT status, count(*)::int AS n FROM leads WHERE created_at BETWEEN $1 AND $2 AND ($3::uuid IS NULL OR owner_id = $3)
-         GROUP BY status ORDER BY n DESC`, [r.fromTs, r.toTs, owner], ctx),
+        `SELECT l.status, COALESCE(s.name, l.status) AS name, count(*)::int AS n
+         FROM leads l LEFT JOIN lead_stages s ON s.code = l.status
+         WHERE l.created_at BETWEEN $1 AND $2 AND ($3::uuid IS NULL OR l.owner_id = $3)
+         GROUP BY l.status, s.name ORDER BY n DESC`, [r.fromTs, r.toTs, owner], ctx),
       this.db.query(
         `SELECT COALESCE(source, 'Not set') AS source, count(*)::int AS n FROM leads
          WHERE created_at BETWEEN $1 AND $2 AND ($3::uuid IS NULL OR owner_id = $3)

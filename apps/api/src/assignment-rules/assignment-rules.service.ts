@@ -1,10 +1,14 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { NotificationsService } from '../collab/notifications.service.js';
 import { buildUpdate } from '../common/db-helpers.js';
 
 @Injectable()
 export class AssignmentRulesService {
-  constructor(private db: DatabaseService) {}
+  constructor(
+    private db: DatabaseService,
+    private notifications: NotificationsService
+  ) {}
 
   async createRule(
     tenantId: string,
@@ -182,6 +186,17 @@ export class AssignmentRulesService {
            WHERE id = $2 AND owner_id IS NULL`,
           [assignedUserId, leadId, ruleName]
         );
+        const lead = (await client.query(`SELECT name FROM leads WHERE id = $1`, [leadId])).rows[0];
+        // The lead's timeline shows which rule gave it its owner (CRM-04, CRM-20).
+        await client.query(
+          `INSERT INTO lead_activities (tenant_id, lead_id, activity_type, new_value, body) VALUES ($1, $2, 'owner_change', $3, $4)`,
+          [tenantId, leadId, assignedUserId, `By the rule “${ruleName}”`]
+        );
+        await this.notifications.notify({ tenantId }, [assignedUserId], {
+          type: 'lead_assigned',
+          title: `New lead for you: ${lead?.name ?? 'a lead'} (rule “${ruleName}”)`,
+          link: `/leads?open=${leadId}`,
+        }, client);
       }
       return { lead_id: leadId, assigned_to_user_id: assignedUserId, rule: ruleName };
     }, { tenantId });

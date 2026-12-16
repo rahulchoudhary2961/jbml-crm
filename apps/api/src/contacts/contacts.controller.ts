@@ -52,12 +52,30 @@ export class ContactsController {
       department?: string;
     }
   ) {
-    return this.contacts.createContact(req.tenantId, body);
+    return this.contacts.createContact(req.tenantId, body, req.userId);
+  }
+
+  /** Contacts and companies matching a name, phone, email or GSTIN, for client pickers (CRM-28). */
+  @Get('clients')
+  async clients(@NestRequest() req: any, @Query('q') q?: string) {
+    return this.contacts.searchClients(req.tenantId, q);
+  }
+
+  @Get('check-duplicates')
+  async checkDuplicates(@NestRequest() req: any, @Query('phone') phone?: string, @Query('email') email?: string, @Query('phones') phones?: string, @Query('emails') emails?: string) {
+    // phones and emails are comma-separated: every entry of a form is checked at once.
+    const list = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20) : []);
+    return { duplicates: await this.contacts.getDuplicates(req.tenantId, { phone, email, phones: list(phones), emails: list(emails) }) };
   }
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
     return found(await this.contacts.getContact(req.tenantId, id), 'Contact');
+  }
+
+  @Get(':id/related')
+  async related(@NestRequest() req: any, @Param('id') id: string) {
+    return found(await this.contacts.getRelated(req.tenantId, id), 'Contact');
   }
 
   @Put(':id')
@@ -66,12 +84,12 @@ export class ContactsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return found(await this.contacts.updateContact(req.tenantId, id, body), 'Contact');
+    return found(await this.contacts.updateContact(req.tenantId, id, body, req.userId), 'Contact');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    found((await this.contacts.deleteContact(req.tenantId, id)) || null, 'Contact');
+    found((await this.contacts.deleteContact(req.tenantId, id, req.userId)) || null, 'Contact');
     return { deleted: true };
   }
 }

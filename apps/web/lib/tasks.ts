@@ -45,6 +45,8 @@ export interface TaskDetail extends TaskCard {
   parent_task_id: string | null;
   parent_title: string | null;
   parent_number: number | null;
+  source_message_id: string | null;
+  source_chat_id: string | null;
   related_type: string | null;
   related_id: string | null;
   helper_ids: string[];

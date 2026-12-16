@@ -1,0 +1,168 @@
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { DatabaseService } from '../database/database.service.js';
+
+/** The standard fields of each form a layout can place, and the ones that always show (a record cannot be saved without its name). */
+export const FORM_FIELDS = {
+  lead: {
+    keys: ['salutation', 'first_name', 'last_name', 'status', 'client', 'phones', 'emails', 'company_name', 'title', 'address', 'city', 'website', 'source', 'source_description', 'gstin', 'expected_value', 'owner', 'notes', 'visible_to_all'],
+    locked: ['first_name'],
+  },
+  contact: {
+    keys: ['salutation', 'contact_type', 'first_name', 'last_name', 'company_id', 'title', 'phones', 'emails', 'source', 'source_description', 'billing_address', 'shipping_address', 'visible_to_all'],
+    locked: ['first_name'],
+  },
+  company: {
+    keys: ['name', 'gstin', 'pan', 'company_type', 'industry', 'company_size', 'phone', 'website', 'employee_count', 'billing_address', 'shipping_address'],
+    locked: ['name'],
+  },
+  deal: {
+    keys: ['name', 'value', 'win_probability', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'owner', 'description'],
+    locked: ['name'],
+  },
+} as const;
+export type LayoutEntity = keyof typeof FORM_FIELDS;
+export type Layout = { sections: { id: string; title: string; fields: string[] }[]; hidden: string[] };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_SECTIONS = 12;
+
+type Who = { tenantId: string; userId: string };
+
+/**
+ * Form layouts (ADM-13): sections, shown and hidden fields, and their order, for leads, deals, contacts and companies.
+ * Which one applies: the person's own (when the company allows it), then the deal's pipeline, then the company's standard,
+ * then the built-in arrangement.
+ */
+@Injectable()
+export class FormLayoutsService {
+  constructor(private db: DatabaseService) {}
+
+  private entity(v: unknown): LayoutEntity {
+    if (typeof v !== 'string' || !(v in FORM_FIELDS)) throw new BadRequestException('Choose leads, deals, contacts or companies');
+    return v as LayoutEntity;
+  }
+  private pipeline(entity: LayoutEntity, v: unknown): string | null {
+    if (v === undefined || v === null || v === '') return null;
+    if (entity !== 'deal') throw new BadRequestException('Only deals have a layout per pipeline');
+    if (typeof v !== 'string' || !UUID.test(v)) throw new BadRequestException('That pipeline does not exist');
+    return v;
+  }
+
+  /** Checks a layout sent by the editor: known fields only, each placed once, required fields never hidden. */
+  async clean(tenantId: string, entity: LayoutEntity, raw: unknown): Promise<Layout> {
+    if (!raw || typeof raw !== 'object') throw new BadRequestException('Send the layout');
+    const { sections, hidden } = raw as { sections?: unknown; hidden?: unknown };
+    if (!Array.isArray(sections) || sections.length > MAX_SECTIONS) throw new BadRequestException(`A form can have at most ${MAX_SECTIONS} sections`);
+    const custom = (await this.db.query(`SELECT code FROM custom_fields WHERE entity = $1`, [entity], { tenantId })).rows.map((r: { code: string }) => r.code);
+    const known = new Set<string>([...FORM_FIELDS[entity].keys, ...custom]);
+    const hiddenKeys = [...new Set(Array.isArray(hidden) ? (hidden as unknown[]) : [])] as string[];
+    for (const k of hiddenKeys) {
+      if (typeof k !== 'string' || !known.has(k)) throw new BadRequestException('One of the fields no longer exists. Reload and try again');
+      if ((FORM_FIELDS[entity].locked as readonly string[]).includes(k)) throw new BadRequestException('The name field cannot be hidden: a record needs a name');
+    }
+    const placed = new Set<string>();
+    const ids = new Set<string>();
+    const out = sections.map((s, i) => {
+      const sec = s as { id?: unknown; title?: unknown; fields?: unknown };
+      const title = typeof sec?.title === 'string' ? sec.title.trim() : '';
+      if (!title || title.length > 60) throw new BadRequestException('Every section needs a name of up to 60 characters');
+      const id = typeof sec?.id === 'string' && /^[a-z0-9_-]{1,30}$/.test(sec.id) ? sec.id : `s${i + 1}`;
+      if (ids.has(id)) throw new BadRequestException('Two sections share an id');
+      ids.add(id);
+      const fields = (Array.isArray(sec?.fields) ? (sec.fields as unknown[]) : []).map((f) => {
+        if (typeof f !== 'string' || !known.has(f)) throw new BadRequestException('One of the fields no longer exists. Reload and try again');
+        return f;
+      });
+      return { id, title, fields: fields.filter((f) => !placed.has(f) && !hiddenKeys.includes(f) && !!placed.add(f)) };
+    });
+    // A required field must be somewhere on the form.
+    for (const k of FORM_FIELDS[entity].locked) if (!placed.has(k)) throw new BadRequestException('The name field must be on the form');
+    return { sections: out, hidden: hiddenKeys };
+  }
+
+  /** The layout this person sees for a kind of record, and where it came from. */
+  async get(ctx: Who, entityRaw: unknown, pipelineRaw?: unknown, scope: 'effective' | 'standard' | 'me' = 'effective') {
+    const entity = this.entity(entityRaw);
+    const pipelineId = this.pipeline(entity, pipelineRaw);
+    const rows = (
+      await this.db.query(
+        `SELECT pipeline_id, user_id, layout, allow_personal FROM form_layouts WHERE entity = $1 AND (pipeline_id IS NULL OR pipeline_id = $2)`,
+        [entity, pipelineId],
+        ctx
+      )
+    ).rows as { pipeline_id: string | null; user_id: string | null; layout: Layout | null; allow_personal: boolean }[];
+    const company = rows.find((r) => !r.user_id && !r.pipeline_id);
+    const allow = company?.allow_personal ?? true;
+    const mine = (pid: string | null) => rows.find((r) => r.user_id === ctx.userId && r.pipeline_id === pid && r.layout);
+    const standard = (pid: string | null) => rows.find((r) => !r.user_id && r.pipeline_id === pid && r.layout);
+    // The person's own first (this pipeline's, else any), then the pipeline's, then the company's, then the built-in arrangement.
+    const personal = allow ? (pipelineId ? (mine(pipelineId) ?? mine(null)) : mine(null)) : undefined;
+    // The editor asks for one specific layout: the company's (this pipeline's, else the company-wide one) or the person's own.
+    if (scope === 'standard') {
+      const row = (pipelineId ? standard(pipelineId) : undefined) ?? standard(null);
+      return { layout: row?.layout ?? null, source: row ? (row.pipeline_id ? 'pipeline' : 'standard') : 'default', allow_personal: allow, fields: FORM_FIELDS[entity] };
+    }
+    if (scope === 'me') {
+      const row = pipelineId ? (mine(pipelineId) ?? mine(null)) : mine(null);
+      return { layout: row?.layout ?? null, source: row ? 'personal' : 'default', allow_personal: allow, fields: FORM_FIELDS[entity] };
+    }
+    const forPipeline = pipelineId ? standard(pipelineId) : undefined;
+    const forCompany = standard(null);
+    const [row, source] = personal ? ([personal, 'personal'] as const) : forPipeline ? ([forPipeline, 'pipeline'] as const) : forCompany ? ([forCompany, 'standard'] as const) : ([undefined, 'default'] as const);
+    return { layout: row?.layout ?? null, source, allow_personal: allow, fields: FORM_FIELDS[entity] };
+  }
+
+  /** The company's layout for a kind of record, or for one deal pipeline. Owner and admins only (the controller checks). */
+  async saveStandard(ctx: Who, body: { entity?: unknown; pipeline_id?: unknown; layout?: unknown }) {
+    const entity = this.entity(body?.entity);
+    const pipelineId = this.pipeline(entity, body?.pipeline_id);
+    const layout = await this.clean(ctx.tenantId, entity, body?.layout);
+    await this.upsert(ctx, entity, pipelineId, null, layout);
+    return this.get(ctx, entity, pipelineId);
+  }
+
+  /** The person's own layout, when the company allows it. */
+  async savePersonal(ctx: Who, body: { entity?: unknown; pipeline_id?: unknown; layout?: unknown }) {
+    const entity = this.entity(body?.entity);
+    const pipelineId = this.pipeline(entity, body?.pipeline_id);
+    if (!(await this.get(ctx, entity, pipelineId)).allow_personal) throw new ForbiddenException('Your company has switched off personal form layouts');
+    const layout = await this.clean(ctx.tenantId, entity, body?.layout);
+    await this.upsert(ctx, entity, pipelineId, ctx.userId, layout);
+    return this.get(ctx, entity, pipelineId);
+  }
+
+  /** Back to the built-in arrangement: the company's own layout, or the person's. */
+  async reset(ctx: Who, entityRaw: unknown, pipelineRaw: unknown, scope: 'standard' | 'me') {
+    const entity = this.entity(entityRaw);
+    const pipelineId = this.pipeline(entity, pipelineRaw);
+    if (scope === 'me') {
+      await this.db.query(`DELETE FROM form_layouts WHERE entity = $1 AND user_id = $2 AND pipeline_id IS NOT DISTINCT FROM $3`, [entity, ctx.userId, pipelineId], ctx);
+    } else {
+      // The row also holds whether people may arrange their own, so it stays with no layout.
+      await this.db.query(`UPDATE form_layouts SET layout = NULL, updated_at = now() WHERE entity = $1 AND user_id IS NULL AND pipeline_id IS NOT DISTINCT FROM $2`, [entity, pipelineId], ctx);
+    }
+    return this.get(ctx, entity, pipelineId);
+  }
+
+  /** Whether people in this company may arrange their own forms. */
+  async setAllowPersonal(ctx: Who, entityRaw: unknown, allow: unknown) {
+    const entity = this.entity(entityRaw);
+    if (typeof allow !== 'boolean') throw new BadRequestException('Choose yes or no');
+    await this.db.transaction(async (client) => {
+      const r = await client.query(`UPDATE form_layouts SET allow_personal = $2, updated_at = now() WHERE entity = $1 AND user_id IS NULL AND pipeline_id IS NULL`, [entity, allow]);
+      if (!r.rowCount) await client.query(`INSERT INTO form_layouts (tenant_id, entity, layout, allow_personal) VALUES ($1, $2, NULL, $3)`, [ctx.tenantId, entity, allow]);
+    }, ctx);
+    return this.get(ctx, entity);
+  }
+
+  private async upsert(ctx: Who, entity: LayoutEntity, pipelineId: string | null, userId: string | null, layout: Layout) {
+    await this.db.transaction(async (client) => {
+      const r = await client.query(
+        `UPDATE form_layouts SET layout = $4, updated_at = now() WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2 AND user_id IS NOT DISTINCT FROM $3`,
+        [entity, pipelineId, userId, JSON.stringify(layout)]
+      );
+      if (!r.rowCount) {
+        await client.query(`INSERT INTO form_layouts (tenant_id, entity, pipeline_id, user_id, layout) VALUES ($1, $2, $3, $4, $5)`, [ctx.tenantId, entity, pipelineId, userId, JSON.stringify(layout)]);
+      }
+    }, ctx);
+  }
+}

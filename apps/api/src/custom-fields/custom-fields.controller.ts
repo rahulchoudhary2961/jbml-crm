@@ -1,0 +1,61 @@
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard.js';
+import { requireAdmin } from '../common/admin.js';
+import { DatabaseService } from '../database/database.service.js';
+import { CustomFieldsService } from './custom-fields.service.js';
+
+/** Custom fields (ADM-13). Everyone reads the fields they may see; only the owner and admins define them. */
+@Controller('custom-fields')
+@UseGuards(AuthGuard)
+export class CustomFieldsController {
+  constructor(private fields: CustomFieldsService, private db: DatabaseService) {}
+
+  private ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
+  private admin = (req: any, what: string) => requireAdmin(this.db, req, what);
+
+  @Get()
+  async list(@NestRequest() req: any, @Query('entity') entity?: string, @Query('manage') manage?: string) {
+    if (manage === '1') await this.admin(req, 'manage custom fields');
+    return this.fields.list(this.ctx(req), entity, manage === '1');
+  }
+
+  @Post()
+  async create(@NestRequest() req: any, @Body() body: any) {
+    await this.admin(req, 'add custom fields');
+    return this.fields.create(this.ctx(req), body);
+  }
+
+  @Put('order')
+  async reorder(@NestRequest() req: any, @Body() body: { entity?: string; ids?: unknown }) {
+    await this.admin(req, 'reorder custom fields');
+    return this.fields.reorder(this.ctx(req), String(body?.entity ?? ''), body?.ids);
+  }
+
+  @Get('record-search')
+  async recordSearch(@NestRequest() req: any, @Query('target') target: string, @Query('q') q?: string) {
+    return this.fields.recordSearch(req.tenantId, target, q);
+  }
+
+  @Get('record-names')
+  async recordNames(@NestRequest() req: any, @Query('target') target: string, @Query('ids') ids?: string) {
+    return this.fields.recordNames(req.tenantId, target, ids);
+  }
+
+  @Get(':id/usage')
+  async usage(@NestRequest() req: any, @Param('id') id: string) {
+    await this.admin(req, 'manage custom fields');
+    return this.fields.usage(req.tenantId, id);
+  }
+
+  @Put(':id')
+  async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    await this.admin(req, 'change custom fields');
+    return this.fields.update(this.ctx(req), id, body);
+  }
+
+  @Delete(':id')
+  async remove(@NestRequest() req: any, @Param('id') id: string) {
+    await this.admin(req, 'delete custom fields');
+    return this.fields.remove(this.ctx(req), id);
+  }
+}

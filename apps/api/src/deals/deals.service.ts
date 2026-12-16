@@ -1,6 +1,10 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
+import { NotificationsService } from '../collab/notifications.service.js';
+import { STAGE_COLORS } from '../leads/lead-stages.service.js';
+import { moveToBin, showDeleted } from '../common/recycle.js';
+import { CustomFieldsService, requiredLabels } from '../custom-fields/custom-fields.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -12,6 +16,13 @@ const REQUIRABLE_LABEL: Record<string, string> = {
   contact_id: 'contact',
   owner_id: 'owner',
 };
+/** Required fields of a stage that this deal leaves empty (CRM-06). */
+export function missingRequired(required: readonly string[] | null | undefined, deal: Record<string, unknown>): string[] {
+  return (required ?? []).filter((f) => deal[f] === null || deal[f] === undefined || deal[f] === '' || (f === 'value' && !Number(deal[f])));
+}
+export function requiredMessage(missing: string[], stageName: string) {
+  return `Fill in the ${missing.map((f) => REQUIRABLE_LABEL[f] ?? f).join(' and ')} before moving the deal to “${stageName}”.`;
+}
 const DEFAULT_STAGES = [
   ['New', 10],
   ['Qualified', 25],
@@ -20,9 +31,12 @@ const DEFAULT_STAGES = [
 ] as const;
 const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.win_probability,
   d.expected_close_date, d.owner_id, d.contact_id, d.status, d.lost_reason, d.created_at, d.updated_at,
-  d.status_updated_at, c.first_name || COALESCE(' ' || c.last_name, '') AS contact_name, c.company_id,
-  co.name AS company_name, c.phone_normalized AS contact_phone, c.email AS contact_email`;
-const DEAL_FROM = `deals d LEFT JOIN contacts c ON c.id = d.contact_id LEFT JOIN companies co ON co.id = c.company_id`;
+  d.status_updated_at, d.source, d.deal_type, d.lead_id, c.first_name || COALESCE(' ' || c.last_name, '') AS contact_name,
+  COALESCE(d.company_id, c.company_id) AS company_id, co.name AS company_name, co.gstin AS company_gstin,
+  COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom`;
+/** A deal's company is its own (like an opportunity's account); older deals fall back to the contact's. */
+const DEAL_FROM = `deals d LEFT JOIN contacts c ON c.id = d.contact_id
+  LEFT JOIN companies co ON co.id = COALESCE(d.company_id, c.company_id)`;
 
 function cleanName(v: unknown, what = 'Name'): string {
   if (typeof v !== 'string' || !v.trim()) throw new BadRequestException(`${what} is required`);
@@ -47,7 +61,15 @@ function cleanDate(v: unknown): string | null {
 
 @Injectable()
 export class DealsService {
-  constructor(private db: DatabaseService) {}
+  private cf: CustomFieldsService;
+
+  constructor(
+    private db: DatabaseService,
+    private notifications: NotificationsService,
+    cf?: CustomFieldsService
+  ) {
+    this.cf = cf ?? new CustomFieldsService(db);
+  }
 
   private async log(client: PoolClient, ctx: Ctx, dealId: string, type: string, oldV: unknown, newV: unknown, body?: string) {
     await client.query(
@@ -57,7 +79,7 @@ export class DealsService {
     );
   }
 
-  private async assertVisible(client: PoolClient, table: 'contacts' | 'pipelines', id: string | null | undefined, what: string) {
+  private async assertVisible(client: PoolClient, table: 'contacts' | 'pipelines' | 'companies', id: string | null | undefined, what: string) {
     if (!id) return;
     if ((await client.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).rows.length === 0) {
       throw new BadRequestException(`That ${what} does not exist`);
@@ -87,7 +109,7 @@ export class DealsService {
     const result = await this.db.query(
       `SELECT p.id, p.name, p.is_default,
               COALESCE(json_agg(json_build_object('id', s.id, 'name', s.name, 'position', s.position,
-                       'win_probability', s.win_probability, 'required_fields', s.required_fields)
+                       'win_probability', s.win_probability, 'required_fields', s.required_fields, 'color', s.color)
                        ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
        FROM pipelines p LEFT JOIN pipeline_stages s ON p.id = s.pipeline_id
        WHERE p.id = $1 GROUP BY p.id, p.name, p.is_default`,
@@ -135,8 +157,11 @@ export class DealsService {
 
   async deletePipeline(ctx: Ctx, pipelineId: string) {
     return this.db.transaction(async (client) => {
-      const deals = await client.query(`SELECT count(*)::int AS n FROM deals WHERE pipeline_id = $1`, [pipelineId]);
-      if (deals.rows[0].n > 0) throw new BadRequestException('Move or delete the deals in this pipeline first');
+      // Deals in the recycle bin still belong to the pipeline, so they count too.
+      await showDeleted(client);
+      const deals = await client.query(`SELECT count(*) FILTER (WHERE deleted_at IS NULL)::int AS live, count(*) FILTER (WHERE deleted_at IS NOT NULL)::int AS binned FROM deals WHERE pipeline_id = $1`, [pipelineId]);
+      if (deals.rows[0].live > 0) throw new BadRequestException('Move or delete the deals in this pipeline first');
+      if (deals.rows[0].binned > 0) throw new BadRequestException(`${deals.rows[0].binned} deal${deals.rows[0].binned === 1 ? ' is' : 's are'} in the recycle bin and still belong to this pipeline. Restore or permanently delete ${deals.rows[0].binned === 1 ? 'it' : 'them'} first.`);
       const total = await client.query(`SELECT count(*)::int AS n FROM pipelines`);
       if (total.rows[0].n <= 1) throw new BadRequestException('You need at least one pipeline');
       const r = await client.query(`DELETE FROM pipelines WHERE id = $1 RETURNING is_default`, [pipelineId]);
@@ -152,12 +177,14 @@ export class DealsService {
   async saveStages(
     ctx: Ctx,
     pipelineId: string,
-    body: { stages?: { id?: string; name?: string; win_probability?: number; required_fields?: string[] }[] }
+    body: { stages?: { id?: string; name?: string; win_probability?: number; required_fields?: string[]; color?: string | null }[] }
   ) {
     const stages = Array.isArray(body?.stages) ? body.stages : [];
     if (stages.length === 0) throw new BadRequestException('A pipeline needs at least one stage');
     if (stages.length > 20) throw new BadRequestException('At most 20 stages');
     await this.db.transaction(async (client) => {
+      // Deals in the recycle bin move out of a removed stage with the others.
+      await showDeleted(client);
       await this.assertVisible(client, 'pipelines', pipelineId, 'pipeline');
       const existing = (await client.query(`SELECT id FROM pipeline_stages WHERE pipeline_id = $1`, [pipelineId])).rows.map((r) => r.id as string);
       const keep: string[] = [];
@@ -165,16 +192,18 @@ export class DealsService {
         const name = cleanName(s.name, 'Stage name');
         const prob = s.win_probability === undefined ? null : cleanProbability(s.win_probability);
         const req = (Array.isArray(s.required_fields) ? s.required_fields : []).filter((f) => (REQUIRABLE as readonly string[]).includes(f));
+        const color = s.color ? String(s.color) : null;
+        if (color !== null && !(STAGE_COLORS as readonly string[]).includes(color)) throw new BadRequestException(`“${name}” has a colour that is not in the palette`);
         if (s.id && existing.includes(s.id)) {
           await client.query(
-            `UPDATE pipeline_stages SET name = $2, position = $3, win_probability = $4, required_fields = $5 WHERE id = $1`,
-            [s.id, name, i + 1, prob, JSON.stringify(req)]
+            `UPDATE pipeline_stages SET name = $2, position = $3, win_probability = $4, required_fields = $5, color = $6 WHERE id = $1`,
+            [s.id, name, i + 1, prob, JSON.stringify(req), color]
           );
           keep.push(s.id);
         } else {
           const r = await client.query(
-            `INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-            [pipelineId, name, i + 1, prob, JSON.stringify(req)]
+            `INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields, color) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+            [pipelineId, name, i + 1, prob, JSON.stringify(req), color]
           );
           keep.push(r.rows[0].id);
         }
@@ -203,21 +232,18 @@ export class DealsService {
     return result.rows;
   }
 
-  private async checkRequired(client: PoolClient, stageId: string | null, deal: Record<string, unknown>) {
+  private async checkRequired(client: PoolClient, stageId: string | null, deal: Record<string, unknown>, ctx: Ctx) {
     if (!stageId) return;
     const stage = await client.query(`SELECT name, required_fields FROM pipeline_stages WHERE id = $1`, [stageId]);
-    const required: string[] = stage.rows[0]?.required_fields ?? [];
-    const missing = required.filter((f) => deal[f] === null || deal[f] === undefined || deal[f] === '' || (f === 'value' && !deal[f]));
-    if (missing.length) {
-      throw new BadRequestException(
-        `Fill in the ${missing.map((f) => REQUIRABLE_LABEL[f] ?? f).join(' and ')} before moving the deal to “${stage.rows[0].name}”.`
-      );
-    }
+    // Standard fields the stage requires, and custom fields required at this stage (ADM-13).
+    const defs = await this.cf.defs(ctx.tenantId, 'deal', client);
+    const missing = [...missingRequired(stage.rows[0]?.required_fields, deal), ...requiredLabels(defs, deal.custom as Record<string, unknown> | undefined, stageId, ctx.userId)];
+    if (missing.length) throw new BadRequestException(requiredMessage(missing, stage.rows[0].name));
   }
 
   async createDeal(
     ctx: Ctx,
-    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; description?: string }
+    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown> }
   ) {
     const name = cleanName(data?.name, 'Deal name');
     if (!data.pipeline_id) throw new BadRequestException('pipeline_id is required');
@@ -227,22 +253,31 @@ export class DealsService {
       .transaction(async (client) => {
         await this.assertVisible(client, 'pipelines', data.pipeline_id, 'pipeline');
         await this.assertVisible(client, 'contacts', data.contact_id, 'contact');
+        await this.assertVisible(client, 'companies', data.company_id, 'company');
         await this.assertActive(client, data.owner_id);
+        // No company given: the deal is with the contact's company, if any.
+        const companyId = data.company_id ||
+          (data.contact_id ? (await client.query(`SELECT company_id FROM contacts WHERE id = $1`, [data.contact_id])).rows[0]?.company_id : null) ||
+          null;
         let stage = data.stage_id
           ? (await client.query(`SELECT id, win_probability FROM pipeline_stages WHERE id = $1 AND pipeline_id = $2`, [data.stage_id, data.pipeline_id])).rows[0]
           : (await client.query(`SELECT id, win_probability FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position LIMIT 1`, [data.pipeline_id])).rows[0];
         if (data.stage_id && !stage) throw new BadRequestException('That stage is not in this pipeline');
         stage = stage ?? { id: null, win_probability: 0 };
         const owner = data.owner_id || ctx.userId || null;
-        await this.checkRequired(client, stage.id, { value, expected_close_date: close, contact_id: data.contact_id ?? null, owner_id: owner });
+        // Custom fields: checked, and those required on every save or at this stage must be filled (ADM-13).
+        const customClean = await this.cf.clean(ctx, 'deal', data.custom ?? undefined, { enforce: true, stageKey: stage.id, q: client });
+        await this.checkRequired(client, stage.id, { value, expected_close_date: close, contact_id: data.contact_id ?? null, owner_id: owner, custom: customClean.custom }, ctx);
         const r = await client.query(
           `INSERT INTO deals (tenant_id, name, description, pipeline_id, stage_id, value, win_probability, owner_id,
-                              expected_close_date, contact_id, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open') RETURNING id`,
+                              expected_close_date, contact_id, company_id, source, deal_type, status, custom)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open', $14) RETURNING id`,
           [
             ctx.tenantId, name, data.description?.trim() || null, data.pipeline_id, stage.id, value,
             data.win_probability !== undefined ? cleanProbability(data.win_probability) : stage.win_probability ?? 0,
-            owner, close, data.contact_id || null,
+            owner, close, data.contact_id || null, companyId, data.source?.trim().slice(0, 200) || null,
+            data.deal_type?.trim().slice(0, 50) || null,
+            JSON.stringify(customClean.custom),
           ]
         );
         await this.log(client, ctx, r.rows[0].id, 'created', null, name);
@@ -290,11 +325,12 @@ export class DealsService {
   async updateDeal(
     ctx: Ctx,
     dealId: string,
-    data: Partial<{ name: string; description: string; stage_id: string; value: number; win_probability: number; owner_id: string; expected_close_date: string; contact_id: string; status: string; lost_reason: string }>
+    data: Partial<{ name: string; description: string; stage_id: string; value: number; win_probability: number; owner_id: string; expected_close_date: string; contact_id: string; company_id: string; source: string; deal_type: string; status: string; lost_reason: string; custom: Record<string, unknown> }>
   ) {
-    const allowed = ['name', 'description', 'stage_id', 'value', 'win_probability', 'owner_id', 'expected_close_date', 'contact_id', 'status', 'lost_reason'];
+    const allowed = ['name', 'description', 'stage_id', 'value', 'win_probability', 'owner_id', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'status', 'lost_reason', 'custom'];
     const unknown = Object.keys(data ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
+    let customChanged: string[] = [];
 
     return this.db
       .transaction(async (client) => {
@@ -313,6 +349,23 @@ export class DealsService {
         if (data.contact_id !== undefined) {
           await this.assertVisible(client, 'contacts', data.contact_id, 'contact');
           next.contact_id = data.contact_id || null;
+          // Picking a contact at another company moves the deal with them, unless a company is also sent.
+          if (data.contact_id && data.company_id === undefined) {
+            const co = (await client.query(`SELECT company_id FROM contacts WHERE id = $1`, [data.contact_id])).rows[0]?.company_id;
+            if (co) next.company_id = co;
+          }
+        }
+        if (data.company_id !== undefined) {
+          await this.assertVisible(client, 'companies', data.company_id, 'company');
+          next.company_id = data.company_id || null;
+        }
+        if (data.source !== undefined) next.source = data.source?.trim().slice(0, 200) || null;
+        if (data.deal_type !== undefined) next.deal_type = data.deal_type?.trim().slice(0, 50) || null;
+        if (data.custom !== undefined) {
+          // Required fields apply to the stage the deal ends up in.
+          const r = await this.cf.clean(ctx, 'deal', data.custom, { existing: cur.custom, enforce: true, stageKey: (data.stage_id ?? cur.stage_id) as string, q: client });
+          next.custom = r.custom;
+          customChanged = r.changed;
         }
         if (data.stage_id !== undefined && data.stage_id !== cur.stage_id) {
           const stage = (await client.query(`SELECT id, win_probability FROM pipeline_stages WHERE id = $1 AND pipeline_id = $2`, [data.stage_id, cur.pipeline_id])).rows[0];
@@ -335,7 +388,7 @@ export class DealsService {
         }
 
         const merged = { ...cur, ...next };
-        if (next.stage_id) await this.checkRequired(client, next.stage_id as string, merged);
+        if (next.stage_id) await this.checkRequired(client, next.stage_id as string, merged, ctx);
 
         const changed = Object.entries(next).filter(([k, v]) => JSON.stringify(cur[k] ?? null) !== JSON.stringify(v ?? null));
         if (changed.length === 0) return dealId;
@@ -346,11 +399,15 @@ export class DealsService {
         // Every change is logged (CRM-06 "Every move is logged").
         const typeOf: Record<string, string> = {
           stage_id: 'stage_change', value: 'value_change', owner_id: 'owner_change', status: 'status_change',
-          expected_close_date: 'close_date_change', win_probability: 'probability_change', name: 'renamed', contact_id: 'contact_change',
+          expected_close_date: 'close_date_change', win_probability: 'probability_change', name: 'renamed', contact_id: 'contact_change', company_id: 'company_change',
         };
+        if (next.owner_id && next.owner_id !== cur.owner_id) {
+          await this.notifications.notify(ctx, [next.owner_id as string], { type: 'deal_assigned', title: `Deal given to you: ${merged.name}`, link: `/deals/${dealId}` }, client);
+        }
         for (const [k, v] of changed) {
           if (typeOf[k]) await this.log(client, ctx, dealId, typeOf[k], cur[k] instanceof Date ? (cur[k] as Date).toISOString().slice(0, 10) : cur[k], v, k === 'status' && v === 'lost' ? (next.lost_reason as string | undefined) : undefined);
         }
+        if (customChanged.length) await this.log(client, ctx, dealId, 'fields_change', null, null, customChanged.join(', '));
         return dealId;
       }, ctx)
       .then((id) => this.getDeal(ctx.tenantId, id));
@@ -370,8 +427,112 @@ export class DealsService {
     return this.getTimeline(ctx.tenantId, dealId);
   }
 
-  async deleteDeal(tenantId: string, dealId: string) {
-    const result = await this.db.query(`DELETE FROM deals WHERE id = $1 RETURNING id`, [dealId], { tenantId });
-    return result.rows.length > 0;
+  /**
+   * Bulk actions on the deal list (CRM-03): assign, move to a stage, mark won/lost/open, delete.
+   * A fixed number of queries whatever the count, so 500 deals finish well inside 10 seconds.
+   * Every change is still logged per deal (CRM-06). Deals a stage would reject are skipped
+   * and named, never half-moved.
+   */
+  async bulk(ctx: Ctx, body: { ids?: unknown; action?: string; owner_id?: string | null; stage_id?: string; status?: string; lost_reason?: string }) {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
+    if (ids.length === 0) throw new BadRequestException('Select at least one deal');
+    if (ids.length > 5000) throw new BadRequestException('Select at most 5,000 deals at a time');
+    if (!['assign', 'stage', 'status', 'delete'].includes(body.action ?? '')) throw new BadRequestException('action must be assign, stage, status or delete');
+
+    return this.db.transaction(async (client) => {
+      const logMany = async (type: string, rows: { id: string; old: unknown }[], newValue: unknown, text: string | null = null) => {
+        if (rows.length === 0) return;
+        await client.query(
+          `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, old_value, new_value, user_id, body)
+           SELECT $1, x.id, $2, x.old, $3, $4, $5 FROM unnest($6::uuid[], $7::text[]) AS x(id, old)`,
+          [ctx.tenantId, type, newValue == null ? null : String(newValue as string), ctx.userId ?? null, text,
+           rows.map((r) => r.id), rows.map((r) => (r.old == null ? null : String(r.old as string)))]
+        );
+      };
+      const deals = (
+        await client.query(
+          `SELECT id, name, pipeline_id, stage_id, status, value, expected_close_date, contact_id, owner_id, custom
+           FROM deals WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+          [ids]
+        )
+      ).rows as Record<string, any>[];
+      const skipped: { id: string; name: string; reason: string }[] = [];
+
+      if (body.action === 'delete') {
+        const moved = await moveToBin(client, 'deals', deals.map((d) => d.id), ctx.userId);
+        return { updated: moved.length, skipped };
+      }
+
+      if (body.action === 'assign') {
+        const owner = body.owner_id || null;
+        await this.assertActive(client, owner);
+        const change = deals.filter((d) => d.owner_id !== owner);
+        await client.query(`UPDATE deals SET owner_id = $2, updated_at = now() WHERE id = ANY($1::uuid[])`, [change.map((d) => d.id), owner]);
+        await logMany('owner_change', change.map((d) => ({ id: d.id, old: d.owner_id })), owner);
+        if (owner && owner !== ctx.userId && change.length) {
+          await this.notifications.notify(
+            ctx,
+            [owner],
+            { type: 'deal_assigned', title: change.length === 1 ? `Deal given to you: ${change[0].name}` : `${change.length} deals given to you`, link: change.length === 1 ? `/deals/${change[0].id}` : '/deals' },
+            client
+          );
+        }
+        return { updated: change.length, skipped };
+      }
+
+      if (body.action === 'stage') {
+        if (!body.stage_id || !UUID.test(body.stage_id)) throw new BadRequestException('Choose a stage');
+        const stage = (await client.query(`SELECT id, pipeline_id, name, win_probability, required_fields FROM pipeline_stages WHERE id = $1`, [body.stage_id])).rows[0];
+        if (!stage) throw new BadRequestException('That stage does not exist');
+        const move: Record<string, any>[] = [];
+        const bulkDefs = await this.cf.defs(ctx.tenantId, 'deal', client);
+        for (const d of deals) {
+          if (d.pipeline_id !== stage.pipeline_id) {
+            skipped.push({ id: d.id, name: d.name, reason: 'It is in another pipeline' });
+            continue;
+          }
+          if (d.stage_id === stage.id && d.status === 'open') continue;
+          const missing = [...missingRequired(stage.required_fields, d), ...requiredLabels(bulkDefs, d.custom, stage.id, ctx.userId)];
+          if (missing.length) {
+            skipped.push({ id: d.id, name: d.name, reason: requiredMessage(missing, stage.name) });
+            continue;
+          }
+          move.push(d);
+        }
+        await client.query(
+          `UPDATE deals SET stage_id = $2, win_probability = COALESCE($3, win_probability),
+                  status_updated_at = CASE WHEN status <> 'open' THEN now() ELSE status_updated_at END,
+                  status = 'open', lost_reason = NULL, updated_at = now()
+           WHERE id = ANY($1::uuid[])`,
+          [move.map((d) => d.id), stage.id, stage.win_probability]
+        );
+        await logMany('stage_change', move.filter((d) => d.stage_id !== stage.id).map((d) => ({ id: d.id, old: d.stage_id })), stage.id);
+        await logMany('status_change', move.filter((d) => d.status !== 'open').map((d) => ({ id: d.id, old: d.status })), 'open');
+        return { updated: move.length, skipped };
+      }
+
+      // status
+      const status = body.status;
+      if (!['open', 'won', 'lost'].includes(status ?? '')) throw new BadRequestException('Status must be open, won or lost');
+      const reason = status === 'lost' ? body.lost_reason?.trim().slice(0, 500) || null : null;
+      const change = deals.filter((d) => d.status !== status);
+      await client.query(
+        `UPDATE deals SET status = $2, status_updated_at = now(), lost_reason = $3,
+                win_probability = CASE $2 WHEN 'won' THEN 100 WHEN 'lost' THEN 0 ELSE
+                  COALESCE((SELECT s.win_probability FROM pipeline_stages s WHERE s.id = deals.stage_id), win_probability) END,
+                updated_at = now()
+         WHERE id = ANY($1::uuid[])`,
+        [change.map((d) => d.id), status, reason]
+      );
+      await logMany('status_change', change.map((d) => ({ id: d.id, old: d.status })), status, reason);
+      return { updated: change.length, skipped };
+    }, ctx);
+  }
+
+  /** Deleting moves a deal to the recycle bin for 30 days (CRM-29). */
+  async deleteDeal(tenantId: string, dealId: string, userId?: string) {
+    const moved = await this.db.transaction((client) => moveToBin(client, 'deals', [dealId], userId), { tenantId, userId });
+    return moved.length > 0;
   }
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, StatusChip, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import {
@@ -85,9 +85,12 @@ export function TasksView() {
       .catch(() => {});
   }, []);
 
+  const adding = useRef(false);
   const quickAdd = async () => {
     const title = quickTitle.trim();
-    if (!title) return;
+    // Enter pressed twice quickly must not add the task twice.
+    if (!title || adding.current) return;
+    adding.current = true;
     try {
       await api('/tasks', { method: 'POST', body: { title } });
       setQuickTitle('');
@@ -95,6 +98,8 @@ export function TasksView() {
       await load();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not add the task');
+    } finally {
+      adding.current = false;
     }
   };
 
@@ -132,7 +137,7 @@ export function TasksView() {
         <div className="flex gap-2">
           <Link
             href="/board"
-            className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-hover"
+            className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle"
           >
             Project boards
           </Link>
@@ -309,7 +314,7 @@ function TaskTable({
             const done = task.status === 'done';
             const owner = personById(people, task.responsible_id);
             return (
-              <tr key={task.id} className={cn('hover:bg-surface-hover', done && 'bg-surface-muted')}>
+              <tr key={task.id} className={cn('hover:bg-surface-subtle', done && 'bg-surface-muted')}>
                 <td className="p-3">
                   <input
                     type="checkbox"

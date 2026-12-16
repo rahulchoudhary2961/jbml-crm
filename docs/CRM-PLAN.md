@@ -1,0 +1,295 @@
+# CRM plan: full Bitrix24 CRM functionality
+
+Draft, 16 Dec 2026. This plan covers everything the Bitrix24 CRM does, as described in its help centre, against what our CRM does today. Each item gets a PRD ID and priority.
+- **New IDs:** CRM-27 to CRM-47 are proposals. They are not in `docs/PRD.md` yet and go in once this plan is approved (step 0).
+- **Existing IDs:** rows marked "extends CRM-01", "CRM-09" and so on widen the acceptance criteria of a requirement already in the PRD.
+
+`docs/CRM-COVERAGE.md` stays the detailed checklist for the Leads list page (`crm-modules.md`).
+
+## Sources
+
+**Read in full: 34 pages.**
+
+| Source | Pages |
+|---|---|
+| Bitrix24 help centre (helpdesk.bitrix24.com/open/…) | 25766191 overview · 23477678 set-up · 11432910 workflow actions (46) · 19441484 documents · 24545552 automation rules · 24564704 triggers · 19890506 copy and move rules · 21509930 conditions · 21174186 time settings · 19487646 test mode · rule groups 25802595, 21756756, 22531546, 22396442, 21810590, 25846259, 25834667, 24369266 · trigger groups 21270284, 22400520, 24828772 · 23436088 leads · 11315016 deals · 20739996 pipelines · 20986600 tunnels · 19359866 convert a lead · 17720892 repeat leads and deals · 25198874 contacts · 25763843 companies · 22879716 item form · 21458972 universal activity · 18435900 counters · 16772374 focus mode · 7392957 exceptions · 23983130 estimates · 15494182 invoices · 14303190 products on items · 24127550 access permissions · 21656894 statuses and dropdowns · 24977144 CRM forms · 23390810 sales funnels |
+| Blogs | bitrix24.in "automation actions", izaaptech automation guide, intervolgaru business processes |
+
+**Could not be read:**
+- intreface.com: the page returns 404.
+- webmatrik.com and informunity.us: only the page titles came back.
+- Help pages 6908975 and 22051064: both return 404.
+
+Nothing in this plan depends on those pages.
+
+## Where we stand
+
+**Built:**
+- **Leads:** stages, timeline, server-side list, to-do chips, merge, bulk actions, observers, do not contact, convert to any mix of contact, company and deal, web forms, assignment rules, saved views.
+- **Deals:** pipelines with stages, probability and required fields; board, list, bulk actions and timeline.
+- **Contacts and companies:** GSTIN, PAN, addresses, import and export, duplicate warnings.
+- **Products:** HSN or SAC code, unit and GST rate.
+- **Quotes and invoices:** GST, PDF, payments, UPI link.
+- **Also:** tasks, sales dashboard, team invites and seats.
+
+**Missing:**
+- **Platform:** custom fields and form layouts, roles and permissions on CRM records, dropdown settings, recycle bin.
+- **Lead and deal work:** a real activity model, counters, Activities and Calendar views, repeat leads and deals, tunnels, recurring deals.
+- **Quotes and invoices:** stages and document templates.
+- **Automation:** rules, triggers and workflows.
+- **Custom record types:** Bitrix24's "smart processes".
+- **Forms and reports:** the full CRM form editor and funnel reports.
+
+## Decisions needed before building
+
+1. **Scope.** `docs/ARCHITECTURE.md` limits launch to a smaller list. Automation, workflows, custom fields (ADM-13, P1), recurring deals and custom record types are outside it. You asked for the full CRM, so they are in this plan. Approving the plan means widening the launch scope table.
+2. **Permissions come early (phase 2).** Bitrix24 decides with roles:
+   - who sees which records, and the "visible to everyone" flag;
+   - who may edit automation or the exceptions list;
+   - who may export.
+
+   ADM-05 is P0 and not built. Adding it later would mean reworking every list query.
+3. **Exceptions don't delete records.** Bitrix24's "Add to exceptions" and its "Add customer to exceptions" rule **delete** the lead or deal, and its contact. We keep the record, flag it (CRM-26), and block new automatic leads from that phone number or email. The PRD wins over Bitrix24 here.
+4. **AI features are not in the PRD:** call transcripts, speech analytics and AI repeat sales. They sit under "Not planned" until you decide.
+5. **Providers.** These each need a provider choice before we can build them past that point:
+   - email sending and mailbox sync
+   - SMS and WhatsApp
+   - telephony
+   - e-signature
+   - Facebook and Google ad audiences
+
+## The plan
+
+Sizes are in weeks for one developer, including tests on the real database (tenant isolation included) and a browser check of all six screen states. Totals are at the end.
+
+### Step 0. Paperwork (0.5 wk)
+
+Add CRM-27 to CRM-47 to the PRD, widen the launch scope in ARCHITECTURE, and add these phases to ROADMAP.
+
+### Phase 1. Record foundations (8 wk)
+
+Everything later depends on these.
+
+| ID | What | Pri | Wk | Done when |
+|---|---|---|---|---|
+| ADM-13 | **Custom fields** on leads, deals, contacts, companies, quotes and invoices. **Types:** text, number, money (₹), date, date and time, yes/no, list, multi-select list, person, link to a CRM record, address, URL. **Settings:** required at all stages or at chosen ones; visible only to chosen people; tooltip up to 250 characters; deleting a field deletes its data, after a warning. When a lead converts, its custom fields can be copied to new matching fields on the contact, company or deal | P0 (from P1) | 3 | A custom field shows in the form, list columns, filters, import, export, web forms and the API, and is kept on conversion |
+| ADM-13 | **Form layout:** add, rename, reorder and delete sections (deleting a section hides its fields); show, hide and move fields; tabs can be hidden and reordered; one standard layout per record type, set by an admin; optional personal layouts; a separate layout per deal pipeline | P0 | 1.5 | Users see the admin's standard layout unless they may use their own |
+| CRM-27 | **Dropdown lists and stage looks:** sources (defaults can be renamed, not deleted), contact types, company types, industries, company size, deal types, salutations, call results. Every stage gets an editable colour | P0 | 1 | A renamed source shows its new name everywhere, including on old records |
+| CRM-28 | **Full person fields and client picker:** salutation, first and last name, several phone numbers and emails each with a type (work, mobile, home, other), address, source description, "visible to everyone". The New lead form gets a client picker that links an existing contact or company, which is how Bitrix24 creates a lead | P0 | 1.5 | Duplicate checks match any of a record's phone numbers or emails |
+| CRM-29 | **Recycle bin** for leads, deals, contacts, companies, quotes and invoices: restore within 30 days with links and history intact, then purge. Deletion by automation also goes here | P1 | 1 | A restored deal has its timeline, products and contact link back |
+
+## Phase 1: what is built and what is not
+
+Built 16 Dec 2026, with tests on the real database and a browser check of each part.
+
+**Built**
+- **Dropdown lists and stage colours (CRM-27):** eight lists; a rename reaches leads, deals, assignment rules and saved views in one transaction; stage colours on lead stages and deal pipeline stages.
+- **Person fields and client picker (CRM-28):** salutation, first and last name, up to 10 typed phones and emails, address, source description and visible to everyone, on leads and contacts. Duplicates are found by any phone or email.
+- **Custom fields (ADM-13):** 12 types on six kinds of record; required on every save or at a stage (leads and deals); private to chosen people; a lead's values carry onto the contact, company and deal it becomes (an admin can have the missing fields created); import by column name, export, list columns, filters and sorting on leads; list columns and export on deals; export on contacts and companies; the quote's values carry onto its invoice.
+- **Form layouts (ADM-13):** lead, contact, company and deal-page forms; the company layout, a layout per deal pipeline, and a personal layout when allowed.
+- **Recycle bin (CRM-29):** leads, deals, contacts, companies and quotes.
+- **Settings are for the owner and admins** (a shared check), including lead stages, which anyone could change before.
+
+**Not built in phase 1, and where it goes**
+- Custom fields in the public web form: phase 5 (the form editor picks any field).
+- Custom field columns, filters and import for contacts, companies, quotes and invoices, and filters on deals: phase 3 (CRM-34), when those lists become server-side.
+- Layouts on the new-deal dialog and on the quote and invoice editor, and hiding or reordering tabs: the new-deal dialog and the editor are not field grids, and the lead and deal pages have no tabs yet. Fields are moved with buttons, not by dragging.
+- Several phones and emails on companies, and import of extra phone numbers: the company has one phone, and the CSV import has one phone and one email column.
+- Invoices (not quotes) are cancelled, not binned, so numbering stays consecutive. Pipelines, products and tasks are not binned. A merged lead is destroyed on purpose: its history moves to the kept lead.
+- A custom field required on every save is not enforced for leads that arrive through the public web form, because that form cannot show the field yet. The lead must have it the next time someone edits it.
+- Deal pipelines and their stages can still be edited by any member; only the settings added or tightened in phase 1 are owner and admin only. Roles in phase 2 close this.
+- Converting a lead does not check deal custom fields that are required on every save (the same gap as the web form).
+- A custom field made required on every save stops existing records being saved from their forms until it is filled in, as in Bitrix24. The field dialog says so.
+- A link to a record in the bin opens "not found": a converted lead's contact or deal link, and tasks linked to a binned lead, until it is restored.
+- Row-level "visible to everyone" is stored and shown, but only takes effect with roles (phase 2).
+
+### Phase 2. Roles and permissions for CRM (4 wk)
+
+**ADM-05, P0.** Done when every list, search result, board, export, report and API reply obeys the role, and a change applies within 1 minute (the existing criterion).
+
+- **Actions per record type:** read, add, edit, edit as observer, delete, export, import, use own form layout, manage automation, see stage totals, move to stage.
+- **Access levels:** none, own, own department, department and sub-departments, records marked visible to everyone, all.
+- **Where rules attach:**
+  - deal permissions are set per pipeline;
+  - leads, deals, quotes and invoices can override a permission per stage (by default a stage inherits);
+  - converting needs "add" on each record type the lead creates.
+- **Settings permissions:** pipelines, stages, fields, delete fields, standard layout, automation, CRM settings, exceptions, sales plan, history.
+- **Default roles:** Administrator, and Employee (own records only).
+- **Several roles:** the highest access level applies.
+
+### Phase 3. Lead and deal work (14 wk)
+
+| ID | What | Pri | Wk | Done when |
+|---|---|---|---|---|
+| CRM-30 | **Repeat leads and deals.** A lead is a repeat lead when it is linked to an existing contact or company, either picked by hand or because an enquiry arrived from known details (even if the old lead was closed as lost). A deal is a "repeat enquiry" when the client has no won deal yet, and a "repeat deal" when they have one. Filters for both. A setting chooses between creating repeat leads (default) and adding new enquiries to the existing record. A repeat lead converts only into a deal | P0 | 1.5 | A second web-form enquiry from a known phone number creates a repeat lead linked to that contact |
+| CRM-31 | **Activities:** calls, meetings, to-dos and manually logged emails on any record. **Fields:** title (default "Contact customer"), description, deadline (default 3 days ahead), one or more reminders (preset or custom time), colour, "add to calendar", customers involved, colleagues invited, address, video-call link. **Options:** "complete automatically when the stage changes". **Actions:** complete, postpone, delete. **Incoming items** (missed call, email, chat, payment received) have no deadline and stay open until done. File attachments wait on file storage | P0 | 2.5 | A reminder reaches the owner at its time (IST), and every activity shows on the record's timeline |
+| CRM-32 | **Counters and focus.** Incoming counter: open incoming items. Planned counter: overdue items, and items due within 15 minutes (the window is a setting). Managers see each person's counters. A record with a new incoming item, or a comment from someone other than its owner, moves to the top of its board column and list | P0 | 1 | Each counter's number equals the records its filter shows |
+| CRM-33 | **Activities and Calendar views** for leads and deals. The Activities view groups records by next activity: overdue, today, this week, next week, later, none. The Calendar view places records on a date field | P1 | 1.5 | Moving a card in the Activities view changes the activity's deadline |
+| CRM-34 | **The same list on every record:** inline edit, server-side list, sort, timeline, bulk actions and saved views for deals, contacts, companies, quotes and invoices. Contacts and companies also get a "Dependencies" tab (all linked records) and an "include in export" flag. Plus the lead items still open: inline edit; value, created-by and modified-by filters; UTM fields; export all fields | P0 | 4 | Each list stays correct past 10,000 records |
+| CRM-35 | **Exceptions list:** phone numbers and emails (one per line, optional comment) that never create a lead or deal automatically from email or calls. As in Bitrix24, web forms and chats are not blocked, and replies to existing email threads are still logged. Entries are added from settings or from a record ("do not contact" also adds its phone number and email). The list can be searched and entries removed. Editing it is set by role | P1 | 1 | An email from a listed address creates no lead |
+| CRM-36 | **Pipelines, more:** copy a pipeline with its stages, permissions and layout. The default pipeline can't be deleted. A pipeline can't be deleted while it holds deals, including deals in the recycle bin. Tunnels are in phase 7 | P1 | 0.5 | A copied pipeline works with no further set-up |
+| CRM-37 | **Recurring deals:** a deal template that creates a new deal on a schedule (every N days, weeks or months, from a start date, until an end date or a set number of runs) | P1 | 1 | The monthly deal appears on its date (IST), and a missed run is never created twice |
+| CRM-38 | **CRM mode:** with leads (classic), or without leads, where every enquiry becomes a deal with a contact or company. Switching keeps all data | P2 | 1 | In "without leads" mode a web form creates a deal and no lead |
+
+### Phase 4. Quotes, invoices, products and documents (6.5 wk)
+
+| ID | What | Pri | Wk | Done when |
+|---|---|---|---|---|
+| CRM-39 | **Quote and invoice stages:** configurable stages with won and lost, a board, and a deadline view. Create a quote or invoice from a deal, contact, company or list row, with client and products filled in. A deal's amount is its products' total unless it is set by hand | P0 | 1.5 | A quote made from a deal carries every product line and shows on the deal timeline |
+| extends CRM-09 | **Products on records:** products on leads, as well as on deals, quotes and invoices. Quantity, discount and tax per line, with a live total. Product table columns are set per user, and an admin can apply a layout to all. A setting allows product lines that aren't saved to the catalogue. Purchase price is hidden without permission | P0 | 1 | Totals match the PDF to the paisa |
+| CRM-40 | **Documents from templates:** pick a template on a deal, quote or invoice. The preview is filled from the record and company details, and can be edited before saving. Download as PDF or DOCX, print, or share a public link. Stamp and signature come from company details. Invoices get a UPI QR code. Each record lists its documents. Admins upload their own DOCX templates with merge fields. Copying the link works now; sending by email, SMS or WhatsApp waits on providers | P0 | 2.5 | The document lists every product line and the GST split, and shows on the timeline |
+| CRM-41 | **Email templates** with merge fields (client name, company, deal amount in ₹), used by activities and automation | P1 | 0.5 | An empty merge field leaves no placeholder text |
+| CRM-42 | **Currencies and units:** INR is the base. Other currencies have an exchange rate, and reports convert to ₹. Units of measurement can be edited | P2 | 1 | A USD deal shows in reports at its ₹ value on its won date |
+
+### Phase 5. CRM forms, fully (2 wk)
+
+This phase extends CRM-01 (P0). It is done when a merge-mode submission fills only empty fields and logs the whole submission on the timeline.
+
+- **Fields:** any lead, contact, company or deal field, custom fields included.
+- **Per field:** required, multiple, default value, hint.
+- **Show rules:** show a field depending on an earlier answer.
+- **Consent:** consent text under India's DPDP Act.
+- **What the form creates:** a lead; a deal with its client; or a quote with its client.
+- **Duplicates:** allow, replace, merge, or add to the client's open deal.
+- **Protection:** reCAPTCHA.
+- **After sending:** show a message, redirect, or reset the form.
+- **Hidden fields:** values such as UTM tags.
+- **Owners:** a queue that skips absent people.
+- **Look:** language, a "Powered by" switch, theme and colours.
+- **Waiting on providers:** callback (telephony) and Facebook lead ads.
+
+### Phase 6. Reports (2.5 wk)
+
+**CRM-43, P1.** Done when funnel numbers match the stage history in the timeline.
+
+- **Classic funnel:** the stages records actually passed through.
+- **Conversion funnel:** every stage up to where each record was won or lost.
+  - A record moved from won to lost counts.
+  - A record moved from lost to won does not.
+- **Reports:** leads, deals, and activity per person.
+- **Sales plan:** targets per person and month.
+- **Scheduled email:** dashboards sent on a schedule, for example Monday 9:00 IST.
+
+CRM-18, the custom report builder, stays as it is in the PRD.
+
+### Phase 7. Automation rules and triggers (10 wk)
+
+Runs on BullMQ, as ARCHITECTURE planned. Every job carries its tenant ID and is idempotent.
+
+| ID | What | Pri | Wk |
+|---|---|---|---|
+| CRM-44 | **Rules engine and screen**, described in the list below | P1 | 4 |
+| CRM-44 | **Rules that need no provider**, from the catalogue below | P1 | 3 |
+| CRM-45 | **Triggers that need no provider**, from the catalogue below | P1 | 1.5 |
+| CRM-44 | **Test mode** on a sample deal, with a log of every step. Deals only, as in Bitrix24. Needs the "edit CRM settings" permission | P1 | 1 |
+| CRM-36 | **Tunnels:** when a deal reaches a stage, copy or move it to a stage in another pipeline. A tunnel is a rule, with the same timing and conditions | P1 | 0.5 |
+
+**What the rules engine and screen cover:**
+- **Where rules go:** on each stage of leads, each deal pipeline, quotes and invoices.
+- **When a rule runs:**
+  - immediately;
+  - after a delay of at least 10 minutes;
+  - before or after a date ("a day before the event at 10:00");
+  - at an exact time.
+- **Timing details:**
+  - Each run can be kept to company working hours. A run that would fall on a day off moves to the nearest working day.
+  - It can also wait for the owner's working day (needs working-hours and leave data).
+  - If a record reaches a stage after a rule's time has passed, the rule runs at once.
+- **Order:** a rule runs after the rule above it, or alongside it.
+- **Conditions:**
+  - operators: empty, not empty, equals, not equals, is one of, is none of, contains, does not contain, greater than, less than, at least, at most, between;
+  - combined with AND and OR, with AND checked first;
+  - a time-of-day range must sit within one day, so add two ranges to cross midnight.
+- **Rule management:**
+  - disable, copy and delete;
+  - move or copy rules between stages and pipelines: one stage at a time, select all, undo, and not while changes are unsaved;
+  - stop the remaining rules on one record.
+- **Stage and pipeline changes:** when a "Change stage" or "Change pipeline" rule moves a record, its remaining rules stop.
+- **On each record:** an Automation tab shows each rule as done, failed (with the reason), waiting, or not run.
+- **Who:** values can come from fields on the record, other records, constants and earlier rules' results. Changes are made as a chosen person.
+
+**Done when:**
+- A rule set for 1 day before the close date fires once, at the right IST time.
+- A failure shows its reason on the record.
+- Each rule and trigger has a test that runs it on a real record under RLS.
+
+**Rule catalogue.** These are Bitrix24's names, grouped as Bitrix24 groups them.
+
+| Group | Needs no provider (build now) | Waits on a provider |
+|---|---|---|
+| Customer communication | – | Send email to customer (click tracking; uses the contact before the company) · Send SMS to customer (200 characters) · Send WhatsApp message (template) · Send a message to Open Channel · Make a call (spoken text or audio) · Invite customer to messenger |
+| Employee alerts | Add notification · Add comment to item · Add post (feed) · Create group chat · Add members to group chat · Send message to group chat · Send message to direct chat | Send email (to an employee) · Send SMS to employee |
+| Repeat sales | Create repeat lead (needs a client; usually delayed, e.g. 6 months) · Copy deal (option to copy the timeline) · Plan activity (all CRM-31 fields; complete automatically on stage change) | – |
+| Manage items | Modify item (append or replace multi-value fields) · Change observers (add, remove, replace) · Change responsible person (random, first available, in order; skip absent people; skip people who are off work). **If everyone is skipped, the owner stays and an admin is told**, rather than failing silently · Change stage · Change pipeline (deals only) · Delete item (goes to the recycle bin) · Create CRM item · Create using source (convert a lead; a quote or invoice from a deal) · Create contact for lead · End tasks created in chosen stages · Create task | – |
+| Customer information | Modify contact · Modify company (first linked one) · Add customer to exceptions (**keeps the record**, decision 3) · Modify details · Get details values | – |
+| Products (deals, quotes, invoices) | Add a product item (one per rule) · Copy or move product items · Get product item information · Delete product items | – |
+| Paperwork | Create document (wait for the PDF; stamp and signature; public link) | Submit document for signing (e-signature) |
+| Flow and data | Pause (a set time) · Wait for lead stage · Wait for deal stage · Get CRM data · Get CRM item information | – |
+| Payments | – | Create payment link (Razorpay) · Process automatic payment · Get payment information |
+| Ads | – | Add customer to Facebook audience · Add customer to Google Ads audience |
+| Custom record types (CRM-47) | Create SPA · Edit SPA item · Get SPA item information · Delete SPA | – |
+
+**Trigger catalogue.** All 19 Bitrix24 triggers.
+- **Every trigger's settings:** a condition, a name, who the stage change is made as (default: the owner), and whether it may move a record back to an earlier stage.
+- **Example to test against** (izaaptech guide): a new lead gets an email on day 0 and a call task on day 1. If nothing has happened, it gets a second email on day 3, and it moves to "Nurture" on day 7.
+
+| Group | Needs no provider (build now) | Waits on a provider |
+|---|---|---|
+| Manage items | Track field value change · Track responsible person change | – |
+| Paperwork | Track new entity (document created from a chosen template) · Track entity view (client opened a document link) | Watch for signing by sender · by recipient · by all parties |
+| Communication | Track feedback form submit (and any CRM form) · Track customer's initial message · Track chat accepted event · Track chat accepted time (seconds) · Track customer messages (exact phrase). The four chat triggers run on our own website chat (CRM-14) | Track email message view · Track link clicks · Track incoming email · Track email message to customer · Track outbound call · Track inbound call · Track missed call |
+| Payments (our addition) | Invoice paid: Bitrix24's overview names it, and we already record payments | – |
+
+### Phase 8. Workflows and custom record types (10 wk)
+
+| ID | What | Pri | Wk | Done when |
+|---|---|---|---|---|
+| CRM-46 | **Workflow designer** for leads, deals, contacts, companies, quotes and invoices. **Starts** on create, on change, or by hand. **Kinds:** sequential first, then state-based, the same order as Bitrix24. **Blocks:** condition, task, approval (one person, or several in turn), notification, set field, set variable, wait, loop over records, and every phase 7 rule. **Values:** constants (e.g. "Accountant"), variables, and record values such as `{deal title}` or `now + 2 days`. **Runs:** a list with each run's status and the step it is waiting on. Templates import and export as files | P2 | 6 | The intervolgaru example works: when a deal is won, the closer gets "Prepare documents" due in 2 days, with Accounts as observer |
+| CRM-47 | **Custom record types ("smart processes"):** a company defines its own record type (for example contracts or service requests) with stages, custom fields, a form layout, permissions, automation, products and links to deals and contacts. A deal shows a tab of its linked records | P2 | 4 | A new record type gets a list, board, form and automation with no code change |
+
+These are P2 because phase 7 rules cover most of what sales teams use. Approvals here can also serve CRM-19, discount approval.
+
+### Phase 9. Channels (after provider decisions)
+
+These requirements are already in the PRD:
+- CRM-13: inbox for WhatsApp and email.
+- CRM-14: website chat, Instagram and Facebook.
+- CRM-15: telephony.
+- CRM-16: marketing.
+
+When a provider is chosen, its channel gets:
+- timeline entries as incoming activities (CRM-31) that count in the incoming counter (CRM-32);
+- new leads, checked against the exceptions list (CRM-35);
+- the "waits on a provider" rules and triggers from phase 7.
+
+Sizing comes once the providers are known.
+
+## Not planned (say if you want any)
+
+| Bitrix24 feature | Why |
+|---|---|
+| CoPilot: call transcripts, fields filled from a call, speech analytics, sales scripts, AI repeat sales | Not in the PRD, and needs telephony first |
+| Booking resources and meeting rooms, "Book a resource" and "Cancel booking" rules | Not a CRM item in our product |
+| Online store orders | Not in the PRD |
+| Migration apps from other CRMs, the Market catalogue | Import covers migration; apps are ADM-14 |
+| Industry presets ("import a solution") | Can come after launch |
+| Mobile CRM | Covered by the MOB requirements |
+| Real-deal test mode (waits for Contact Center to create a deal) | The sample-deal test mode covers it |
+
+## Totals
+
+| Phase | Weeks |
+|---|---|
+| 0 Paperwork | 0.5 |
+| 1 Record foundations | 8 |
+| 2 Roles and permissions | 4 |
+| 3 Lead and deal work | 14 |
+| 4 Quotes, invoices, products, documents | 6.5 |
+| 5 CRM forms | 2 |
+| 6 Reports | 2.5 |
+| 7 Automation rules and triggers | 10 |
+| **0 to 7** | **47.5 (about 11 months for one developer, about 6 with two)** |
+| 8 Workflows and custom record types | 10 |
+| 9 Channels | after provider decisions |
+
+These are estimates. After each phase, update the ROADMAP status and `docs/CRM-COVERAGE.md`.

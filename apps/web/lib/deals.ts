@@ -6,6 +6,8 @@ export interface Stage {
   position: number;
   win_probability: number | null;
   required_fields: string[];
+  /** A chip colour chosen for the stage (CRM-27); null means none. */
+  color?: string | null;
 }
 export interface Pipeline {
   id: string;
@@ -28,6 +30,14 @@ export interface Deal {
   contact_name: string | null;
   company_id: string | null;
   company_name: string | null;
+  company_gstin?: string | null;
+  /** Where the deal came from, like the lead's source. */
+  source?: string | null;
+  /** The lead this deal was converted from (CRM-05). */
+  lead_id?: string | null;
+  deal_type?: string | null;
+  /** Custom field values by field code (ADM-13). */
+  custom?: Record<string, unknown>;
   contact_phone: string | null;
   contact_email: string | null;
   status: 'open' | 'won' | 'lost';

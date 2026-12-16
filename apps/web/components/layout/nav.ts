@@ -1,7 +1,7 @@
 import {
   BarChart3, BookOpen, Calendar, CheckSquare, CircleCheck, Clock, Columns3, Contact, FileText, Folder,
   GanttChart, Globe, Headphones, Home, LayoutGrid, Megaphone, MessageCircle, Network, Package, Repeat,
-  SlidersHorizontal, Sparkles, Target, Users, Video, Zap, KanbanSquare,
+  SlidersHorizontal, Sparkles, Target, Trash2, Users, Video, Zap, KanbanSquare,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -45,6 +45,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Catalog', href: '/catalog', icon: Package, built: true },
       { label: 'Marketing', href: '/marketing', icon: Megaphone },
       { label: 'Analytics', href: '/analytics', icon: BarChart3, built: true },
+      { label: 'Recycle bin', href: '/recycle-bin', icon: Trash2, built: true },
     ],
   },
   {

@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  ForbiddenException,
   Delete,
   Get,
   Param,
@@ -13,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { AssignmentRulesService } from './assignment-rules.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { requireAdmin } from '../common/admin.js';
 import { found } from '../common/db-helpers.js';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -26,10 +26,7 @@ export class AssignmentRulesController {
 
   /** Only the owner and admins change who gets leads. */
   private async requireAdmin(req: any) {
-    const r = await this.db.query('SELECT role FROM tenant_members() WHERE id = $1', [req.userId], { tenantId: req.tenantId });
-    if (!['owner', 'admin'].includes(r.rows[0]?.role)) {
-      throw new ForbiddenException('Only the owner or an admin can change assignment rules');
-    }
+    await requireAdmin(this.db, req, 'change assignment rules');
   }
 
   @Post('apply-unassigned')

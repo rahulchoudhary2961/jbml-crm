@@ -18,6 +18,7 @@ import {
 } from '@/lib/tasks';
 import { ErrorState, NewTaskDialog, PersonAvatar, StateBox } from '../tasks/task-ui';
 import { TaskCardView } from '../tasks/tasks-view';
+import { useOnce } from '@/lib/use-once';
 
 type Board = { project: Project & { stages: Stage[]; members: { user_id: string; role: string }[] }; columns: (Stage & { tasks: TaskCard[] })[] };
 
@@ -120,6 +121,8 @@ export function BoardView() {
     void act(() => api(`/tasks/${taskId}/move`, { method: 'POST', body: { stage_id: stageId, position: now / 1000 + Math.random() } }));
   };
 
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const createProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!projectName.trim()) return;
@@ -145,7 +148,7 @@ export function BoardView() {
   };
 
   const projectForm = (
-    <form onSubmit={createProject} className="flex flex-wrap items-end gap-2">
+    <form onSubmit={(e) => { e.preventDefault(); void once(async () => createProject(e)); }} className="flex flex-wrap items-end gap-2">
       <label className="flex flex-col gap-1">
         <span className="text-sm font-medium text-ink-700">Project name</span>
         <input autoFocus className={cn(field, 'w-64')} value={projectName} onChange={(e) => setProjectName(e.target.value)} required />
@@ -294,7 +297,7 @@ export function BoardView() {
         ))}
         <div className="w-56 shrink-0">
           {addingColumn ? (
-            <form onSubmit={addColumn} className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-2">
+            <form onSubmit={(e) => { e.preventDefault(); void once(async () => addColumn(e)); }} className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-2">
               <input autoFocus aria-label="Column name" placeholder="Column name" className={field} value={columnName} onChange={(e) => setColumnName(e.target.value)} required />
               <label className="flex flex-col gap-1 text-sm text-ink-700">
                 Cards here are
@@ -375,11 +378,11 @@ function ColumnHeader({
       </h2>
       <span className="flex items-center gap-1 text-sm text-ink-500">
         {count}
-        <button type="button" className="rounded-sm px-1 hover:bg-surface-hover" onClick={() => setEditing(true)} aria-label={`Rename ${stage.name}`}>
+        <button type="button" className="rounded-sm px-1 hover:bg-surface-subtle" onClick={() => setEditing(true)} aria-label={`Rename ${stage.name}`}>
           ✎
         </button>
         {canDelete && (
-          <button type="button" className="rounded-sm px-1 hover:bg-surface-hover" onClick={onDelete} aria-label={`Delete ${stage.name} column`}>
+          <button type="button" className="rounded-sm px-1 hover:bg-surface-subtle" onClick={onDelete} aria-label={`Delete ${stage.name} column`}>
             ×
           </button>
         )}

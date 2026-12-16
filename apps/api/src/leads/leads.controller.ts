@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { LeadsService } from './leads.service.js';
 import { LeadConversionService } from './lead-conversion.service.js';
+import { LeadTasksService } from './lead-tasks.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
 
@@ -20,18 +21,17 @@ import { found } from '../common/db-helpers.js';
 export class LeadsController {
   constructor(
     private leads: LeadsService,
-    private conversion: LeadConversionService
+    private conversion: LeadConversionService,
+    private leadTasks: LeadTasksService
   ) {}
 
+  /** One filtered, sorted page with the counts the tabs and chips show (CRM-03, CRM-21). */
   @Get()
-  async list(
-    @NestRequest() req: any,
-    @Query('skip') skip?: string,
-    @Query('take') take?: string
-  ) {
-    return this.leads.getLeads(req.tenantId, {
+  async list(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { skip, take, ...filters } = query;
+    return this.leads.list({ tenantId: req.tenantId, userId: req.userId }, filters, {
       skip: skip ? parseInt(skip) || 0 : 0,
-      take: take ? parseInt(take) || 1000 : 1000,
+      take: take ? parseInt(take) || 25 : 25,
     });
   }
 
@@ -45,6 +45,12 @@ export class LeadsController {
       source?: string;
       gstin?: string;
       owner_id?: string;
+      company_name?: string;
+      title?: string;
+      website?: string;
+      city?: string;
+      state_code?: string;
+      expected_value?: number;
     }
   ) {
     return this.leads.createLead(req.tenantId, body, req.userId);
@@ -52,17 +58,60 @@ export class LeadsController {
 
   @Post('import')
   async importLeads(@NestRequest() req: any, @Body() body: any) {
-    return this.leads.importLeads(req.tenantId, body);
+    return this.leads.importLeads(req.tenantId, body, req.userId);
   }
 
   @Post('bulk')
   async bulk(@NestRequest() req: any, @Body() body: any) {
-    return this.leads.bulk(req.tenantId, body);
+    return this.leads.bulk(req.tenantId, body, req.userId);
+  }
+
+  /** Convert many leads with the same choices; leads that cannot convert are skipped and named. */
+  @Post('bulk-convert')
+  async bulkConvert(@NestRequest() req: any, @Body() body: any) {
+    const ctx = { tenantId: req.tenantId, userId: req.userId };
+    return this.conversion.convertMany(ctx, await this.leads.resolveIds(ctx, body), body?.options);
+  }
+
+  /** One task per selected lead, linked to it. */
+  @Post('bulk-task')
+  async bulkTask(@NestRequest() req: any, @Body() body: any) {
+    return this.leadTasks.createForLeads({ tenantId: req.tenantId, userId: req.userId }, body);
+  }
+
+  @Get(':id/observers')
+  async observers(@NestRequest() req: any, @Param('id') id: string) {
+    return { observers: await this.leads.getObservers(req.tenantId, id) };
+  }
+
+  @Put(':id/observers')
+  async setObservers(@NestRequest() req: any, @Param('id') id: string, @Body() body: { user_ids?: string[] }) {
+    return { observers: await this.leads.setObservers({ tenantId: req.tenantId, userId: req.userId }, id, body?.user_ids) };
+  }
+
+  @Post('merge')
+  async merge(@NestRequest() req: any, @Body() body: any) {
+    return this.leads.merge({ tenantId: req.tenantId, userId: req.userId }, body);
+  }
+
+  @Get(':id/timeline')
+  async timeline(@NestRequest() req: any, @Param('id') id: string) {
+    return this.leads.getTimeline(req.tenantId, id);
+  }
+
+  @Post(':id/notes')
+  async addNote(@NestRequest() req: any, @Param('id') id: string, @Body() body: { body?: string }) {
+    return this.leads.addNote({ tenantId: req.tenantId, userId: req.userId }, id, body?.body);
   }
 
   @Post(':id/convert')
   async convert(@NestRequest() req: any, @Param('id') leadId: string, @Body() body: any) {
-    return this.conversion.convertLead(req.tenantId, leadId, body);
+    return this.conversion.convertLead({ tenantId: req.tenantId, userId: req.userId }, leadId, body);
+  }
+
+  @Get(':id/convert-preview')
+  async convertPreview(@NestRequest() req: any, @Param('id') leadId: string) {
+    return this.conversion.preview(req.tenantId, leadId, req.userId);
   }
 
   @Get('check-duplicates')
@@ -70,14 +119,13 @@ export class LeadsController {
     @NestRequest() req: any,
     @Query('phone') phone?: string,
     @Query('email') email?: string,
-    @Query('gstin') gstin?: string
+    @Query('gstin') gstin?: string,
+    @Query('phones') phones?: string,
+    @Query('emails') emails?: string
   ) {
-    const duplicates = await this.leads.getDuplicates(
-      req.tenantId,
-      phone,
-      email,
-      gstin
-    );
+    // phones and emails are comma-separated: every entry of a form is checked at once.
+    const list = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20) : []);
+    const duplicates = await this.leads.getDuplicates(req.tenantId, phone, email, gstin, undefined, { phones: list(phones), emails: list(emails) });
     return { duplicates };
   }
 
@@ -92,40 +140,13 @@ export class LeadsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return found(await this.leads.updateLead(req.tenantId, id, body), 'Lead');
+    return found(await this.leads.updateLead(req.tenantId, id, body, req.userId), 'Lead');
   }
 
   @Delete(':id')
   async delete(@NestRequest() req: any, @Param('id') id: string) {
-    found((await this.leads.deleteLead(req.tenantId, id)) || null, 'Lead');
+    found((await this.leads.deleteLead(req.tenantId, id, req.userId)) || null, 'Lead');
     return { deleted: true };
-  }
-
-  @Post(':id/convert-to-contact')
-  async convertToContact(
-    @NestRequest() req: any,
-    @Param('id') leadId: string,
-    @Body() body: any
-  ) {
-    return this.conversion.convertLeadToContact(req.tenantId, leadId, body);
-  }
-
-  @Post(':id/convert-to-deal')
-  async convertToDeal(
-    @NestRequest() req: any,
-    @Param('id') leadId: string,
-    @Body() body: any
-  ) {
-    return this.conversion.convertLeadToDeal(req.tenantId, leadId, body);
-  }
-
-  @Post(':id/convert-to-quote')
-  async convertToQuote(
-    @NestRequest() req: any,
-    @Param('id') leadId: string,
-    @Body() body: any
-  ) {
-    return this.conversion.convertLeadToQuote(req.tenantId, leadId, body);
   }
 
   @Get(':id/conversion-status')

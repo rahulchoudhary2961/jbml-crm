@@ -2,12 +2,14 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { GST_STATES } from '../common/gst.js';
+import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { moveToBin, showDeleted } from '../common/recycle.js';
 
 export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue', 'cancelled'] as const;
 
 const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
   i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
-  i.created_at, i.bill_to_name, i.contact_id, i.deal_id,
+  i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom,
   (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at`;
 
 function cleanDate(v: unknown, what: string): string | null {
@@ -22,9 +24,27 @@ function cleanState(v: unknown): string | null {
   return s;
 }
 
+export interface NewInvoice {
+  deal_id?: string;
+  contact_id?: string;
+  invoice_type: 'quote' | 'invoice';
+  invoice_date?: string;
+  due_date?: string;
+  place_of_supply?: string;
+  notes?: string;
+  terms_conditions?: string;
+  owner_id?: string;
+  /** Custom field values by field code, for this kind of document (ADM-13). */
+  custom?: Record<string, unknown>;
+}
+
 @Injectable()
 export class InvoicesService {
-  constructor(private db: DatabaseService) {}
+  private cf: CustomFieldsService;
+
+  constructor(private db: DatabaseService, cf?: CustomFieldsService) {
+    this.cf = cf ?? new CustomFieldsService(db);
+  }
 
   // Business dates follow IST regardless of the server's timezone.
   todayInIST(): string {
@@ -41,6 +61,8 @@ export class InvoicesService {
   private async nextNumber(client: PoolClient, tenantId: string, financialYear: string, type: 'quote' | 'invoice') {
     // Lock the series so two invoices created at once can't get the same number.
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${tenantId}:${financialYear}:${type}`]);
+    // A quote in the recycle bin keeps its number until it is purged, so it counts here (the number is unique).
+    await showDeleted(client);
     const result = await client.query(
       `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
        FROM invoices WHERE financial_year = $1 AND invoice_type = $2`,
@@ -105,54 +127,46 @@ export class InvoicesService {
     };
   }
 
-  async createInvoice(
-    tenantId: string,
-    data: {
-      deal_id?: string;
-      contact_id?: string;
-      invoice_type: 'quote' | 'invoice';
-      invoice_date?: string;
-      due_date?: string;
-      place_of_supply?: string;
-      notes?: string;
-      terms_conditions?: string;
-      owner_id?: string;
-    },
-    userId?: string
-  ) {
+  async createInvoice(tenantId: string, data: NewInvoice, userId?: string) {
+    const id = await this.db.transaction((client) => this.insertInvoice(client, tenantId, data, userId), { tenantId });
+    return this.getInvoice(tenantId, id);
+  }
+
+  /** Creates a numbered quote or invoice inside the caller's transaction and returns its id. */
+  private async insertInvoice(client: PoolClient, tenantId: string, data: NewInvoice, userId?: string): Promise<string> {
     if (!['quote', 'invoice'].includes(data?.invoice_type)) throw new BadRequestException('invoice_type must be quote or invoice');
     const invoiceDate = cleanDate(data.invoice_date, 'Invoice date') ?? this.todayInIST();
     const dueDate = cleanDate(data.due_date, 'Due date');
     if (dueDate && dueDate < invoiceDate) throw new BadRequestException('The due date is before the invoice date');
     const financialYear = this.getCurrentFinancialYear();
 
-    const id = await this.db.transaction(async (client) => {
-      if (data.deal_id && (await client.query(`SELECT 1 FROM deals WHERE id = $1`, [data.deal_id])).rows.length === 0) {
-        throw new BadRequestException('That deal does not exist');
-      }
-      let contactId = data.contact_id || null;
-      if (!contactId && data.deal_id) {
-        contactId = (await client.query(`SELECT contact_id FROM deals WHERE id = $1`, [data.deal_id])).rows[0]?.contact_id ?? null;
-      }
-      const bill = await this.billTo(client, contactId);
-      const tenant = (await client.query(`SELECT state, invoice_terms FROM tenants WHERE id = $1`, [tenantId])).rows[0];
-      const place = cleanState(data.place_of_supply) ?? bill?.state ?? tenant?.state ?? null;
-      const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
-      const r = await client.query(
-        `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
-                               due_date, place_of_supply, notes, terms_conditions, owner_id, status,
-                               bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17)
-         RETURNING id`,
-        [
-          tenantId, data.deal_id || null, contactId, data.invoice_type, number, financialYear, invoiceDate, dueDate, place,
-          data.notes?.trim() || null, data.terms_conditions?.trim() || tenant?.invoice_terms || null, data.owner_id || userId || null,
-          bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
-        ]
-      );
-      return r.rows[0].id as string;
-    }, { tenantId });
-    return this.getInvoice(tenantId, id);
+    if (data.deal_id && (await client.query(`SELECT 1 FROM deals WHERE id = $1`, [data.deal_id])).rows.length === 0) {
+      throw new BadRequestException('That deal does not exist');
+    }
+    let contactId = data.contact_id || null;
+    if (!contactId && data.deal_id) {
+      contactId = (await client.query(`SELECT contact_id FROM deals WHERE id = $1`, [data.deal_id])).rows[0]?.contact_id ?? null;
+    }
+    const bill = await this.billTo(client, contactId);
+    const tenant = (await client.query(`SELECT state, invoice_terms FROM tenants WHERE id = $1`, [tenantId])).rows[0];
+    const place = cleanState(data.place_of_supply) ?? bill?.state ?? tenant?.state ?? null;
+    const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
+    // A quote and an invoice have their own custom fields; those required on every save must be filled (ADM-13).
+    const customClean = await this.cf.clean({ tenantId, userId }, data.invoice_type, data.custom ?? undefined, { enforce: true, q: client });
+    const r = await client.query(
+      `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
+                             due_date, place_of_supply, notes, terms_conditions, owner_id, status,
+                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18)
+       RETURNING id`,
+      [
+        tenantId, data.deal_id || null, contactId, data.invoice_type, number, financialYear, invoiceDate, dueDate, place,
+        data.notes?.trim() || null, data.terms_conditions?.trim() || tenant?.invoice_terms || null, data.owner_id || userId || null,
+        bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
+        JSON.stringify(customClean.custom),
+      ]
+    );
+    return r.rows[0].id as string;
   }
 
   private async editable(client: PoolClient, invoiceId: string) {
@@ -166,8 +180,8 @@ export class InvoicesService {
   }
 
   /** Change the invoice header: customer, dates, place of supply, notes and terms. */
-  async updateInvoice(tenantId: string, invoiceId: string, body: Record<string, unknown>) {
-    const allowed = ['contact_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions'];
+  async updateInvoice(tenantId: string, invoiceId: string, body: Record<string, unknown>, userId?: string) {
+    const allowed = ['contact_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions', 'custom'];
     const unknown = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     await this.db.transaction(async (client) => {
@@ -184,6 +198,11 @@ export class InvoicesService {
         set('bill_to_phone', bill?.phone ?? null);
         set('bill_to_email', bill?.email ?? null);
         if (body.place_of_supply === undefined && bill?.state) set('place_of_supply', bill.state);
+      }
+      if (body.custom !== undefined) {
+        const cur = (await client.query(`SELECT invoice_type, custom FROM invoices WHERE id = $1`, [invoiceId])).rows[0];
+        const r = await this.cf.clean({ tenantId, userId }, cur.invoice_type, body.custom, { existing: cur.custom, enforce: true, q: client });
+        set('custom', JSON.stringify(r.custom));
       }
       if (body.invoice_date !== undefined) set('invoice_date', cleanDate(body.invoice_date, 'Invoice date') ?? this.todayInIST());
       if (body.due_date !== undefined) set('due_date', cleanDate(body.due_date, 'Due date'));
@@ -347,47 +366,55 @@ export class InvoicesService {
     return result.rows[0] || null;
   }
 
-  /** Quote -> invoice: copies the customer and lines into a new numbered invoice. */
+  /**
+   * Quote -> invoice: copies the customer and lines into a new numbered invoice.
+   * One transaction with the quote row locked, so two clicks can't make two invoices.
+   */
   async convertQuote(tenantId: string, quoteId: string, userId?: string) {
-    const quote = await this.getInvoice(tenantId, quoteId);
-    if (!quote) throw new NotFoundException('Quote not found');
-    if (quote.invoice_type !== 'quote') throw new BadRequestException('Only a quote can be turned into an invoice');
-    if (quote.line_items.length === 0) throw new BadRequestException('Add items to the quote first');
-    const existing = await this.db.query(`SELECT id FROM invoices WHERE source_quote_id = $1 AND status <> 'cancelled'`, [quoteId], { tenantId });
-    if (existing.rows.length) throw new BadRequestException('This quote already has an invoice');
+    const newId = await this.db.transaction(async (client) => {
+      const quote = (await client.query(`SELECT * FROM invoices WHERE id = $1 FOR UPDATE`, [quoteId])).rows[0];
+      if (!quote) throw new NotFoundException('Quote not found');
+      if (quote.invoice_type !== 'quote') throw new BadRequestException('Only a quote can be turned into an invoice');
+      const lines = (await client.query(`SELECT count(*)::int AS n FROM invoice_line_items WHERE invoice_id = $1`, [quoteId])).rows[0].n;
+      if (!lines) throw new BadRequestException('Add items to the quote first');
+      const existing = await client.query(`SELECT 1 FROM invoices WHERE source_quote_id = $1 AND status <> 'cancelled'`, [quoteId]);
+      if (existing.rows.length) throw new BadRequestException('This quote already has an invoice');
 
-    const inv = await this.createInvoice(tenantId, {
-      invoice_type: 'invoice',
-      contact_id: quote.contact_id ?? undefined,
-      deal_id: quote.deal_id ?? undefined,
-      place_of_supply: quote.place_of_supply ?? undefined,
-      notes: quote.notes ?? undefined,
-      terms_conditions: quote.terms_conditions ?? undefined,
-    }, userId);
-    await this.db.transaction(async (client) => {
+      const carried = await this.cf.copy({ tenantId, userId }, 'quote', 'invoice', quote.custom ?? {}, { q: client });
+      const id = await this.insertInvoice(client, tenantId, {
+        custom: carried.custom,
+        invoice_type: 'invoice',
+        contact_id: quote.contact_id ?? undefined,
+        deal_id: quote.deal_id ?? undefined,
+        place_of_supply: quote.place_of_supply ?? undefined,
+        notes: quote.notes ?? undefined,
+        terms_conditions: quote.terms_conditions ?? undefined,
+      }, userId);
       await client.query(
         `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
                                          line_total_in_paise, hsn_sac_code, unit, position)
          SELECT $2, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit, position
          FROM invoice_line_items WHERE invoice_id = $1`,
-        [quoteId, inv!.id]
+        [quoteId, id]
       );
-      await client.query(`UPDATE invoices SET source_quote_id = $1 WHERE id = $2`, [quoteId, inv!.id]);
+      await client.query(`UPDATE invoices SET source_quote_id = $1 WHERE id = $2`, [quoteId, id]);
       await client.query(`UPDATE invoices SET status = 'accepted', updated_at = now() WHERE id = $1`, [quoteId]);
-      await this.recalculate(client, tenantId, inv!.id);
+      await this.recalculate(client, tenantId, id);
+      return id;
     }, { tenantId });
-    return this.getInvoice(tenantId, inv!.id);
+    return this.getInvoice(tenantId, newId);
   }
 
   /**
    * Quotes can be deleted. Invoices are cancelled instead, so the numbering stays
    * consecutive (CRM-11).
    */
-  async removeInvoice(tenantId: string, invoiceId: string) {
+  async removeInvoice(tenantId: string, invoiceId: string, userId?: string) {
     const inv = (await this.db.query(`SELECT invoice_type, paid_amount_in_paise FROM invoices WHERE id = $1`, [invoiceId], { tenantId })).rows[0];
     if (!inv) throw new NotFoundException('Not found');
     if (inv.invoice_type === 'quote') {
-      await this.db.query(`DELETE FROM invoices WHERE id = $1`, [invoiceId], { tenantId });
+      // A quote goes to the recycle bin for 30 days (CRM-29); its number stays reserved until it is purged.
+      await this.db.transaction((client) => moveToBin(client, 'invoices', [invoiceId], userId, "AND invoice_type = 'quote'"), { tenantId, userId });
       return { deleted: true };
     }
     if (Number(inv.paid_amount_in_paise) > 0) throw new BadRequestException('An invoice with payments cannot be cancelled');

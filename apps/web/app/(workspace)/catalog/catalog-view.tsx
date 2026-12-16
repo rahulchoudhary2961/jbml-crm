@@ -8,6 +8,7 @@ import { downloadText, parseCsv, rowsToObjects, toCsv } from '@/lib/csv';
 import { parseRupees, rupees } from '@/lib/deals';
 import { GST_SLABS } from '@/lib/invoices';
 import { ErrorState, StateBox } from '../tasks/task-ui';
+import { useOnce } from '@/lib/use-once';
 
 interface Product {
   id: string;
@@ -86,7 +87,7 @@ export function CatalogView() {
           <p className="text-base text-ink-500">Products and services. Adding one to a quote fills its price, GST rate and HSN/SAC code.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-hover">
+          <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Import CSV
             <input type="file" accept=".csv,text/csv,.xlsx" className="sr-only" onChange={(e) => e.target.files?.[0] && void importCsv(e.target.files[0])} />
           </label>
@@ -129,7 +130,7 @@ export function CatalogView() {
             </thead>
             <tbody className="divide-y divide-line">
               {shown.map((p) => (
-                <tr key={p.id} className="hover:bg-surface-hover">
+                <tr key={p.id} className="hover:bg-surface-subtle">
                   <td className="p-3">
                     <button type="button" className="font-medium text-ink hover:underline" onClick={() => setEditing(p)}>{p.name}</button>
                     {p.description && <p className="text-xs text-ink-500">{p.description}</p>}
@@ -171,6 +172,8 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
   });
   const [error, setError] = useState('');
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     const price = parseRupees(f.price);
@@ -186,7 +189,7 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
   };
   return (
     <Modal title={product ? 'Edit product' : 'New product'} onClose={onClose}>
-      <form onSubmit={save} className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <form onSubmit={(e) => { e.preventDefault(); void once(async () => save(e)); }} className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <Labeled label="Name" className="md:col-span-2"><input autoFocus required className={fieldClass} value={f.name} onChange={set('name')} /></Labeled>
         <Labeled label="Description" className="md:col-span-2"><input className={fieldClass} value={f.description} onChange={set('description')} /></Labeled>
         <Labeled label="Price (₹, before GST)"><input inputMode="decimal" required className={fieldClass} value={f.price} onChange={set('price')} /></Labeled>

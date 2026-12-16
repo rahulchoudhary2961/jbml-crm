@@ -5,6 +5,10 @@ import { AppService } from './app.service.js';
 import { DatabaseModule } from './database/database.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { LeadsModule } from './leads/leads.module.js';
+import { CrmListsModule } from './crm-lists/crm-lists.module.js';
+import { CustomFieldsModule } from './custom-fields/custom-fields.module.js';
+import { FormLayoutsModule } from './form-layouts/form-layouts.module.js';
+import { RecycleBinModule } from './recycle-bin/recycle-bin.module.js';
 import { DealsModule } from './deals/deals.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
 import { ProductsModule } from './products/products.module.js';
@@ -13,6 +17,8 @@ import { DashboardModule } from './dashboard/dashboard.module.js';
 import { AssignmentRulesModule } from './assignment-rules/assignment-rules.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { TeamModule } from './team/team.module.js';
+import { CollabModule } from './collab/collab.module.js';
+import { SavedViewsModule } from './views/saved-views.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -29,6 +35,10 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     DatabaseModule,
     AuthModule,
     LeadsModule,
+    CrmListsModule,
+    CustomFieldsModule,
+    FormLayoutsModule,
+    RecycleBinModule,
     DealsModule,
     ContactsModule,
     ProductsModule,
@@ -37,6 +47,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AssignmentRulesModule,
     TasksModule,
     TeamModule,
+    CollabModule,
+    SavedViewsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

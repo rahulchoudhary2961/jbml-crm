@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
 import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
@@ -37,6 +38,7 @@ export function InvoicesView() {
   const [status, setStatus] = useState('any');
   const [todayIST] = useState(() => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10));
   const created = useRef(false);
+  const creating = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -56,6 +58,9 @@ export function InvoicesView() {
 
   const create = useCallback(
     async (type: Tab, link: { contact_id?: string; deal_id?: string } = {}) => {
+      // A double click must not use up two invoice numbers.
+      if (creating.current) return;
+      creating.current = true;
       try {
         const inv = await api<Invoice>('/invoices', { method: 'POST', body: { invoice_type: type, ...link } });
         setTab(type);
@@ -64,6 +69,8 @@ export function InvoicesView() {
         await load();
       } catch (err) {
         setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not create' });
+      } finally {
+        creating.current = false;
       }
     },
     [load],
@@ -188,7 +195,7 @@ export function InvoicesView() {
               {shown.map((i) => {
                 const overdue = i.invoice_type === 'invoice' && i.payment_status !== 'paid' && i.status !== 'cancelled' && !!i.due_date && i.due_date < todayIST;
                 return (
-                  <tr key={i.id} className={cn('hover:bg-surface-hover', openId === i.id && 'bg-surface-subtle')}>
+                  <tr key={i.id} className={cn('hover:bg-surface-subtle', openId === i.id && 'bg-surface-subtle')}>
                     <td className="p-3"><button type="button" className="font-medium text-ink hover:underline" onClick={() => setOpenId(i.id)}>{i.invoice_number}</button></td>
                     <td className="p-3 text-ink-700">{i.bill_to_name ?? '—'}</td>
                     <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(i.invoice_date)}</td>
@@ -228,6 +235,31 @@ export function InvoicesView() {
 }
 
 /** Edit lines and details, share, record payments, convert, cancel. */
+/** The quote's or invoice's custom fields, saved with a button because they are edited together (ADM-13). */
+function InvoiceCustomFields({ inv, locked, run }: { inv: Invoice; locked: boolean; run: (fn: () => Promise<unknown>, ok?: string) => Promise<unknown> }) {
+  const [values, setValues] = useState<Record<string, unknown>>((inv.custom ?? {}) as Record<string, unknown>);
+  const [dirty, setDirty] = useState(false);
+  return (
+    <div className="flex flex-col gap-2">
+      <CustomFieldInputs
+        entity={inv.invoice_type}
+        values={values}
+        onChange={(v) => {
+          setValues(v);
+          setDirty(true);
+        }}
+      />
+      {dirty && (
+        <div>
+          <Button size="sm" disabled={locked} onClick={() => void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { custom: values } }), 'Custom fields saved.').then(() => setDirty(false))}>
+            Save custom fields
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: (msg?: string, newId?: string) => void }) {
   const [inv, setInv] = useState<Invoice | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
@@ -254,7 +286,11 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
     api<{ states: Record<string, string> }>('/company').then((d) => setStates(d.states)).catch(() => {});
   }, [load]);
 
+  const inFlight = useRef(false);
   const run = async (fn: () => Promise<unknown>, msg?: string) => {
+    // One change at a time: a double click must not add a line or a payment twice.
+    if (inFlight.current) return;
+    inFlight.current = true;
     setError('');
     try {
       const r = await fn();
@@ -263,6 +299,8 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       onChanged(msg);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
+    } finally {
+      inFlight.current = false;
     }
   };
 
@@ -286,20 +324,20 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <a href={`/print/invoice/${inv.id}`} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-hover">Print / PDF</a>
+        <a href={`/print/invoice/${inv.id}`} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-subtle">Print / PDF</a>
         <a
           href={wa ? `https://wa.me/${wa}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`}
           target="_blank"
           rel="noreferrer"
           onClick={() => void markSent()}
-          className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-hover"
+          className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-subtle"
         >
           Send on WhatsApp
         </a>
         <a
           href={`mailto:${inv.bill_to_email ?? ''}?subject=${encodeURIComponent(`${isQuote ? 'Quote' : 'Invoice'} ${inv.invoice_number} from ${inv.seller.name}`)}&body=${encodeURIComponent(text)}`}
           onClick={() => void markSent()}
-          className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-hover"
+          className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-subtle"
         >
           Send by email
         </a>
@@ -474,6 +512,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         </section>
       )}
 
+      <InvoiceCustomFields key={`${inv.id}-${inv.status}`} inv={inv} locked={locked} run={run} />
       <Labeled label="Notes for the customer">
         <textarea className="min-h-12 rounded-md border border-line bg-surface px-3 py-2 text-base" disabled={locked} defaultValue={inv.notes ?? ''} key={`n-${inv.notes}`} onBlur={(e) => (e.target.value || null) !== inv.notes && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { notes: e.target.value } }))} />
       </Labeled>
@@ -491,9 +530,9 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
           <Button
             variant="danger"
             onClick={() => {
-              if (!confirm(isQuote ? 'Delete this quote?' : 'Cancel this invoice? Its number stays used so the series has no gaps.')) return;
+              if (!confirm(isQuote ? 'Delete this quote? It moves to the recycle bin for 30 days.' : 'Cancel this invoice? Its number stays used so the series has no gaps.')) return;
               void api(`/invoices/${inv.id}`, { method: 'DELETE' }).then(() => {
-                onChanged(isQuote ? 'Quote deleted.' : 'Invoice cancelled.');
+                onChanged(isQuote ? 'Quote moved to the recycle bin.' : 'Invoice cancelled.');
                 if (isQuote) onClose();
                 else void load();
               }).catch((err: Error) => setError(err.message));

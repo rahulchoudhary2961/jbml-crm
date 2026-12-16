@@ -13,7 +13,7 @@ import { ErrorState, StateBox } from '../tasks/task-ui';
 
 interface Dashboard {
   range: { from: string; to: string };
-  leads: { total: number; converted: number; conversion_rate_percent: number; by_status: { status: string; n: number }[]; by_source: { source: string; n: number }[] };
+  leads: { total: number; converted: number; conversion_rate_percent: number; by_status: { status: string; name?: string; n: number }[]; by_source: { source: string; n: number }[] };
   deals: {
     open: number;
     open_value_in_paise: number;
@@ -269,7 +269,7 @@ export function AnalyticsView() {
                 ))}
               </ul>
               <p className="mt-3 text-sm text-ink-500">
-                By status: {data.leads.by_status.map((s) => `${STATUS_LABEL[s.status] ?? s.status} ${s.n}`).join(' · ') || '—'}
+                By status: {data.leads.by_status.map((s) => `${s.name ?? STATUS_LABEL[s.status] ?? s.status} ${s.n}`).join(' · ') || '—'}
               </p>
             </section>
 

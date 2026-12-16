@@ -3,17 +3,40 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ListSelect } from '@/components/crm/ListSelect';
+import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
+import { exportCustom, formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
+import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, parseRupees, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, personById, type Person } from '@/lib/tasks';
+import { downloadText, toCsv } from '@/lib/csv';
+import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
 import type { Contact } from '../contacts/contacts-view';
+import { useOnce } from '@/lib/use-once';
 
 type View = 'open' | 'won' | 'lost';
+type BulkAction = 'assign' | 'stage' | 'won' | 'lost' | 'open' | 'delete';
 
-/** Deal pipeline board (CRM-03, CRM-06). */
+/** Optional list columns (CRM-03). The deal name is always shown. */
+const DEAL_COLUMNS = [
+  { id: 'company', label: 'Company' },
+  { id: 'contact', label: 'Contact' },
+  { id: 'stage', label: 'Stage' },
+  { id: 'value', label: 'Value' },
+  { id: 'probability', label: 'Win %' },
+  { id: 'owner', label: 'Owner' },
+  { id: 'close', label: 'Expected close' },
+  { id: 'source', label: 'Source' },
+  { id: 'updated', label: 'Last change' },
+];
+const DEFAULT_COLUMNS = ['company', 'stage', 'value', 'owner', 'close'];
+const PAGE = 50;
+
+/** Deals: pipeline board and list with filters, saved views and bulk actions (CRM-03, CRM-06). */
 export function DealsView() {
   const router = useRouter();
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
@@ -24,9 +47,24 @@ export function DealsView() {
   const [view, setView] = useState<View>('open');
   const [query, setQuery] = useState('');
   const [owner, setOwner] = useState('any');
+  const [stageFilter, setStageFilter] = useState('any');
+  const [closeFrom, setCloseFrom] = useState('');
+  const [closeTo, setCloseTo] = useState('');
+  const [layout, setLayout] = useState<ViewLayout>('board');
+  const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS);
+  // Custom fields (ADM-13) can be list columns too, and go into the export.
+  const customDefs = useCustomFields('deal');
+  const cfs = useMemo(() => customDefs ?? [], [customDefs]);
+  const allColumns = useMemo(() => [...DEAL_COLUMNS, ...cfs.map((c) => ({ id: c.code, label: c.label }))], [cfs]);
+  const [cfNames, setCfNames] = useState<Record<string, string>>({});
+  const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState<BulkAction | null>(null);
+  const [bulkValue, setBulkValue] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [editStages, setEditStages] = useState(false);
   const [over, setOver] = useState<string | null>(null);
@@ -73,12 +111,47 @@ export function DealsView() {
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return deals.filter(
-      (d) =>
-        (owner === 'any' || d.owner_id === owner) &&
-        (!q || `${d.name} ${d.contact_name ?? ''} ${d.company_name ?? ''}`.toLowerCase().includes(q)),
-    );
-  }, [deals, query, owner]);
+    return deals.filter((d) => {
+      if (owner === 'none' ? d.owner_id : owner !== 'any' && d.owner_id !== owner) return false;
+      if (stageFilter !== 'any' && d.stage_id !== stageFilter) return false;
+      const close = d.expected_close_date?.slice(0, 10) ?? '';
+      if (closeFrom && (!close || close < closeFrom)) return false;
+      if (closeTo && (!close || close > closeTo)) return false;
+      return !q || `${d.name} ${d.contact_name ?? ''} ${d.company_name ?? ''} ${d.source ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [deals, query, owner, stageFilter, closeFrom, closeTo]);
+
+  useEffect(() => {
+    const shownRecords = cfs.filter((c) => c.type === 'record' && columns.includes(c.code));
+    if (shownRecords.length) void recordNamesFor(shownRecords, shown).then(setCfNames);
+  }, [cfs, columns, shown]);
+
+  const visibleSelected = useMemo(() => shown.filter((d) => selected.has(d.id)).map((d) => d.id), [shown, selected]);
+  const filtersOn = !!query.trim() || owner !== 'any' || stageFilter !== 'any' || !!closeFrom || !!closeTo;
+  const resetFilters = () => {
+    setQuery('');
+    setOwner('any');
+    setStageFilter('any');
+    setCloseFrom('');
+    setCloseTo('');
+    setPage(0);
+  };
+
+  /** Show a saved view, or the plain board when null. */
+  const applyView = (v: SavedView | null) => {
+    const f = v?.filters ?? {};
+    if (f.pipeline_id && pipelines.some((p) => p.id === f.pipeline_id)) setPipelineId(f.pipeline_id);
+    setView(f.status === 'won' || f.status === 'lost' ? f.status : 'open');
+    setQuery(f.search ?? '');
+    setOwner(f.owner ?? 'any');
+    setStageFilter(f.stage ?? 'any');
+    setCloseFrom(f.close_from ?? '');
+    setCloseTo(f.close_to ?? '');
+    setColumns(v ? v.columns : DEFAULT_COLUMNS);
+    setLayout(v?.layout ?? 'board');
+    setSelected(new Set());
+    setPage(0);
+  };
 
   const move = async (deal: Deal, stageId: string) => {
     if (deal.stage_id === stageId) return;
@@ -92,8 +165,61 @@ export function DealsView() {
     await loadBoard();
   };
 
+  const runBulk = async () => {
+    if (!bulk) return;
+    // Only deals still in the list: a filter changed after selecting must not reach hidden rows.
+    const ids = visibleSelected;
+    const body =
+      bulk === 'assign'
+        ? { ids, action: 'assign', owner_id: bulkValue || null }
+        : bulk === 'stage'
+          ? { ids, action: 'stage', stage_id: bulkValue }
+          : bulk === 'delete'
+            ? { ids, action: 'delete' }
+            : { ids, action: 'status', status: bulk, lost_reason: bulk === 'lost' ? bulkValue : undefined };
+    setBulkBusy(true);
+    try {
+      const r = await api<{ updated: number; skipped: { id: string; name: string; reason: string }[] }>('/deals/bulk', { method: 'POST', body });
+      const verb = bulk === 'delete' ? 'deleted' : 'updated';
+      setNotice({
+        ok: r.skipped.length === 0,
+        text: `${r.updated} deal${r.updated === 1 ? '' : 's'} ${verb}.${r.skipped.length ? ` ${r.skipped.length} left as they were:` : ''}`,
+        details: r.skipped.slice(0, 20).map((s) => `${s.name}: ${s.reason}`),
+      });
+      setSelected(new Set(r.skipped.map((s) => s.id)));
+      setBulk(null);
+      setBulkValue('');
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not update the deals' });
+    } finally {
+      setBulkBusy(false);
+    }
+    await loadBoard();
+  };
+
+  const exportCsv = async () => {
+    const names = await recordNamesFor(cfs, shown);
+    downloadText(
+      `deals-${new Date().toISOString().slice(0, 10)}.csv`,
+      toCsv(
+        ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', ...cfs.map((c) => c.label)],
+        shown.map((d) => [
+          d.name, d.company_name, d.contact_name, stageName(d.stage_id), ((d.value ?? 0) / 100).toFixed(2), d.win_probability,
+          personById(people, d.owner_id)?.name ?? '', formatDay(d.expected_close_date), d.source, d.status,
+          ...exportCustom(cfs, d.custom, { people, names }),
+        ]),
+      ),
+    );
+  };
+
+  const stageName = (id: string | null) => pipeline?.stages.find((s) => s.id === id)?.name ?? '—';
   const total = shown.reduce((s, d) => s + (d.value ?? 0), 0);
   const weighted = shown.reduce((s, d) => s + Math.round(((d.value ?? 0) * (d.win_probability ?? 0)) / 100), 0);
+  // Won and lost deals have no stage to drag between, so they always show as a list.
+  const asList = layout === 'list' || view !== 'open';
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE));
+  const safePage = Math.min(page, pages - 1);
+  const pageRows = shown.slice(safePage * PAGE, safePage * PAGE + PAGE);
 
   if (loading) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deals…</div>;
   if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deals" onRetry={() => void loadPipelines()} /></div>;
@@ -104,7 +230,16 @@ export function DealsView() {
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-3xl font-semibold">Deals</h1>
-            <select aria-label="Pipeline" className={cn(fieldBase, 'w-auto')} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
+            <select
+              aria-label="Pipeline"
+              className={cn(fieldBase, 'w-auto')}
+              value={pipelineId}
+              onChange={(e) => {
+                setPipelineId(e.target.value);
+                setStageFilter('any');
+                setSelected(new Set());
+              }}
+            >
               {pipelines.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -118,6 +253,9 @@ export function DealsView() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button onClick={() => void exportCsv()} disabled={shown.length === 0}>
+            Export
+          </Button>
           <Button onClick={() => setEditStages(true)}>Edit pipeline</Button>
           <Button variant="primary" onClick={() => setNewOpen(true)} disabled={!pipeline}>
             New deal
@@ -126,11 +264,43 @@ export function DealsView() {
       </div>
 
       {notice && (
-        <p role={notice.ok ? 'status' : 'alert'} className={cn('flex justify-between rounded-lg border p-3 text-base', notice.ok ? 'border-success-line bg-success-subtle' : 'border-danger-line bg-danger-faint text-danger-strong')}>
-          {notice.text}
-          <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)} className="px-2">×</button>
-        </p>
+        <div role={notice.ok ? 'status' : 'alert'} className={cn('flex justify-between gap-2 rounded-lg border p-3 text-base', notice.ok ? 'border-success-line bg-success-subtle' : 'border-danger-line bg-danger-faint text-danger-strong')}>
+          <div>
+            {notice.text}
+            {notice.details && notice.details.length > 0 && (
+              <ul className="mt-1 list-disc pl-5 text-sm">
+                {notice.details.map((d) => (
+                  <li key={d}>{d}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)} className="self-start px-2">×</button>
+        </div>
       )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SavedViewsBar
+          entity="deals"
+          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo }, columns, layout }}
+          columns={allColumns}
+          onApply={applyView}
+          onColumns={setColumns}
+        />
+        <div role="group" aria-label="Layout" className="flex">
+          {(['board', 'list'] as const).map((l, i) => (
+            <button
+              key={l}
+              type="button"
+              aria-pressed={layout === l}
+              onClick={() => setLayout(l)}
+              className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : '-ml-px rounded-r', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
+            >
+              {l === 'list' ? 'List' : 'Board'}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs
@@ -140,22 +310,98 @@ export function DealsView() {
             { id: 'lost', label: 'Lost' },
           ]}
           value={view}
-          onChange={(v) => setView(v as View)}
+          onChange={(v) => {
+            setView(v as View);
+            setSelected(new Set());
+            setPage(0);
+          }}
           label="Deal status"
           idPrefix="deals"
         />
-        <div className="flex gap-2">
-          <input type="search" aria-label="Search deals" placeholder="Search deal, contact, company" value={query} onChange={(e) => setQuery(e.target.value)} className={cn(fieldBase, 'w-64')} />
-          <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => setOwner(e.target.value)}>
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="search" aria-label="Search deals" placeholder="Search deal, contact, company, source" value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} className={cn(fieldBase, 'w-64')} />
+          <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
             <option value="any">Owner: anyone</option>
+            <option value="none">No owner</option>
             {people.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
           </select>
+          <select aria-label="Stage" className={cn(fieldBase, 'w-48')} value={stageFilter} onChange={(e) => { setStageFilter(e.target.value); setPage(0); }}>
+            <option value="any">Stage: any</option>
+            {pipeline?.stages.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-1 text-sm text-ink-500">
+            Closing from
+            <input type="date" className={fieldBase} value={closeFrom} onChange={(e) => { setCloseFrom(e.target.value); setPage(0); }} />
+          </label>
+          <label className="flex items-center gap-1 text-sm text-ink-500">
+            to
+            <input type="date" className={fieldBase} value={closeTo} onChange={(e) => { setCloseTo(e.target.value); setPage(0); }} />
+          </label>
+          {filtersOn && (
+            <Button size="sm" onClick={resetFilters}>
+              Clear filters
+            </Button>
+          )}
         </div>
       </div>
+
+      {asList && visibleSelected.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
+          <span className="px-2">
+            {visibleSelected.length} selected{selected.size > visibleSelected.length && ` (${selected.size - visibleSelected.length} hidden by filters, left out)`}
+          </span>
+          <Button size="sm" onClick={() => { setBulk('assign'); setBulkValue(''); }}>Assign to…</Button>
+          <Button size="sm" onClick={() => { setBulk('stage'); setBulkValue(pipeline?.stages[0]?.id ?? ''); }}>Move to stage…</Button>
+          {view !== 'won' && <Button size="sm" onClick={() => setBulk('won')}>Mark won</Button>}
+          {view !== 'lost' && <Button size="sm" onClick={() => { setBulk('lost'); setBulkValue(''); }}>Mark lost</Button>}
+          {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
+          <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
+          <Button size="sm" onClick={() => setSelected(new Set())}>Clear selection</Button>
+          {bulk && (
+            <span className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-1 text-ink">
+              {bulk === 'assign' && (
+                <select aria-label="Assign to" className={cn(fieldBase, 'h-8')} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}>
+                  <option value="">Nobody (no owner)</option>
+                  {activePeople(people).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {bulk === 'stage' && (
+                <select aria-label="Move to stage" className={cn(fieldBase, 'h-8')} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}>
+                  {pipeline?.stages.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {bulk === 'lost' && (
+                <input aria-label="Reason lost" placeholder="Reason (optional)" className={cn(fieldBase, 'h-8 w-56')} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} />
+              )}
+              {bulk === 'won' && <span className="px-1">Mark {visibleSelected.length} deals as won?</span>}
+              {bulk === 'open' && <span className="px-1">Reopen {visibleSelected.length} deals?</span>}
+              {bulk === 'delete' && <span className="px-1 text-danger-text">Delete {visibleSelected.length} deals? They move to the recycle bin for 30 days, with their timelines.</span>}
+              <Button size="sm" variant={bulk === 'delete' ? 'danger' : 'primary'} loading={bulkBusy} onClick={() => void runBulk()}>
+                {bulk === 'delete' ? 'Delete' : 'Apply'}
+              </Button>
+              <Button size="sm" onClick={() => setBulk(null)}>
+                Cancel
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
 
       {!pipeline ? (
         <StateBox title="No pipeline yet" action={<Button onClick={() => setEditStages(true)}>Create a pipeline</Button>} />
@@ -163,22 +409,103 @@ export function DealsView() {
         <StateBox title="No open deals" action={<Button variant="primary" onClick={() => setNewOpen(true)}>New deal</Button>}>
           Create a deal here, from a contact, or by converting a lead.
         </StateBox>
-      ) : view !== 'open' ? (
-        shown.length === 0 ? (
-          <StateBox title={`No ${view} deals`} />
-        ) : (
-          <ul className="flex flex-col divide-y divide-line rounded-lg border border-line bg-surface">
-            {shown.map((d) => (
-              <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-                <span>
-                  <Link href={`/deals/${d.id}`} className="font-medium text-ink hover:underline">{d.name}</Link>
-                  <span className="text-sm text-ink-500"> · {d.company_name ?? d.contact_name ?? 'No contact'}{d.lost_reason ? ` · Reason: ${d.lost_reason}` : ''}</span>
-                </span>
-                <span className="font-semibold">{rupees(d.value)}</span>
-              </li>
-            ))}
-          </ul>
-        )
+      ) : shown.length === 0 ? (
+        <StateBox title={deals.length === 0 ? `No ${view} deals` : 'No deals match'} action={filtersOn ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
+          {deals.length === 0 ? `Deals you mark ${view} show here.` : 'Try another search or filter.'}
+        </StateBox>
+      ) : asList ? (
+        <>
+          <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+            <table className="w-full text-sm">
+              <thead className="bg-surface-subtle text-ink-500">
+                <tr>
+                  <th className="w-10 p-3">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all deals in this list"
+                      checked={shown.length > 0 && shown.every((d) => selected.has(d.id))}
+                      onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((d) => d.id)) : new Set())}
+                    />
+                  </th>
+                  <th className="p-3 text-left">Deal</th>
+                  {allColumns.filter((c) => columns.includes(c.id)).map((c) => (
+                    <th key={c.id} className={cn('p-3', c.id === 'value' || c.id === 'probability' ? 'text-right' : 'text-left')}>
+                      {c.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {pageRows.map((d) => {
+                  const o = personById(people, d.owner_id);
+                  return (
+                    <tr key={d.id} className="hover:bg-surface-subtle">
+                      <td className="p-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${d.name}`}
+                          checked={selected.has(d.id)}
+                          onChange={() => {
+                            const next = new Set(selected);
+                            if (next.has(d.id)) next.delete(d.id);
+                            else next.add(d.id);
+                            setSelected(next);
+                          }}
+                        />
+                      </td>
+                      <td className="p-3">
+                        <Link href={`/deals/${d.id}`} className="font-medium text-ink hover:underline">
+                          {d.name}
+                        </Link>
+                        {d.status === 'lost' && d.lost_reason && <p className="text-xs text-ink-500">Reason: {d.lost_reason}</p>}
+                      </td>
+                      {columns.includes('company') && <td className="p-3 text-ink-700">{d.company_name ?? '—'}</td>}
+                      {columns.includes('contact') && <td className="p-3 text-ink-700">{d.contact_name ?? '—'}</td>}
+                      {columns.includes('stage') && <td className="whitespace-nowrap p-3 text-ink-700">{stageName(d.stage_id)}</td>}
+                      {columns.includes('value') && <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(d.value)}</td>}
+                      {columns.includes('probability') && <td className="p-3 text-right text-ink-700">{d.win_probability}%</td>}
+                      {columns.includes('owner') && (
+                        <td className="whitespace-nowrap p-3">
+                          {o ? (
+                            <span className="flex items-center gap-2">
+                              <PersonAvatar person={o} />
+                              {o.name}
+                            </span>
+                          ) : (
+                            <span className="text-ink-500">No owner</span>
+                          )}
+                        </td>
+                      )}
+                      {columns.includes('close') && <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(d.expected_close_date)}</td>}
+                      {columns.includes('source') && <td className="p-3 text-ink-700">{d.source ?? '—'}</td>}
+                      {columns.includes('updated') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDay(d.updated_at)}</td>}
+                      {cfs.filter((c) => columns.includes(c.code)).map((c) => (
+                        <td key={c.code} className="p-3 text-ink-700">
+                          {formatCustomValue(c, d.custom?.[c.code], { people, names: cfNames }) || '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {pages > 1 && (
+            <div className="flex items-center justify-between text-sm">
+              <p className="text-ink-500">
+                {safePage * PAGE + 1}–{Math.min((safePage + 1) * PAGE, shown.length)} of {shown.length}
+              </p>
+              <div className="flex gap-2">
+                <Button size="sm" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
+                  Previous
+                </Button>
+                <Button size="sm" disabled={safePage >= pages - 1} onClick={() => setPage(safePage + 1)}>
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
       ) : (
         <div className="flex gap-3 overflow-x-auto pb-2">
           {pipeline.stages.map((stage) => {
@@ -201,7 +528,10 @@ export function DealsView() {
                 className={cn('flex min-w-56 flex-1 flex-col gap-2 self-start rounded-lg bg-surface-subtle p-2', over === stage.id && 'ring')}
               >
                 <div className="px-1">
-                  <h2 className="text-md font-semibold">{stage.name}</h2>
+                  <h2 className="flex items-center gap-2 text-md font-semibold">
+                    <StageDot color={stage.color} />
+                    {stage.name}
+                  </h2>
                   <p className="text-xs text-ink-500">
                     {col.length} · {rupees(col.reduce((s, d) => s + (d.value ?? 0), 0))}
                     {stage.win_probability !== null ? ` · ${stage.win_probability}%` : ''}
@@ -282,12 +612,15 @@ export function NewDealDialog({
   onCreated: (d: Deal) => void;
 }) {
   const [contacts, setContacts] = useState<Contact[]>([]);
-  const [f, setF] = useState({ name: '', value: '', contact_id: contactId ?? '', expected_close_date: '', owner_id: '', stage_id: pipeline.stages[0]?.id ?? '' });
+  const [f, setF] = useState({ name: '', value: '', contact_id: contactId ?? '', expected_close_date: '', owner_id: '', deal_type: '', stage_id: pipeline.stages[0]?.id ?? '' });
+  const [custom, setCustom] = useState<Record<string, unknown>>({});
   const [error, setError] = useState('');
   useEffect(() => {
     api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
   }, []);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     const value = parseRupees(f.value);
@@ -296,7 +629,7 @@ export function NewDealDialog({
       onCreated(
         await api<Deal>('/deals', {
           method: 'POST',
-          body: { name: f.name, value, pipeline_id: pipeline.id, stage_id: f.stage_id, contact_id: f.contact_id || undefined, expected_close_date: f.expected_close_date || undefined, owner_id: f.owner_id || undefined },
+          body: { name: f.name, value, pipeline_id: pipeline.id, stage_id: f.stage_id, contact_id: f.contact_id || undefined, expected_close_date: f.expected_close_date || undefined, owner_id: f.owner_id || undefined, deal_type: f.deal_type || undefined, custom },
         }),
       );
     } catch (err) {
@@ -305,7 +638,7 @@ export function NewDealDialog({
   };
   return (
     <Modal title="New deal" onClose={onClose}>
-      <form onSubmit={save} className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <form onSubmit={(e) => { e.preventDefault(); void once(async () => save(e)); }} className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <Labeled label="Deal name" className="md:col-span-2">
           <input autoFocus required className={fieldClass} value={f.name} onChange={set('name')} placeholder="200 m silk for Bangalore Silks" />
         </Labeled>
@@ -314,6 +647,9 @@ export function NewDealDialog({
         </Labeled>
         <Labeled label="Expected close date">
           <input type="date" className={fieldClass} value={f.expected_close_date} onChange={set('expected_close_date')} />
+        </Labeled>
+        <Labeled label="Deal type">
+          <ListSelect list="deal_type" value={f.deal_type} onChange={(v) => setF({ ...f, deal_type: v })} empty="Not set" className="w-full" />
         </Labeled>
         <Labeled label="Contact">
           <select className={fieldClass} value={f.contact_id} onChange={set('contact_id')}>
@@ -344,6 +680,9 @@ export function NewDealDialog({
             ))}
           </select>
         </Labeled>
+        <div className="md:col-span-2">
+          <CustomFieldInputs entity="deal" stageKey={f.stage_id} values={custom} onChange={setCustom} />
+        </div>
         {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
         <div className="flex justify-end md:col-span-2">
           <Button type="submit" variant="primary">Create deal</Button>
@@ -367,6 +706,8 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
     [next[i], next[j]] = [next[j], next[i]];
     setStages(next);
   };
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const save = async () => {
     setError('');
     try {
@@ -374,7 +715,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
       if (name.trim() && name !== pipeline.name) await api(`/deals/pipelines/${pipeline.id}`, { method: 'PUT', body: { name } });
       await api(`/deals/pipelines/${pipeline.id}/stages`, {
         method: 'PUT',
-        body: { stages: stages.map((s) => ({ id: s.id, name: s.name, win_probability: s.win_probability ?? undefined, required_fields: s.required_fields ?? [] })) },
+        body: { stages: stages.map((s) => ({ id: s.id, name: s.name, win_probability: s.win_probability ?? undefined, required_fields: s.required_fields ?? [], color: s.color ?? null })) },
       });
       onSaved(null, 'Pipeline saved.');
     } catch (err) {
@@ -398,6 +739,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
                     Win %
                     <input aria-label="Win probability" type="number" min={0} max={100} className={cn(fieldBase, 'w-20')} value={s.win_probability ?? ''} onChange={(e) => update(i, { win_probability: e.target.value === '' ? null : Number(e.target.value) })} />
                   </label>
+                  <StageColorSelect label={`Colour of ${s.name || 'stage'}`} value={s.color} onChange={(c) => update(i, { color: c })} />
                   <Button size="sm" onClick={() => moveStage(i, -1)} aria-label="Move up">↑</Button>
                   <Button size="sm" onClick={() => moveStage(i, 1)} aria-label="Move down">↓</Button>
                   <Button size="sm" onClick={() => setStages(stages.filter((_, j) => j !== i))} disabled={stages.length <= 1}>Remove</Button>
@@ -461,7 +803,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
                 Delete pipeline
               </Button>
             </span>
-            <Button variant="primary" onClick={() => void save()}>Save</Button>
+            <Button variant="primary" onClick={() => void once(save)}>Save</Button>
           </div>
         </>
       )}

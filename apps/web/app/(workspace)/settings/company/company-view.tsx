@@ -5,6 +5,7 @@ import { Button } from '@/components/ui';
 import { api } from '@/lib/api';
 import { isAdmin, refreshMe, useMe } from '@/lib/session';
 import { ErrorState } from '../../tasks/task-ui';
+import { useOnce } from '@/lib/use-once';
 
 interface Profile {
   name: string;
@@ -26,6 +27,8 @@ const field = 'h-9 w-full rounded-md border border-line bg-surface px-3 text-bas
 /** Company profile (SET-01): what quotes and invoices print, and the GST state. */
 export function CompanyView() {
   const me = useMe();
+  // One save at a time: a double click must not save twice.
+  const [, once] = useOnce();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
@@ -77,7 +80,7 @@ export function CompanyView() {
   const gstinState = /^[0-9]{2}/.test(form.gstin) ? profile.states[form.gstin.slice(0, 2)] : null;
 
   return (
-    <form onSubmit={save} className="mx-auto flex max-w-3xl flex-col gap-4">
+    <form onSubmit={(e) => { e.preventDefault(); void once(async () => save(e)); }} className="mx-auto flex max-w-3xl flex-col gap-4">
       <div>
         <h1 className="text-3xl font-semibold">Company profile</h1>
         <p className="text-base text-ink-500">Printed on your quotes and invoices. Your GST state decides whether an invoice charges CGST + SGST (same state) or IGST.</p>

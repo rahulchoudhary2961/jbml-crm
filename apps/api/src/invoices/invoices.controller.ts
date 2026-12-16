@@ -39,12 +39,12 @@ export class InvoicesController {
 
   @Put(':id')
   async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
-    return this.invoices.updateInvoice(req.tenantId, id, body);
+    return this.invoices.updateInvoice(req.tenantId, id, body, req.userId);
   }
 
   @Delete(':id')
   async remove(@NestRequest() req: any, @Param('id') id: string) {
-    return this.invoices.removeInvoice(req.tenantId, id);
+    return this.invoices.removeInvoice(req.tenantId, id, req.userId);
   }
 
   @Post(':id/convert')

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Avatar, Button } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { useOnce } from '@/lib/use-once';
 import {
   activePeople,
   api,
@@ -204,6 +205,8 @@ export function NewTaskDialog({
     setError('');
   }
 
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
@@ -248,7 +251,7 @@ export function NewTaskDialog({
       aria-labelledby="new-task-title"
       className="m-auto w-full max-w-xl rounded-lg border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
     >
-      <form onSubmit={submit} className="flex max-h-[85vh] flex-col">
+      <form onSubmit={(e) => { e.preventDefault(); void once(async () => submit(e)); }} className="flex max-h-[85vh] flex-col">
         <div className="flex items-center justify-between border-b border-line px-5 py-3">
           <h2 id="new-task-title" className="text-lg font-semibold">
             {defaults?.parent_task_id ? 'New subtask' : 'New task'}

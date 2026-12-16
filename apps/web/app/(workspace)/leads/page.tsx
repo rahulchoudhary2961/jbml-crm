@@ -1,8 +1,14 @@
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
 import { LeadsView } from './leads-view';
 
 export const metadata: Metadata = { title: 'Leads · [Your Brand]' };
 
 export default function LeadsPage() {
-  return <LeadsView />;
+  // LeadsView reads ?open= with useSearchParams, which needs a Suspense boundary.
+  return (
+    <Suspense fallback={<p role="status" className="text-ink-500">Loading…</p>}>
+      <LeadsView />
+    </Suspense>
+  );
 }

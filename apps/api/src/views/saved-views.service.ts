@@ -1,0 +1,141 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '../database/database.service.js';
+
+type Ctx = { tenantId: string; userId: string };
+export type Entity = 'leads' | 'deals';
+
+/** What each list may store in a view. Anything else is dropped, so a view can never smuggle data. */
+const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly string[] }> = {
+  leads: {
+    filters: ['tab', 'search', 'status', 'source', 'owner', 'from', 'to', 'counter', 'sort', 'dir'],
+    columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created'],
+  },
+  deals: {
+    filters: ['pipeline_id', 'status', 'search', 'owner', 'stage', 'close_from', 'close_to'],
+    columns: ['company', 'contact', 'stage', 'value', 'probability', 'owner', 'close', 'source', 'updated'],
+  },
+};
+const MAX_VIEWS = 50;
+const COLUMNS = 'id, entity, name, filters, columns, layout, is_default, created_at, updated_at';
+
+export function cleanEntity(v: unknown): Entity {
+  if (v !== 'leads' && v !== 'deals') throw new BadRequestException('entity must be leads or deals');
+  return v;
+}
+
+/** A custom field (ADM-13) can be a view's filter or column; the code is checked again when the list uses it. */
+const CUSTOM_CODE = /^cf_[0-9a-f]{10}$/;
+
+function cleanFilters(entity: Entity, v: unknown): Record<string, string> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw new BadRequestException('filters must be an object');
+  const out: Record<string, string> = {};
+  for (const key of SPEC[entity].filters) {
+    const value = (v as Record<string, unknown>)[key];
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string') throw new BadRequestException(`Filter ${key} must be text`);
+    out[key] = value.slice(0, 200);
+  }
+  for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
+    if (!CUSTOM_CODE.test(key) || value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string') throw new BadRequestException(`Filter ${key} must be text`);
+    out[key] = value.slice(0, 200);
+  }
+  return out;
+}
+
+function cleanColumns(entity: Entity, v: unknown): string[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new BadRequestException('columns must be a list');
+  const allowed = SPEC[entity].columns;
+  return [...new Set(v.filter((c): c is string => typeof c === 'string' && allowed.includes(c) || CUSTOM_CODE.test(c)))];
+}
+
+function cleanName(v: unknown): string {
+  const name = typeof v === 'string' ? v.trim() : '';
+  if (!name) throw new BadRequestException('Give the view a name');
+  if (name.length > 60) throw new BadRequestException('Keep the view name under 60 characters');
+  return name;
+}
+
+/**
+ * Saved views on the lead and deal lists (CRM-03). Each person keeps their own; RLS
+ * on tenant_id and user_id means one person can never read or change another's.
+ */
+@Injectable()
+export class SavedViewsService {
+  constructor(private db: DatabaseService) {}
+
+  async list(ctx: Ctx, entity: Entity) {
+    const r = await this.db.query(
+      `SELECT ${COLUMNS} FROM saved_views WHERE entity = $1 ORDER BY is_default DESC, lower(name)`,
+      [entity],
+      ctx
+    );
+    return r.rows;
+  }
+
+  private async clearDefault(client: PoolClient, entity: Entity, exceptId: string | null) {
+    await client.query(`UPDATE saved_views SET is_default = false WHERE entity = $1 AND is_default AND id IS DISTINCT FROM $2`, [entity, exceptId]);
+  }
+
+  async create(ctx: Ctx, body: { entity?: unknown; name?: unknown; filters?: unknown; columns?: unknown; layout?: unknown; is_default?: unknown }) {
+    const entity = cleanEntity(body?.entity);
+    const name = cleanName(body.name);
+    const layout = body.layout === 'board' ? 'board' : 'list';
+    const isDefault = body.is_default === true;
+    return this.db.transaction(async (client) => {
+      const count = (await client.query(`SELECT count(*)::int AS n FROM saved_views WHERE entity = $1`, [entity])).rows[0].n as number;
+      if (count >= MAX_VIEWS) throw new BadRequestException(`You can keep up to ${MAX_VIEWS} views per list. Delete one first.`);
+      if (isDefault) await this.clearDefault(client, entity, null);
+      try {
+        const r = await client.query(
+          `INSERT INTO saved_views (tenant_id, user_id, entity, name, filters, columns, layout, is_default)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${COLUMNS}`,
+          [ctx.tenantId, ctx.userId, entity, name, JSON.stringify(cleanFilters(entity, body.filters)), cleanColumns(entity, body.columns), layout, isDefault]
+        );
+        return r.rows[0];
+      } catch (err) {
+        if ((err as { code?: string }).code === '23505') throw new ConflictException(`You already have a view called “${name}”`);
+        throw err;
+      }
+    }, ctx);
+  }
+
+  async update(ctx: Ctx, id: string, body: { name?: unknown; filters?: unknown; columns?: unknown; layout?: unknown; is_default?: unknown }) {
+    return this.db.transaction(async (client) => {
+      const cur = (await client.query(`SELECT id, entity FROM saved_views WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+      if (!cur) throw new NotFoundException('View not found');
+      const entity = cur.entity as Entity;
+      const sets: string[] = [];
+      const vals: unknown[] = [id];
+      const set = (col: string, v: unknown) => {
+        vals.push(v);
+        sets.push(`${col} = $${vals.length}`);
+      };
+      if (body?.name !== undefined) set('name', cleanName(body.name));
+      if (body?.filters !== undefined) set('filters', JSON.stringify(cleanFilters(entity, body.filters)));
+      if (body?.columns !== undefined) set('columns', cleanColumns(entity, body.columns));
+      if (body?.layout !== undefined) set('layout', body.layout === 'board' ? 'board' : 'list');
+      if (body?.is_default !== undefined) {
+        if (body.is_default === true) await this.clearDefault(client, entity, id);
+        set('is_default', body.is_default === true);
+      }
+      if (sets.length === 0) throw new BadRequestException('Nothing to change');
+      try {
+        const r = await client.query(`UPDATE saved_views SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING ${COLUMNS}`, vals);
+        return r.rows[0];
+      } catch (err) {
+        if ((err as { code?: string }).code === '23505') throw new ConflictException('You already have a view with that name');
+        throw err;
+      }
+    }, ctx);
+  }
+
+  async remove(ctx: Ctx, id: string) {
+    const r = await this.db.query(`DELETE FROM saved_views WHERE id = $1 RETURNING id`, [id], ctx);
+    if (r.rows.length === 0) throw new NotFoundException('View not found');
+    return { deleted: true };
+  }
+}

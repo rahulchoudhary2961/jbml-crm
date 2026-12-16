@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { PeopleService } from './people.service.js';
+import { NotificationsService } from '../collab/notifications.service.js';
 
 export const TASK_STATUSES = ['new', 'in_progress', 'waiting', 'review', 'done'] as const;
 export const TASK_PRIORITIES = ['low', 'normal', 'high'] as const;
@@ -32,6 +33,8 @@ export interface CreateTaskInput {
   project_id?: string | null;
   stage_id?: string | null;
   parent_task_id?: string | null;
+  /** The chat message this task was made from (TSK-06). */
+  source_message_id?: string | null;
   tags?: string[];
   related_type?: string | null;
   related_id?: string | null;
@@ -150,7 +153,8 @@ const historyValue = (v: unknown): string | null =>
 export class TasksService {
   constructor(
     private db: DatabaseService,
-    private people: PeopleService
+    private people: PeopleService,
+    private notifications: NotificationsService
   ) {}
 
   private async addHistory(
@@ -258,10 +262,10 @@ export class TasksService {
       const inserted = await client.query(
         `INSERT INTO tasks (tenant_id, number, project_id, stage_id, parent_task_id, title, description,
                             status, priority, responsible_id, created_by, deadline, completed_at, tags,
-                            related_type, related_id, board_position)
+                            related_type, related_id, board_position, source_message_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                  CASE WHEN $8 = 'done' THEN now() END, $13, $14, $15,
-                 extract(epoch FROM clock_timestamp()))
+                 extract(epoch FROM clock_timestamp()), $16)
          RETURNING id`,
         [
           ctx.tenantId,
@@ -279,6 +283,7 @@ export class TasksService {
           tags,
           body.related_type ?? null,
           body.related_id ?? null,
+          body.source_message_id ?? null,
         ]
       );
       const taskId: string = inserted.rows[0].id;
@@ -299,6 +304,9 @@ export class TasksService {
         );
       }
       await this.addHistory(client, ctx, taskId, 'created', null, title);
+      // The owner is notified at once (TSK-01); helpers and watchers too.
+      await this.notifications.notify(ctx, [responsibleId], { type: 'task_assigned', title: `New task for you: ${title}`, link: `/tasks/${taskId}` }, client);
+      await this.notifications.notify(ctx, [...helperIds, ...watcherIds].filter((u) => u !== responsibleId), { type: 'task_added', title: `You were added to the task: ${title}`, link: `/tasks/${taskId}` }, client);
 
       return this.loadTask(client, taskId);
     }, ctx);
@@ -360,7 +368,8 @@ export class TasksService {
 
   private async loadTask(client: PoolClient, taskId: string) {
     const task = await client.query(
-      `SELECT ${TASK_CARD_COLUMNS}, t.description, pt.title AS parent_title, pt.number AS parent_number
+      `SELECT ${TASK_CARD_COLUMNS}, t.description, pt.title AS parent_title, pt.number AS parent_number,
+              t.source_message_id, (SELECT m.chat_id FROM messages m WHERE m.id = t.source_message_id) AS source_chat_id
        FROM tasks t
        LEFT JOIN projects pr ON pr.id = t.project_id
        LEFT JOIN tasks pt ON pt.id = t.parent_task_id
@@ -468,6 +477,13 @@ export class TasksService {
         next.status = status;
       }
 
+      if (next.responsible_id && next.responsible_id !== current.responsible_id) {
+        await this.notifications.notify(ctx, [next.responsible_id as string], {
+          type: 'task_assigned',
+          title: `Task given to you: ${(next.title as string) ?? current.title}`,
+          link: `/tasks/${taskId}`,
+        }, client);
+      }
       return this.applyChanges(client, ctx, current, next);
     }, ctx);
   }
@@ -539,6 +555,7 @@ export class TasksService {
           );
         }
         await this.addHistory(client, ctx, taskId, key, oldIds, ids);
+        await this.notifications.notify(ctx, ids.filter((u) => !oldIds.includes(u)), { type: 'task_added', title: `You were added to the task: ${task.title}`, link: `/tasks/${taskId}` }, client);
       }
       return this.loadTask(client, taskId);
     }, ctx);
@@ -652,6 +669,10 @@ export class TasksService {
         [ctx.tenantId, taskId, ctx.userId, text, mentions]
       );
       await client.query(`UPDATE tasks SET updated_at = now() WHERE id = $1`, [taskId]);
+      const task = (await client.query(`SELECT title, responsible_id FROM tasks WHERE id = $1`, [taskId])).rows[0];
+      const me = people.find((p) => p.id === ctx.userId)?.name ?? 'Someone';
+      await this.notifications.notify(ctx, mentions, { type: 'mention', title: `${me} mentioned you on “${task.title}”`, link: `/tasks/${taskId}` }, client);
+      await this.notifications.notify(ctx, [task.responsible_id].filter((u) => !mentions.includes(u)), { type: 'task_comment', title: `${me} commented on “${task.title}”`, link: `/tasks/${taskId}` }, client);
       return this.loadTask(client, taskId);
     }, ctx);
   }

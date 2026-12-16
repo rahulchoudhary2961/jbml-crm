@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { formatDate } from '@/lib/tasks';
 import { refreshMe } from '@/lib/session';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
+import { useOnce } from '@/lib/use-once';
 
 interface Member {
   id: string;
@@ -72,6 +73,8 @@ export function TeamView() {
     void refreshMe();
   };
 
+  // One save at a time: a double click must not create two records.
+  const [, once] = useOnce();
   const invite = async (e: React.FormEvent) => {
     e.preventDefault();
     await run(async () => {
@@ -112,7 +115,7 @@ export function TeamView() {
             {seats.admin_limit} admin{seats.admin_limit === 1 ? '' : 's'}
           </p>
         </div>
-        <Link href="/settings/billing" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-hover">
+        <Link href="/settings/billing" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
           Plan and seats
         </Link>
       </div>
@@ -152,7 +155,7 @@ export function TeamView() {
               or deactivate someone to invite more people.
             </p>
           ) : (
-            <form onSubmit={invite} className="flex flex-wrap items-end gap-2">
+            <form onSubmit={(e) => { e.preventDefault(); void once(async () => invite(e)); }} className="flex flex-wrap items-end gap-2">
               <label className="flex flex-col gap-1">
                 <span className="text-sm font-medium text-ink-700">Email</span>
                 <input type="email" required className={`${field} w-72`} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="colleague@company.in" />
@@ -186,7 +189,7 @@ export function TeamView() {
                   {copied ? 'Copied' : 'Copy link'}
                 </Button>
                 <a
-                  className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-hover"
+                  className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle"
                   href={`https://wa.me/?text=${encodeURIComponent(`Join our workspace: ${link.url}`)}`}
                   target="_blank"
                   rel="noreferrer"
@@ -194,7 +197,7 @@ export function TeamView() {
                   Share on WhatsApp
                 </a>
                 <a
-                  className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-hover"
+                  className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle"
                   href={`mailto:${link.email}?subject=${encodeURIComponent('Join our workspace')}&body=${encodeURIComponent(`Join us here: ${link.url}`)}`}
                 >
                   Email it

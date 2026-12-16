@@ -2,13 +2,16 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Labeled, StatusChip, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
 import { formatDay, parseRupees, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
+import { ListSelect } from '@/components/crm/ListSelect';
+import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
+import { LayoutFields } from '@/components/crm/LayoutFields';
 import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
 import type { Contact } from '../../contacts/contacts-view';
 
@@ -34,6 +37,7 @@ export function DealPage({ id }: { id: string }) {
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
   const [me, setMe] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
@@ -43,7 +47,9 @@ export function DealPage({ id }: { id: string }) {
   const [losing, setLosing] = useState(false);
   const [lostReason, setLostReason] = useState('');
   const [form, setForm] = useState<Record<string, string>>({});
+  const [custom, setCustom] = useState<Record<string, unknown>>({});
   const [now] = useState(() => Date.now());
+  const logging = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -55,9 +61,13 @@ export function DealPage({ id }: { id: string }) {
         expected_close_date: t.deal.expected_close_date ?? '',
         owner_id: t.deal.owner_id ?? '',
         contact_id: t.deal.contact_id ?? '',
+        company_id: t.deal.company_id ?? '',
+        source: t.deal.source ?? '',
+        deal_type: t.deal.deal_type ?? '',
         win_probability: String(t.deal.win_probability ?? 0),
         description: t.deal.description ?? '',
       });
+      setCustom((t.deal.custom ?? {}) as Record<string, unknown>);
       setPipeline(await api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${t.deal.pipeline_id}`));
       setError(null);
     } catch (err) {
@@ -71,6 +81,7 @@ export function DealPage({ id }: { id: string }) {
     void load();
     api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
     api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
+    api<{ companies: { id: string; name: string }[] }>('/companies').then((d) => setCompanies(d.companies)).catch(() => {});
   }, [load]);
 
   const update = async (body: Record<string, unknown>, ok?: string) => {
@@ -82,6 +93,8 @@ export function DealPage({ id }: { id: string }) {
     }
     await load();
   };
+
+  const cust = useCustomFieldNodes('deal', custom, setCustom, data?.deal.stage_id);
 
   if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deal" onRetry={() => void load()} /></div>;
   if (!data || !pipeline) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deal…</div>;
@@ -108,8 +121,10 @@ export function DealPage({ id }: { id: string }) {
         : a.activity_type === 'close_date_change' ? `changed the close date to ${formatDay(a.new_value)}`
         : a.activity_type === 'probability_change' ? `set the win probability to ${a.new_value}%`
         : a.activity_type === 'contact_change' ? 'changed the contact'
+        : a.activity_type === 'company_change' ? 'changed the company'
         : a.activity_type === 'renamed' ? `renamed the deal to “${a.new_value}”`
         : a.activity_type === 'created' ? 'created the deal'
+        : a.activity_type === 'fields_change' ? 'changed custom fields'
         : `logged a ${a.activity_type === 'whatsapp' ? 'WhatsApp message' : a.activity_type}`,
     })),
     ...data.tasks.map((t) => ({
@@ -184,7 +199,7 @@ export function DealPage({ id }: { id: string }) {
               onClick={() => void update({ stage_id: s.id })}
               aria-current={s.id === deal.stage_id ? 'step' : undefined}
               title={s.required_fields?.length ? `Needs: ${s.required_fields.map((f) => REQUIRABLE[f] ?? f).join(', ')}` : undefined}
-              className={cn('w-full px-3 py-2 text-sm font-medium', i <= stageIndex && deal.status === 'open' ? 'bg-ink text-white' : 'text-ink-700 hover:bg-surface-hover', i > 0 && 'border-l border-line')}
+              className={cn('w-full px-3 py-2 text-sm font-medium', i <= stageIndex && deal.status === 'open' ? 'bg-ink text-white' : 'text-ink-700 hover:bg-surface-subtle', i > 0 && 'border-l border-line')}
             >
               {s.name}
             </button>
@@ -205,13 +220,17 @@ export function DealPage({ id }: { id: string }) {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!logText.trim()) return;
+                // One save at a time: a double click must not log the note twice.
+                if (!logText.trim() || logging.current) return;
+                logging.current = true;
                 try {
                   await api(`/deals/${id}/activities`, { method: 'POST', body: { type: logType, body: logText } });
                   setLogText('');
                   await load();
                 } catch (err) {
                   setNotice(err instanceof Error ? err.message : 'Could not save');
+                } finally {
+                  logging.current = false;
                 }
               }}
               className="flex flex-col gap-2"
@@ -220,8 +239,8 @@ export function DealPage({ id }: { id: string }) {
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="primary" size="sm">Save to timeline</Button>
                 <Button type="button" size="sm" onClick={() => setTaskOpen(true)}>Add task</Button>
-                <Link href={`/invoices?new=quote&deal=${deal.id}`} className="inline-flex h-8 items-center rounded-md border border-line px-3 text-sm font-medium hover:bg-surface-hover">New quote</Link>
-                <Link href={`/invoices?new=invoice&deal=${deal.id}`} className="inline-flex h-8 items-center rounded-md border border-line px-3 text-sm font-medium hover:bg-surface-hover">New invoice</Link>
+                <Link href={`/invoices?new=quote&deal=${deal.id}`} className="inline-flex h-8 items-center rounded-md border border-line px-3 text-sm font-medium hover:bg-surface-subtle">New quote</Link>
+                <Link href={`/invoices?new=invoice&deal=${deal.id}`} className="inline-flex h-8 items-center rounded-md border border-line px-3 text-sm font-medium hover:bg-surface-subtle">New invoice</Link>
               </div>
             </form>
           </section>
@@ -257,6 +276,10 @@ export function DealPage({ id }: { id: string }) {
                   expected_close_date: form.expected_close_date || null,
                   owner_id: form.owner_id || null,
                   contact_id: form.contact_id || null,
+                  company_id: form.company_id || null,
+                  source: form.source,
+                  deal_type: form.deal_type,
+                  custom,
                   win_probability: Number(form.win_probability) || 0,
                   description: form.description,
                 },
@@ -264,43 +287,91 @@ export function DealPage({ id }: { id: string }) {
               );
             }}
           >
-            <Labeled label="Deal name"><input className={fieldClass} value={form.name} onChange={set('name')} required /></Labeled>
-            <Labeled label="Value (₹)"><input inputMode="decimal" className={fieldClass} value={form.value} onChange={set('value')} /></Labeled>
-            <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={form.win_probability} onChange={set('win_probability')} /></Labeled>
-            <Labeled label="Expected close date"><input type="date" className={fieldClass} value={form.expected_close_date} onChange={set('expected_close_date')} /></Labeled>
-            <Labeled label="Contact">
-              <select className={fieldClass} value={form.contact_id} onChange={set('contact_id')}>
-                <option value="">None</option>
-                {contacts.map((c) => (
-                  <option key={c.id} value={c.id}>{[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}</option>
-                ))}
-              </select>
-            </Labeled>
-            <Labeled label="Owner">
-              <select className={fieldClass} value={form.owner_id} onChange={set('owner_id')}>
-                <option value="">Nobody</option>
-                {people.filter((p) => p.status !== 'deactivated' || p.id === deal.owner_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </Labeled>
-            <Labeled label="Description"><textarea className="min-h-16 rounded-md border border-line bg-surface px-3 py-2 text-base" value={form.description} onChange={set('description')} /></Labeled>
+            <LayoutFields
+              entity="deal"
+              pipelineId={deal.pipeline_id}
+              columns={1}
+              customNodes={cust.nodes}
+              mustShow={cust.mustShow}
+              nodes={{
+                name: { node: <Labeled label="Deal name"><input className={fieldClass} value={form.name} onChange={set('name')} required /></Labeled> },
+                value: { node: <Labeled label="Value (₹)"><input inputMode="decimal" className={fieldClass} value={form.value} onChange={set('value')} /></Labeled> },
+                win_probability: { node: <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={form.win_probability} onChange={set('win_probability')} /></Labeled> },
+                expected_close_date: { node: <Labeled label="Expected close date"><input type="date" className={fieldClass} value={form.expected_close_date} onChange={set('expected_close_date')} /></Labeled> },
+                contact_id: {
+                  node: (
+                    <Labeled label="Contact">
+                      <select
+                        className={fieldClass}
+                        value={form.contact_id}
+                        onChange={(e) => {
+                          // A deal is with the contact's company unless you pick another.
+                          const c = contacts.find((x) => x.id === e.target.value);
+                          setForm({ ...form, contact_id: e.target.value, company_id: c?.company_id ?? form.company_id });
+                        }}
+                      >
+                        <option value="">None</option>
+                        {contacts.map((c) => (
+                          <option key={c.id} value={c.id}>{[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}</option>
+                        ))}
+                      </select>
+                    </Labeled>
+                  ),
+                },
+                company_id: {
+                  node: (
+                    <Labeled label="Company">
+                      <select className={fieldClass} value={form.company_id} onChange={set('company_id')}>
+                        <option value="">None</option>
+                        {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </Labeled>
+                  ),
+                },
+                source: { node: <Labeled label="Source"><ListSelect list="source" value={form.source} onChange={(v) => setForm({ ...form, source: v })} empty="Not set" className="w-full" /></Labeled> },
+                deal_type: { node: <Labeled label="Deal type"><ListSelect list="deal_type" value={form.deal_type} onChange={(v) => setForm({ ...form, deal_type: v })} empty="Not set" className="w-full" /></Labeled> },
+                owner: {
+                  node: (
+                    <Labeled label="Owner">
+                      <select className={fieldClass} value={form.owner_id} onChange={set('owner_id')}>
+                        <option value="">Nobody</option>
+                        {people.filter((p) => p.status !== 'deactivated' || p.id === deal.owner_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </Labeled>
+                  ),
+                },
+                description: { node: <Labeled label="Description"><textarea className="min-h-16 rounded-md border border-line bg-surface px-3 py-2 text-base" value={form.description} onChange={set('description')} /></Labeled> },
+              }}
+            />
             <Button type="submit" variant="primary">Save</Button>
           </form>
-          {deal.contact_id && (
+          {(deal.contact_name || deal.company_name) && (
             <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4" aria-label="Contact">
-              <p className="font-medium">{deal.contact_name}</p>
-              {deal.company_name && <p className="text-sm text-ink-500">{deal.company_name}</p>}
+              {deal.contact_id && deal.contact_name && (
+                <Link className="font-medium hover:underline" href={`/contacts?open=${deal.contact_id}`}>{deal.contact_name}</Link>
+              )}
+              {deal.company_id && deal.company_name && (
+                <Link className="text-sm text-ink-500 hover:underline" href={`/contacts?company=${deal.company_id}`}>
+                  {deal.company_name}{deal.company_gstin ? ` · ${deal.company_gstin}` : ''}
+                </Link>
+              )}
               <div className="flex flex-wrap gap-2">
-                {wa && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-hover" href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer">WhatsApp</a>}
-                {wa && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-hover" href={`tel:+${wa}`}>Call</a>}
-                {deal.contact_email && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-hover" href={`mailto:${deal.contact_email}`}>Email</a>}
+                {wa && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-subtle" href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer">WhatsApp</a>}
+                {wa && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-subtle" href={`tel:+${wa}`}>Call</a>}
+                {deal.contact_email && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-subtle" href={`mailto:${deal.contact_email}`}>Email</a>}
               </div>
             </section>
+          )}
+          {deal.lead_id && (
+            <Link className="self-start text-sm text-primary hover:underline" href={`/leads?open=${deal.lead_id}`}>
+              Converted from a lead{deal.source ? ` (${deal.source})` : ''}
+            </Link>
           )}
           <button
             type="button"
             className="self-start text-sm text-danger-text hover:underline"
             onClick={async () => {
-              if (!confirm(`Delete the deal “${deal.name}”? Its timeline is deleted too.`)) return;
+              if (!confirm(`Delete the deal “${deal.name}”? It moves to the recycle bin for 30 days, with its timeline.`)) return;
               await api(`/deals/${id}`, { method: 'DELETE' });
               router.push('/deals');
             }}

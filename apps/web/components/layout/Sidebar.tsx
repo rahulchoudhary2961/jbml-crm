@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Suspense } from 'react';
 import { useMe } from '@/lib/session';
+import { useLive } from '@/lib/live';
 import { cn } from '@/components/ui/cn';
 import { navGroups, type NavItem } from './nav';
 
@@ -65,10 +66,12 @@ export function Sidebar() {
 
 function ActiveNavList() {
   const pathname = usePathname();
-  return <NavList pathname={pathname} />;
+  const live = useLive();
+  // Real counts only: unread chats on Messenger.
+  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats }} />;
 }
 
-function NavList({ pathname }: { pathname: string | null }) {
+function NavList({ pathname, badges = {} }: { pathname: string | null; badges?: Record<string, number> }) {
   return (
     <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
       {navGroups.map((group) => (
@@ -79,7 +82,7 @@ function NavList({ pathname }: { pathname: string | null }) {
           <ul className="flex flex-col">
             {group.items.map((item) => (
               <li key={item.href}>
-                <NavRow item={item} active={!!pathname && (pathname === item.href || pathname.startsWith(`${item.href}/`))} />
+                <NavRow item={badges[item.href] ? { ...item, badge: badges[item.href] } : item} active={!!pathname && (pathname === item.href || pathname.startsWith(`${item.href}/`))} />
               </li>
             ))}
           </ul>

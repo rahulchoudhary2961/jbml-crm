@@ -11,10 +11,10 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 
 | Screen | Route | Requirement IDs | State |
 |---|---|---|---|
-| Workspace layout (sidebar, top bar) | all | — | Built |
-| Leads | `/leads`, `/f/[key]`, `/settings/assignment` | CRM-01, CRM-03, CRM-04, CRM-05 | Built on real data: duplicate checks (phone, email, GSTIN), CSV import (Excel saved as CSV), export, web forms, bulk assign/status/delete, assignment rules, one-step convert, WhatsApp/call/email links. Saved views not built yet |
-| Deals (board) and deal page | `/deals`, `/deals/[id]` | CRM-03, CRM-06, CRM-07 | Built on real data: several pipelines, editable stages with win probability and required fields, drag and drop, won/lost with reason, every change logged, deal timeline with notes, calls, tasks and quotes |
-| Contacts | `/contacts` | CRM-08 | Built on real data: people and companies, GSTIN check filling state and PAN, addresses, import/export CSV, create deal or invoice from a contact |
+| Workspace layout (sidebar, top bar) | all | COL-12, COL-13 | Built on real data: Ctrl K search across people, leads, contacts, companies, deals, tasks, invoices and messages (RLS-filtered); notification bell; profile menu with company switcher and sign-out; real seats and unread chat badge |
+| Leads | `/leads`, `/f/[key]`, `/settings/assignment` | CRM-01, CRM-03, CRM-04, CRM-05, CRM-20 to CRM-26 | Built on real data. **Row menu and group actions (CRM-25, CRM-26, 16 Dec 2026):** a menu on each row (open, copy, convert, do not contact, delete); convert to any mix of contact, company and deal; convert many, merge selected, create a task for each, add observers; observers hear of stage changes; do not contact flag and filter (migration `023_lead_observers_exclusion.sql`, test `lead-actions.spec.ts`). Clicked through in a real browser. **Configurable lead stages (CRM-24, 16 Dec 2026):** each company names its stages, marks them in work or lost, requires fields per stage and asks for a reason when a lead is lost (`/settings/lead-stages`, migration `022_lead_stages.sql`, test `lead-stages.spec.ts`). Clicked through in a real browser. **Bitrix24 lead-list pass (16 Dec 2026, from `crm-modules.md`):** the server now filters, sorts and pages the list (no more 1,000-lead cap) and returns the tab and chip counts; click-to-sort headings, sort saved in views; "select all N matching" bulk actions; a timeline on every lead (stage, owner, edits, notes, merges, conversion) whose history is copied to the deal on convert; to-do chips (overdue, today, planned, no to-do) from lead-linked tasks; a clickable stage bar on each row; merge duplicates; a "N new leads" banner (polls every 30 s) and cross-tab refresh (migration `021_lead_timeline.sql`, test `lead-list.spec.ts`). Not clicked through in a browser yet; the board shows the first 200 leads. Earlier work: duplicate checks (phone, email, GSTIN), CSV import (Excel saved as CSV), export, web forms, bulk assign/status/delete, assignment rules, WhatsApp/call/email links. Leads carry company, designation, city, website and expected value. Convert (CRM-05) prefills from the lead, shows matching contacts and companies to reuse, copies GSTIN/state/PAN, notes, source, value and owner, moves tasks, logs the deal's first timeline entry and links the lead to its contact, company and deal (migration `019_crm_records.sql`, test `crm-convert.spec.ts`). "Converted" is only set by converting. Saved views per person (filters, columns, list or board; one opens by default), a board by status with drag and drop, chosen columns. Convert asks for the first stage's required fields (migration `020_saved_views.sql`, test `crm-views-bulk.spec.ts`) |
+| Deals (board) and deal page | `/deals`, `/deals/[id]` | CRM-03, CRM-06, CRM-07 | Built on real data: several pipelines, editable stages with win probability and required fields, drag and drop, won/lost with reason, every change logged, deal timeline with notes, calls, tasks and quotes. Deals have their own company, a source and a link to the lead they came from. List view with chosen columns, stage and close-date filters, CSV export, saved views, and bulk assign, move stage, won, lost, reopen and delete; a bulk stage move skips and names deals missing that stage's required fields. 500 deals or leads update in well under 10 seconds (tested) |
+| Contacts | `/contacts` | CRM-08 | Built on real data: people and companies, GSTIN check filling state and PAN, addresses, import/export CSV, create deal or invoice from a contact. Warns about an existing person (phone, email) or company (GSTIN, name) before adding one; the side panel lists the person's or company's deals, quotes, invoices and tasks and the lead it came from |
 | Quotes & invoices | `/invoices`, `/print/invoice/[id]` | CRM-09, CRM-11 | Built on real data: products fill price, GST and HSN; CGST+SGST or IGST by place of supply; consecutive numbers; quote to invoice; payments; print/PDF; WhatsApp, email and UPI link. Gateway payment links need Razorpay |
 | Catalog | `/catalog` | CRM-09 | Built on real data: products with HSN/SAC, unit, price and GST rate; CSV import/export |
 | Company profile | `/settings/company` | SET-01 | Built: GSTIN, state, address, bank and UPI details printed on invoices |
@@ -22,8 +22,12 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
 | Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |
 | Team | `/settings/team`, `/join` | ADM-01, ADM-03, ADM-04 | Built on real data: invite links, roles, deactivate with hand-over, seats |
+| Dropdown lists | `/settings/lists` | CRM-27 | Built on real data: eight lists, default sources cannot be removed, a rename rewrites every record that holds the value, values records hold that are not in the list can be added in one click. Owner and admins edit |
+| Custom fields | `/settings/custom-fields` | ADM-13 | Built on real data: add, edit, reorder and delete fields per kind of record; required on every save or at chosen stages; limited to chosen people (hidden from every reply, not only the form); up to 50 per kind of record |
+| Form layouts | `/settings/form-layouts` | ADM-13 | Built on real data: sections, hide and move fields, the company layout (per pipeline for deals) and each person's own when allowed; the name and any field required on every save cannot be hidden |
+| Recycle bin | `/recycle-bin` | CRM-29 | Built on real data: deleted leads, deals, contacts, companies and quotes stay 30 days with their history and links; restore one or many; admins see everything and can destroy early |
 | Task page | `/tasks/[id]` | TSK-05 | Built on real data: checklist, subtasks, comments with @mentions, full change history. No files, timer or dependencies yet |
-| Messenger | `/messenger` | COL-03, TSK-06 | UI only. Messages are not sent |
+| Messenger | `/messenger` | COL-03, TSK-06 | Built on real data: one-to-one and group chats, threads, @mentions, read receipts, unread counts, mute, edit/delete, create a task from a message. Refreshes every few seconds (no Socket.IO yet); no files or voice notes yet |
 | Billing & plan | `/settings/billing` | ADM-15 | Real plan, seats, admins and pipelines against plan limits (pipeline limit enforced). Paying and changing plans wait for the payment gateway |
 
 Note: some early commit messages cite the wrong IDs (Deals as CRM-02, Contacts as CRM-03, Invoices as CRM-04, Analytics as CRM-05). The table above is correct.
@@ -36,6 +40,23 @@ Fix these before the screens are wired to real data:
 - Filters, "New …" buttons, Import, Export and the Board, Gantt and Calendar views are placeholders.
 - Accessibility (WCAG 2.1 AA) and phone layouts have not been tested.
 - The 6.7 MB combined design PNG is committed in `designs/`; the split screens in `designs/screens/` are enough.
+
+## CRM plan: full Bitrix24 CRM (approved 16 Dec 2026)
+
+Detail, sizes and the Bitrix24 sources are in [CRM-PLAN.md](CRM-PLAN.md). Update the status column as each phase lands.
+
+| Phase | Requirement IDs | Weeks | Status |
+|---|---|---|---|
+| 0 Paperwork: PRD rows, launch scope | CRM-27 to CRM-47 | 0.5 | Done 16 Dec 2026 |
+| 1 Record foundations: custom fields, layouts, dropdowns, full person fields and client picker, recycle bin | ADM-13, CRM-27, CRM-28, CRM-29 | 8 | **Built and tested 16 Dec 2026.** Dropdown lists with rename-everywhere and stage colours (CRM-27); full person fields, client picker and duplicates by any phone or email (CRM-28); custom fields of 12 types on leads, deals, contacts, companies, quotes and invoices, with required-at-stage, private fields, conversion and import and export on leads (ADM-13); form layouts with sections, hiding, personal layouts and a layout per deal pipeline (ADM-13); a recycle bin with 30-day restore (CRM-29). What phase 1 leaves for later phases is listed in [CRM-PLAN.md](CRM-PLAN.md#phase-1-what-is-built-and-what-is-not) |
+| 2 Roles and permissions on CRM records | ADM-05 | 4 | Not started |
+| 3 Lead and deal work: repeat leads, activities, counters, views, lists on every record, exceptions, pipelines, recurring deals, CRM mode | CRM-30 to CRM-38 | 14 | Not started |
+| 4 Quotes, invoices, products, documents | CRM-39 to CRM-42, CRM-09 | 6.5 | Not started |
+| 5 CRM forms, fully | CRM-01 | 2 | Not started |
+| 6 Reports | CRM-43 | 2.5 | Not started |
+| 7 Automation rules, triggers, test mode, tunnels | CRM-44, CRM-45, CRM-36 | 10 | Not started |
+| 8 Workflows, custom record types | CRM-46, CRM-47 | 10 | Not started |
+| 9 Channels | CRM-13 to CRM-16 | after provider choices | Waiting on providers |
 
 ## Phases
 
@@ -118,9 +139,7 @@ Replace the sample data in each CRM screen with API calls, one screen at a time.
 - ⏳ Payment link generation (Razorpay)
 
 **Lead Conversion (CRM-05)** — ✅ API complete:
-- ✅ convertLeadToContact() with auto-company creation
-- ✅ convertLeadToDeal() with auto-pipeline assignment
-- ✅ convertLeadToQuote() for quote creation
+- ✅ One convert step (`POST /leads/:id/convert`) with a preview and duplicate matches (`GET /leads/:id/convert-preview`); the separate convert-to-contact/deal/quote endpoints were removed (they skipped the already-converted check)
 - ✅ Conversion status tracking
 - ⏳ UI: Convert buttons and status display
 
@@ -167,7 +186,7 @@ Infrastructure:
 - Tenant state is never set yet, so every invoice is treated as same-state (CGST+SGST); needs company settings (SET-01)
 - ✅ `migrate` script added (`apps/api/scripts/migrate.mjs`, tracked in `schema_migrations`). An existing local database needs `npm run migrate -w apps/api -- --baseline` once (with `MIGRATION_DATABASE_URL` set to the postgres superuser)
 - Fix analytics COLORS array (use design tokens instead of hardcoded hex)
-- UI: Add convert buttons in leads list
+- ✓ UI: Convert from the lead panel
 - UI: Product catalog page
 
 **Done when:** All migrations applied. Lead → Contact → Deal → Invoice workflow tested end-to-end. Browser test shows pipeline and payment recording.
@@ -201,6 +220,19 @@ Infrastructure:
 - Ctrl K search across people, deals, tasks, files and messages with PostgreSQL full-text search, respecting permissions, first results within 300 ms (COL-13).
 - File storage in S3 Mumbai, paths prefixed with `tenant_id`; backups copied to Hyderabad.
 
+**Done (14 Dec 2026):**
+- ✓ Messenger with direct and group chats, threads, @mentions, read receipts, unread counts, mute, edit and delete (COL-03). Chats are private to their members in RLS, so admins cannot read them (ADM-04).
+- ✓ Task from a chat message, linking back to it (TSK-06).
+- ✓ In-app notifications: task given to you, added to a task, mentions in tasks and chats, leads and deals given to you, added to a group (COL-12).
+- ✓ Ctrl K search across people, leads, contacts, companies, deals, tasks, invoices and messages, filtered by RLS (COL-13).
+- ✓ Migration `018_chat_notifications.sql`; isolation tests in `apps/api/test/collab-isolation.spec.ts`.
+
+**Remaining:**
+- Socket.IO push: the screens poll every 4 to 20 seconds today, so delivery is not yet within 1 second.
+- Live board updates when someone else moves a card.
+- Files and voice notes (need S3), phone push and email digest (need providers), per-type mute settings.
+- Full-text search index if search slows down past 300 ms on large companies.
+
 **Done when:** two people in one company chat and see each other's board changes live, and a person in another company sees none of it.
 
 ### Phase 5 — Selling the product
@@ -225,6 +257,34 @@ Infrastructure:
 
 **Done when:** every launch-scope requirement in ARCHITECTURE.md meets its acceptance criterion in the PRD.
 
+## Business suite: Bitrix24 feature parity
+
+Added 14 Dec 2026 at the owner's request. Each row is a Bitrix24 area and an open-source product we study for how it does the job. Work goes one row at a time, top to bottom; a row is done only when it has a migration with `tenant_id` and RLS, an isolation test, all six screen states, design tokens only, PRD IDs cited, and this table updated.
+
+**How we use each repo.** ARCHITECTURE.md decision 1 rules out GPL and AGPL duties, so we never copy code from those repos. We read them for data models and workflows and write our own code ("pattern only"). Where the product is a separate program we can run beside ours without linking it into our code (Jitsi, FreeSWITCH), "run beside" means we deploy it as its own container and talk to it over its API. Licences were checked against each repo's LICENSE file on 14 Dec 2026.
+
+| # | Area | Reference repo | Licence | How we use it | PRD IDs | Status |
+|---|---|---|---|---|---|---|
+| 1 | CRM: leads, deals, contacts | [espocrm/espocrm](https://github.com/espocrm/espocrm) | AGPL-3.0 | Pattern only | CRM-01, 03 to 09, 11, 17 | Done 15 Dec 2026: convert with reuse of existing records, record links, duplicate warnings, related records, saved views, lead board, deal list and bulk actions, stage rules on convert. Clicked through in a real browser (saved views, columns, board drag and keyboard move, bulk stage skip, required close date on convert). Missing: the no-access and limit-reached states, which wait on ADM-05. CRM-13 inbox waits for the WhatsApp and email providers |
+| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to 06 (done), TSK-07, 09, 10, 11, 12 | Tasks and Kanban done; dependencies and Gantt (TSK-09), recurring tasks (TSK-07), time on tasks (TSK-11) next |
+| 3 | HR and time tracking | [ever-co/gauzy](https://github.com/ever-co/gauzy) | AGPL-3.0 | Pattern only | HR-01 to 07, ADM-07 | Not started |
+| 4 | Team chat | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat) | MIT (except `ee/` folders) | Pattern only | COL-01 to 04, 10, 12 | Messenger built; Socket.IO, files, voice notes, feed next. Files wait for storage (row 11) |
+| 5 | Video meetings | [jitsi/jitsi-meet](https://github.com/jitsi/jitsi-meet) | Apache-2.0 | Run beside: our own Jitsi container, rooms opened from calendar, chat and deals | COL-05 | Not started |
+| 6 | Knowledge base | [BookStackApp/BookStack](https://github.com/BookStackApp/BookStack) | MIT | Pattern only | COL-11 | Not started |
+| 7 | Online store | [odoo/odoo](https://github.com/odoo/odoo) (website_sale) | LGPL-3.0 | Pattern only | SITE-03 (P2) | Not started. Paid orders need the payment gateway decision |
+| 8 | Marketing automation | odoo/odoo (marketing_automation is Odoo Enterprise, not in this repo) | LGPL-3.0 for the open modules | Pattern only, from the open mass_mailing module | CRM-16 | Not started. Sending needs the email, SMS and WhatsApp provider decisions |
+| 9 | Accounting and invoicing | [frappe/erpnext](https://github.com/frappe/erpnext) | GPL-3.0 | Pattern only | CRM-11 (done), CRM-12, Tally sync | GST invoices done. PRD rules out full accounting in year one ("we sync with Tally"); see Open decisions |
+| 10 | Inventory and warehouse | frappe/erpnext (Stock) | GPL-3.0 | Pattern only | CRM-10; inventory add-on in pricing | Not started. PRD rules out full warehouse management in year one; simple stock (CRM-10) first |
+| 11 | Files and sharing | [nextcloud/server](https://github.com/nextcloud/server) | AGPL-3.0 | Pattern only | COL-08, COL-09 (P2) | Not started. Needs file storage: S3 on cloud, or a local disk or MinIO volume onsite |
+| 12 | Workflow automation | [n8n-io/n8n](https://github.com/n8n-io/n8n) | Sustainable Use License (not open source; no reselling it as a service) | Pattern only. Never bundle or host n8n for customers | HR-08, HR-09, HR-10, ADM-14 | Not started |
+| 13 | Helpdesk | [zammad/zammad](https://github.com/zammad/zammad) | AGPL-3.0 | Pattern only | CRM-13 (inbox); tickets not in PRD | Not started. Email and WhatsApp channels need provider decisions |
+| 14 | Telephony and call center | [signalwire/freeswitch](https://github.com/signalwire/freeswitch) | MPL-1.1 | Run beside, or a cloud provider (Exotel, Knowlarity, MyOperator) as the PRD names | CRM-15 | Not started. Needs a decision between our own FreeSWITCH and a cloud provider |
+| 15 | Website builder | odoo/odoo (website) | LGPL-3.0 | Pattern only | SITE-01 (landing pages), SITE-02 (P2) | Not started |
+
+The OpenProject link in the request (`opnproject/opnproject`) does not exist; the real repository is `opf/openproject`, and Ever Gauzy now lives at `ever-co/gauzy`.
+
+Anything a row needs from an outside provider (email, SMS, WhatsApp, payment gateway, phone provider) is built up to the provider boundary and marked "blocked on provider" here. We do not ship screens that pretend to send or charge.
+
 ## After launch
 
 Kept in the PRD with their IDs, built after the first paying customers: WhatsApp and email inbox (CRM-13), feed (COL-01), calendar (COL-06), drive (COL-08), people directory (HR-01), clock-in and top-bar timer (HR-03), native mobile apps (MOB-01 to MOB-05), WhatsApp Business Platform, and the P1 items in each area.
@@ -234,6 +294,7 @@ The sidebar already shows some of these (Feed, Calendar, Drive, the "Working · 
 ## Open decisions
 
 - ✓ ~~Where the backend lives~~ → apps/api in a monorepo (decided 3 Dec 2026)
+- Business suite rows (14 Dec 2026): the owner asked for all 15 areas "ready to deploy onsite". Three PRD lines conflict and need the owner's call: the PRD rules out on-premise or self-hosted editions, full accounting (Tally sync instead) and full warehouse management in year one, and ARCHITECTURE.md's launch scope does not include most of these rows. Until decided, the rows are built after the launch-scope items, in table order, and onsite deployment uses `deploy/docker-compose.yml`.
 - Payment gateway provider (Razorpay, Cashfree or another) and GST service provider.
 - Email, SMS and push providers.
 - PostgreSQL vs. TypeORM vs. Drizzle vs. plain SQL (currently using plain `pg` + SQL migrations; decided vs. ORM for maximum control over RLS policies).
