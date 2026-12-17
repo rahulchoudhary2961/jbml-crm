@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { requireAdmin } from '../common/admin.js';
+import { requireRight, type Right } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { CustomFieldsService } from './custom-fields.service.js';
 
@@ -11,7 +11,7 @@ export class CustomFieldsController {
   constructor(private fields: CustomFieldsService, private db: DatabaseService) {}
 
   private ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
-  private admin = (req: any, what: string) => requireAdmin(this.db, req, what);
+  private admin = (req: any, what: string, right: Right = 'fields') => requireRight(this.db, req, right, what);
 
   @Get()
   async list(@NestRequest() req: any, @Query('entity') entity?: string, @Query('manage') manage?: string) {
@@ -55,7 +55,7 @@ export class CustomFieldsController {
 
   @Delete(':id')
   async remove(@NestRequest() req: any, @Param('id') id: string) {
-    await this.admin(req, 'delete custom fields');
+    await this.admin(req, 'delete custom fields', 'delete_fields');
     return this.fields.remove(this.ctx(req), id);
   }
 }

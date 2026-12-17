@@ -199,17 +199,17 @@ export class AssignmentRulesService {
         }, client);
       }
       return { lead_id: leadId, assigned_to_user_id: assignedUserId, rule: ruleName };
-    }, { tenantId });
+    }, { tenantId, system: true });
   }
 
   /** Runs the rules for every lead that has no owner yet (after an import). */
   async assignUnowned(tenantId: string) {
-    const hasRules = await this.db.query(`SELECT 1 FROM assignment_rules WHERE is_active LIMIT 1`, [], { tenantId });
+    const hasRules = await this.db.query(`SELECT 1 FROM assignment_rules WHERE is_active LIMIT 1`, [], { tenantId, system: true });
     if (hasRules.rows.length === 0) return { assigned: 0 };
     const leads = await this.db.query(
       `SELECT id, source FROM leads WHERE owner_id IS NULL ORDER BY created_at LIMIT 5000`,
       [],
-      { tenantId }
+      { tenantId, system: true }
     );
     let assigned = 0;
     for (const l of leads.rows) {

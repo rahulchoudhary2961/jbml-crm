@@ -2,6 +2,8 @@ import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Requ
 import { DealsService } from './deals.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
+import { requireRight } from '../common/access.js';
+import { DatabaseService } from '../database/database.service.js';
 
 const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
 
@@ -9,7 +11,7 @@ const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userI
 @Controller('deals')
 @UseGuards(AuthGuard)
 export class DealsController {
-  constructor(private deals: DealsService) {}
+  constructor(private deals: DealsService, private db: DatabaseService) {}
 
   @Get('pipelines')
   async getPipelines(@NestRequest() req: any) {
@@ -18,6 +20,7 @@ export class DealsController {
 
   @Post('pipelines')
   async createPipeline(@NestRequest() req: any, @Body() body: any) {
+    await requireRight(this.db, ctx(req), 'pipelines', 'add pipelines');
     return this.deals.createPipeline(ctx(req), body);
   }
 
@@ -28,16 +31,19 @@ export class DealsController {
 
   @Put('pipelines/:pipelineId')
   async updatePipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
+    await requireRight(this.db, ctx(req), 'pipelines', 'change pipelines');
     return this.deals.updatePipeline(ctx(req), pipelineId, body);
   }
 
   @Delete('pipelines/:pipelineId')
   async deletePipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string) {
+    await requireRight(this.db, ctx(req), 'pipelines', 'delete pipelines');
     return this.deals.deletePipeline(ctx(req), pipelineId);
   }
 
   @Put('pipelines/:pipelineId/stages')
   async saveStages(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
+    await requireRight(this.db, ctx(req), 'stages', 'change pipeline stages');
     return this.deals.saveStages(ctx(req), pipelineId, body);
   }
 

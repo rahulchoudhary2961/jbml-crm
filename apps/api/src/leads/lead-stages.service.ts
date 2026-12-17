@@ -3,6 +3,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
+import { companyWide } from '../common/access.js';
 
 export type LeadStage = {
   code: string;
@@ -80,6 +81,7 @@ export class LeadStagesService {
     await this.db.transaction(async (client) => {
       // Leads in the recycle bin still sit in a stage: they move with the rest, or the stage could not be removed.
       await showDeleted(client);
+      await companyWide(client);
       const existing = new Map<string, LeadStage>(
         (await client.query(`SELECT code, name, position, semantic, required_fields, is_system, color FROM lead_stages FOR UPDATE`)).rows.map((s: LeadStage) => [s.code, s])
       );

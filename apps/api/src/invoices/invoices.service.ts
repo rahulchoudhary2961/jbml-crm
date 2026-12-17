@@ -4,6 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { GST_STATES } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
+import { asSystem, requireCan, withCompanyWide } from '../common/access.js';
 
 export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue', 'cancelled'] as const;
 
@@ -63,10 +64,13 @@ export class InvoicesService {
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${tenantId}:${financialYear}:${type}`]);
     // A quote in the recycle bin keeps its number until it is purged, so it counts here (the number is unique).
     await showDeleted(client);
-    const result = await client.query(
-      `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
-       FROM invoices WHERE financial_year = $1 AND invoice_type = $2`,
-      [financialYear, type]
+    // Every number in the company counts, not only the ones this person can see.
+    const result = await withCompanyWide(client, () =>
+      client.query(
+        `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
+         FROM invoices WHERE financial_year = $1 AND invoice_type = $2`,
+        [financialYear, type]
+      )
     );
     const nextNum = (result.rows[0]?.max_num || 0) + 1;
     return `${type === 'quote' ? 'Q/' : ''}${financialYear}/${String(nextNum).padStart(5, '0')}`;
@@ -129,7 +133,7 @@ export class InvoicesService {
 
   async createInvoice(tenantId: string, data: NewInvoice, userId?: string) {
     const id = await this.db.transaction((client) => this.insertInvoice(client, tenantId, data, userId), { tenantId });
-    return this.getInvoice(tenantId, id);
+    return asSystem(() => this.getInvoice(tenantId, id));
   }
 
   /** Creates a numbered quote or invoice inside the caller's transaction and returns its id. */
@@ -139,6 +143,7 @@ export class InvoicesService {
     const dueDate = cleanDate(data.due_date, 'Due date');
     if (dueDate && dueDate < invoiceDate) throw new BadRequestException('The due date is before the invoice date');
     const financialYear = this.getCurrentFinancialYear();
+    await requireCan(this.db, { tenantId, userId }, data.invoice_type, 'add');
 
     if (data.deal_id && (await client.query(`SELECT 1 FROM deals WHERE id = $1`, [data.deal_id])).rows.length === 0) {
       throw new BadRequestException('That deal does not exist');
@@ -153,7 +158,7 @@ export class InvoicesService {
     const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
     // A quote and an invoice have their own custom fields; those required on every save must be filled (ADM-13).
     const customClean = await this.cf.clean({ tenantId, userId }, data.invoice_type, data.custom ?? undefined, { enforce: true, q: client });
-    const r = await client.query(
+    const r = await withCompanyWide(client, () => client.query(
       `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
                              due_date, place_of_supply, notes, terms_conditions, owner_id, status,
                              bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom)
@@ -165,7 +170,7 @@ export class InvoicesService {
         bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
         JSON.stringify(customClean.custom),
       ]
-    );
+    ));
     return r.rows[0].id as string;
   }
 
@@ -283,7 +288,7 @@ export class InvoicesService {
   async getLineItems(tenantId: string, invoiceId: string) {
     const result = await this.db.query(
       `SELECT id, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit
-       FROM invoice_line_items WHERE invoice_id = $1 ORDER BY position, created_at`,
+       FROM invoice_line_items WHERE invoice_id = $1 AND EXISTS (SELECT 1 FROM invoices WHERE id = $1) ORDER BY position, created_at`,
       [invoiceId],
       { tenantId }
     );

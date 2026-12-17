@@ -1,5 +1,6 @@
 'use client';
 
+import { can, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -151,6 +152,7 @@ export function LeadsView() {
 
 /** The list itself. The server filters, sorts and pages. */
 function LeadsScreen() {
+  const access = useAccess();
   const params = useSearchParams();
   const { stages, manual, name: stageName, tone: stageTone } = useStages();
   const [moveDialog, setMoveDialog] = useState<{ lead: Lead; stage: LeadStage } | null>(null);
@@ -493,17 +495,21 @@ function LeadsScreen() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>
-          <Button onClick={() => void exportCsv()} disabled={total === 0}>
-            Export
-          </Button>
+          {can(access, 'lead', 'import') && <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>}
+          {can(access, 'lead', 'export') && (
+            <Button onClick={() => void exportCsv()} disabled={total === 0}>
+              Export
+            </Button>
+          )}
           <Button onClick={() => setFormsOpen(true)}>Lead forms</Button>
           <Link href="/settings/assignment" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Assignment rules
           </Link>
-          <Button variant="primary" onClick={() => setNewOpen(true)}>
-            New lead
-          </Button>
+          {can(access, 'lead', 'add') && (
+            <Button variant="primary" onClick={() => setNewOpen(true)}>
+              New lead
+            </Button>
+          )}
         </div>
       </div>
 

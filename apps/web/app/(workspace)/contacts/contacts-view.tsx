@@ -1,5 +1,6 @@
 'use client';
 
+import { can, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -67,6 +68,7 @@ const initials = (c: Contact) => `${c.first_name[0] ?? ''}${c.last_name?.[0] ?? 
 
 /** Contacts and companies (CRM-08). */
 export function ContactsView() {
+  const access = useAccess();
   const params = useSearchParams();
   const [tab, setTab] = useState<'people' | 'companies'>(params.get('company') ? 'companies' : 'people');
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -172,14 +174,18 @@ export function ContactsView() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => setImportOpen(true)}>Import</Button>
-          <Button onClick={() => void exportCsv()} disabled={(tab === 'people' ? people : orgs).length === 0}>
-            Export
-          </Button>
-          <Button onClick={() => setEditing({ type: 'company' })}>New company</Button>
-          <Button variant="primary" onClick={() => setEditing({ type: 'person' })}>
-            New contact
-          </Button>
+          {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
+          {can(access, tab === 'people' ? 'contact' : 'company', 'export') && (
+            <Button onClick={() => void exportCsv()} disabled={(tab === 'people' ? people : orgs).length === 0}>
+              Export
+            </Button>
+          )}
+          {can(access, 'company', 'add') && <Button onClick={() => setEditing({ type: 'company' })}>New company</Button>}
+          {can(access, 'contact', 'add') && (
+            <Button variant="primary" onClick={() => setEditing({ type: 'person' })}>
+              New contact
+            </Button>
+          )}
         </div>
       </div>
 

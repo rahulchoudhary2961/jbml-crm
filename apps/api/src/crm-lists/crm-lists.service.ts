@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
+import { companyWide } from '../common/access.js';
 
 /** The dropdown lists a company edits (CRM-27), and the record fields that store each one's value. */
 export const LISTS = {
@@ -72,6 +73,7 @@ export class CrmListsService {
     await this.db.transaction(async (client) => {
       // A rename reaches records in the recycle bin too, so a restored record is not left with the old name.
       await showDeleted(client);
+      await companyWide(client);
       const existing = new Map<string, { id: string; name: string; is_system: boolean }>(
         (await client.query(`SELECT id, name, is_system FROM crm_lists WHERE list = $1 FOR UPDATE`, [key])).rows.map((r: { id: string; name: string; is_system: boolean }) => [r.id, r])
       );

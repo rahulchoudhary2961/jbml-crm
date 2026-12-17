@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Put, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { requireAdmin } from '../common/admin.js';
+import { requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { CrmListsService } from './crm-lists.service.js';
 
@@ -17,7 +17,7 @@ export class CrmListsController {
 
   @Put(':list')
   async save(@NestRequest() req: any, @Param('list') list: string, @Body() body: any) {
-    await requireAdmin(this.db, req, 'change the dropdown lists');
+    await requireRight(this.db, req, 'crm_settings', 'change the dropdown lists');
     return this.lists.save({ tenantId: req.tenantId, userId: req.userId }, list, body);
   }
 }

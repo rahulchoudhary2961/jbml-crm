@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { requireAdmin } from '../common/admin.js';
+import { requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { FormLayoutsService } from './form-layouts.service.js';
 
@@ -18,7 +18,7 @@ export class FormLayoutsController {
 
   @Put('standard')
   async saveStandard(@NestRequest() req: any, @Body() body: any) {
-    await requireAdmin(this.db, req, 'change the company’s form layouts');
+    await requireRight(this.db, req, 'layout', 'change the company’s form layouts');
     return this.layouts.saveStandard(this.ctx(req), body);
   }
 
@@ -29,13 +29,13 @@ export class FormLayoutsController {
 
   @Put('settings')
   async settings(@NestRequest() req: any, @Body() body: { entity?: string; allow_personal?: boolean }) {
-    await requireAdmin(this.db, req, 'change the company’s form layouts');
+    await requireRight(this.db, req, 'layout', 'change the company’s form layouts');
     return this.layouts.setAllowPersonal(this.ctx(req), body?.entity, body?.allow_personal);
   }
 
   @Delete()
   async reset(@NestRequest() req: any, @Query('entity') entity: string, @Query('scope') scope: string, @Query('pipeline_id') pipelineId?: string) {
-    if (scope !== 'me') await requireAdmin(this.db, req, 'change the company’s form layouts');
+    if (scope !== 'me') await requireRight(this.db, req, 'layout', 'change the company’s form layouts');
     return this.layouts.reset(this.ctx(req), entity, pipelineId, scope === 'me' ? 'me' : 'standard');
   }
 }

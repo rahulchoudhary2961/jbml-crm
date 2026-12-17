@@ -65,12 +65,14 @@ describe('Tenant Isolation (RLS)', () => {
 
       // Create test leads in each tenant
       await adminClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantA]);
+      await adminClient.query("SELECT set_config('app.system', 'on', true)");
       await adminClient.query(
         'INSERT INTO leads (tenant_id, name) VALUES ($1, $2)',
         [tenantA, 'Lead in A']
       );
 
       await adminClient.query("SELECT set_config('app.tenant_id', $1, true)", [tenantB]);
+      await adminClient.query("SELECT set_config('app.system', 'on', true)");
       await adminClient.query(
         'INSERT INTO leads (tenant_id, name) VALUES ($1, $2)',
         [tenantB, 'Lead in B']
@@ -125,6 +127,7 @@ describe('Tenant Isolation (RLS)', () => {
     try {
       await client.query('BEGIN');
       await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantA]);
+      await client.query("SELECT set_config('app.system', 'on', true)");
 
       const result = await client.query('SELECT name FROM leads');
       const names = result.rows.map((r) => r.name);
@@ -143,6 +146,7 @@ describe('Tenant Isolation (RLS)', () => {
     try {
       await client.query('BEGIN');
       await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantB]);
+      await client.query("SELECT set_config('app.system', 'on', true)");
 
       const result = await client.query('SELECT name FROM leads');
       const names = result.rows.map((r) => r.name);
@@ -161,6 +165,7 @@ describe('Tenant Isolation (RLS)', () => {
     try {
       await client.query('BEGIN');
       await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantA]);
+      await client.query("SELECT set_config('app.system', 'on', true)");
 
       // Try to insert with tenantB (should fail due to RLS)
       try {

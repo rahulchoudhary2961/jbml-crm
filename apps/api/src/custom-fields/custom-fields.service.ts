@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
+import { companyWide } from '../common/access.js';
 
 /** The kinds of record a company can add fields to, and the table each one lives in (ADM-13). */
 export const ENTITIES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices' } as const;
@@ -198,6 +199,7 @@ export class CustomFieldsService {
     try {
       await this.db.transaction(async (client) => {
         await showDeleted(client);
+        await companyWide(client);
         await client.query(
           `UPDATE custom_fields SET label = $2, options = $3, required_stages = $4, visible_to = $5, tooltip = $6 WHERE id = $1`,
           [id, label, JSON.stringify(options), required, visible, tooltip]
@@ -239,6 +241,7 @@ export class CustomFieldsService {
     return this.db.transaction(async (client) => {
       // Records in the recycle bin lose the field's value too.
       await showDeleted(client);
+      await companyWide(client);
       const f = (await client.query(`SELECT entity, code, label FROM custom_fields WHERE id = $1 FOR UPDATE`, [id])).rows[0];
       if (!f) throw new NotFoundException('Field not found');
       const r = await client.query(`UPDATE ${ENTITIES[f.entity as Entity]} SET custom = custom - $1::text WHERE custom ? $1::text`, [f.code]);

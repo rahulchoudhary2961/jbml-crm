@@ -1,5 +1,8 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient, types } from 'pg';
+import { requestWho } from '../common/request-context.js';
+
+export type DbContext = { tenantId?: string; userId?: string; system?: boolean };
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
@@ -20,6 +23,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * Sets who is asking for this transaction. The person comes from the call, or else from the request being handled
+   * (only when it is for the same company). With no person at all (the public web form, timers, the assignment
+   * engine) the work is the system's and sees every record; roles (ADM-05) apply to people.
+   */
+  private async setContext(client: PoolClient, context?: DbContext) {
+    const tenantId = context?.tenantId;
+    const known = requestWho.getStore();
+    const userId = context?.userId ?? (known && known.tenantId === tenantId ? known.userId : undefined);
+    // One round trip, whatever is set.
+    const sets: string[] = [];
+    const values: string[] = [];
+    if (tenantId) sets.push(`set_config('app.tenant_id', $${values.push(tenantId)}, true)`);
+    if (userId) sets.push(`set_config('app.user_id', $${values.push(userId)}, true)`);
+    if (context?.system || !userId) sets.push("set_config('app.system', 'on', true)");
+    if (sets.length) await client.query(`SELECT ${sets.join(', ')}`, values);
+  }
+
   async onModuleDestroy() {
     await this.pool.end();
   }
@@ -31,25 +52,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async query(
     sql: string,
     params: any[] = [],
-    context?: { tenantId?: string; userId?: string }
+    context?: DbContext
   ) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
 
-      if (context?.tenantId) {
-        await client.query(
-          "SELECT set_config('app.tenant_id', $1, true)",
-          [context.tenantId]
-        );
-      }
-
-      if (context?.userId) {
-        await client.query(
-          "SELECT set_config('app.user_id', $1, true)",
-          [context.userId]
-        );
-      }
+      await this.setContext(client, context);
 
       const result = await client.query(sql, params);
       await client.query('COMMIT');
@@ -67,25 +76,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
    */
   async transaction<T>(
     fn: (client: PoolClient) => Promise<T>,
-    context?: { tenantId?: string; userId?: string }
+    context?: DbContext
   ): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
 
-      if (context?.tenantId) {
-        await client.query(
-          "SELECT set_config('app.tenant_id', $1, true)",
-          [context.tenantId]
-        );
-      }
-
-      if (context?.userId) {
-        await client.query(
-          "SELECT set_config('app.user_id', $1, true)",
-          [context.userId]
-        );
-      }
+      await this.setContext(client, context);
 
       const result = await fn(client);
       await client.query('COMMIT');

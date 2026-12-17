@@ -1,5 +1,6 @@
 'use client';
 
+import { can, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -26,6 +27,7 @@ type Tab = 'invoice' | 'quote';
 
 /** GST quotes and invoices (CRM-09, CRM-11). */
 export function InvoicesView() {
+  const access = useAccess();
   const router = useRouter();
   const params = useSearchParams();
   const [tab, setTab] = useState<Tab>(params.get('new') === 'quote' ? 'quote' : 'invoice');
@@ -133,9 +135,9 @@ export function InvoicesView() {
           <p className="text-base text-ink-500">GST quotes and invoices with WhatsApp, email and UPI payment links</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={exportCsv} disabled={shown.length === 0}>Export</Button>
-          <Button onClick={() => void create('quote')}>New quote</Button>
-          <Button variant="primary" onClick={() => void create('invoice')}>New invoice</Button>
+          {can(access, tab === 'quote' ? 'quote' : 'invoice', 'export') && <Button onClick={exportCsv} disabled={shown.length === 0}>Export</Button>}
+          {can(access, 'quote', 'add') && <Button onClick={() => void create('quote')}>New quote</Button>}
+          {can(access, 'invoice', 'add') && <Button variant="primary" onClick={() => void create('invoice')}>New invoice</Button>}
         </div>
       </div>
 

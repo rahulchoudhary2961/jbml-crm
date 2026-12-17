@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { LeadStagesService, leadRequiredMessage, missingLeadFields } from './lead-stages.service.js';
 import { cleanQuery, COUNTER_SQL, DUPLICATE_SQL, LEAD_COUNTERS, LEAD_TABS, orderSql, tabSql, whereSql } from './lead-query.js';
@@ -7,6 +7,7 @@ import { cleanStateCode } from '../common/gst.js';
 import { cleanPoints, mergePoints, type Point } from '../common/contact-points.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
+import { asSystem, lockInScope, requireCan, withCompanyWide } from '../common/access.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 
@@ -144,15 +145,19 @@ export class LeadsService {
     if (conditions.length === 0) return [];
 
     const exclude = excludeId ? ` AND id <> $${params.push(excludeId)}` : '';
+    // The whole company is checked, or a person who sees only their own leads would create duplicates of everyone else's...
     const result = await this.db.query(
       `SELECT id, name, email, phone, source, status, owner_id, created_at
        FROM leads
        WHERE tenant_id = $1 AND (${conditions.join(' OR ')})${exclude}
        ORDER BY created_at DESC`,
       params,
-      { tenantId }
+      { tenantId, system: true }
     );
-    return result.rows;
+    if (result.rows.length === 0) return result.rows;
+    // ...but what they are told about a lead outside their role is only that it exists, and who has it.
+    const seen = new Set((await this.db.query(`SELECT id FROM leads WHERE id = ANY($1::uuid[])`, [result.rows.map((r) => r.id)], { tenantId })).rows.map((r) => r.id as string));
+    return result.rows.map((r) => (seen.has(r.id) ? r : { id: r.id, name: 'A lead you cannot see', email: null, phone: null, source: null, status: r.status, owner_id: r.owner_id, created_at: r.created_at, hidden: true }));
   }
 
   async createLead(tenantId: string, data: LeadInput, creatorId?: string) {
@@ -187,6 +192,9 @@ export class LeadsService {
       company_name: data.company_name?.trim() || client.company?.name || undefined,
     };
 
+    // Adding needs a role that allows it; the rest is the system's work (the new lead may be given to someone else by a rule).
+    await requireCan(this.db, { tenantId, userId: creatorId }, 'lead', 'add');
+    const lead = await asSystem(async () => {
     const result = await this.db.query(
       `INSERT INTO leads (tenant_id, name, email, phone, phone_normalized, email_lower,
                           source, gstin, owner_id, assigned_at, notes, status, created_at,
@@ -241,7 +249,9 @@ export class LeadsService {
       }
     }
 
-    lead = (await this.getLead(tenantId, lead.id)) ?? lead;
+    return (await this.getLead(tenantId, lead.id)) ?? lead;
+    });
+    // The warning is for the person who added it, so it shows only what they may see.
     const duplicates = await this.getDuplicates(tenantId, undefined, undefined, gstin ?? undefined, lead.id, { phones: phones.map((p) => p.value), emails: emails.map((e) => e.value) });
     return { ...lead, duplicates };
   }
@@ -388,6 +398,8 @@ export class LeadsService {
     const others = [...new Set((Array.isArray(body?.merge_ids) ? body.merge_ids : []).filter((x) => typeof x === 'string' && x !== keepId))];
     if (!keepId || others.length === 0) throw new BadRequestException('Choose the lead to keep and at least one lead to merge into it');
     if (others.length > 20) throw new BadRequestException('Merge at most 20 leads at a time');
+    // Merging removes the other leads, so it needs the right to delete them.
+    await requireCan(this.db, ctx, 'lead', 'delete', 'You do not have permission to merge leads, because merging removes the others');
 
     return this.db.transaction(async (client) => {
       const rows = (await client.query(`SELECT * FROM leads WHERE id = ANY($1::uuid[]) FOR UPDATE`, [[keepId, ...others]])).rows;
@@ -434,14 +446,17 @@ export class LeadsService {
       for (const [k, v] of Object.entries(fill)) sets.push(`${k} = $${vals.push(v)}`);
       if ('owner_id' in fill) sets.push(`assigned_at = now()`);
       if ('status' in fill) sets.push(`status_updated_at = now()`);
-      if (sets.length) await client.query(`UPDATE leads SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, vals);
+      // The kept lead may take an owner from a merged one, so this runs company-wide (it was locked above under the person's scope).
+      if (sets.length) await withCompanyWide(client, () => client.query(`UPDATE leads SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, vals));
 
       await client.query(
         `UPDATE tasks SET related_id = $1, updated_at = now() WHERE related_type = 'lead' AND related_id = ANY($2::uuid[])`,
         [keepId, others]
       );
       await client.query(`UPDATE lead_activities SET lead_id = $1 WHERE lead_id = ANY($2::uuid[])`, [keepId, others]);
-      await client.query(`DELETE FROM leads WHERE id = ANY($1::uuid[])`, [others]);
+      // A lead the person may not delete stops the whole merge, so no history is left moved with the lead still there.
+      const removed = await client.query(`DELETE FROM leads WHERE id = ANY($1::uuid[]) RETURNING id`, [others]);
+      if (removed.rows.length !== others.length) throw new ForbiddenException('You do not have permission to delete one of these leads, so they cannot be merged');
       await logActivity(client, ctx, keepId, 'merged', {
         body: `Merged ${dupes.map((d) => d.name).join(', ')} into this lead${Object.keys(fill).length ? `; filled ${Object.keys(fill).map((k) => FIELD_LABEL[k] ?? k.replace('_id', '')).join(', ')}` : ''}.`,
       });
@@ -574,12 +589,14 @@ export class LeadsService {
     }
 
     if (fields.length === 0) return this.getLead(tenantId, leadId);
-    const result = await this.db.query(
-      `UPDATE leads SET ${fields.join(', ')}, updated_at = now() WHERE id = $1 RETURNING ${LEAD_COLUMNS}`,
-      values,
-      { tenantId }
-    );
-    const lead = result.rows[0] ? await this.getLead(tenantId, leadId) : null;
+    // The lead is locked under the person's own scope (they must see it and be allowed to edit it); the change itself then
+    // runs company-wide, since giving the lead to a colleague takes it out of the person's reach.
+    const changed = await this.db.transaction(async (client) => {
+      if ((await lockInScope(client, 'leads', [leadId])).length === 0) return false;
+      await withCompanyWide(client, () => client.query(`UPDATE leads SET ${fields.join(', ')}, updated_at = now() WHERE id = $1`, values));
+      return true;
+    }, { tenantId });
+    const lead = changed ? await asSystem(() => this.getLead(tenantId, leadId)) : null;
     if (lead && before) await this.logChanges({ tenantId, userId: actorId }, before, lead, Object.keys(data), customChanged);
     if (lead && data.owner_id && actorId && data.owner_id !== actorId) {
       await this.notifications.notify({ tenantId, userId: actorId }, [data.owner_id], { type: 'lead_assigned', title: `Lead given to you: ${lead.name}`, link: `/leads?open=${lead.id}` });
@@ -660,7 +677,10 @@ export class LeadsService {
       case 'assign': {
         await this.assertActiveMember(tenantId, body.owner_id);
         const owner = body.owner_id || null;
-        result = await this.db.query(
+        // Only leads the person may edit are locked; they are then handed over company-wide (they leave the person's reach).
+        result = await this.db.transaction(async (client) => {
+          const mine = await lockInScope(client, 'leads', ids);
+          return withCompanyWide(client, () => client.query(
           `WITH old AS (SELECT id, owner_id FROM leads WHERE id = ANY($1::uuid[]) FOR UPDATE),
                 upd AS (UPDATE leads SET owner_id = $2, assigned_at = now(), assigned_rule = NULL, updated_at = now()
                         FROM old WHERE leads.id = old.id RETURNING leads.id, old.owner_id AS old_owner),
@@ -668,9 +688,9 @@ export class LeadsService {
                         SELECT $3, id, 'owner_change', old_owner::text, $2::text, $4 FROM upd
                         WHERE old_owner IS DISTINCT FROM $2::uuid)
            SELECT id FROM upd`,
-          [ids, owner, tenantId, actorId ?? null],
-          { tenantId }
-        );
+          [mine, owner, tenantId, actorId ?? null]
+          ));
+        }, { tenantId });
         if (owner && result.rows.length) {
           await this.notifications.notify({ tenantId, userId: actorId }, [owner], {
             type: 'lead_assigned',
@@ -763,6 +783,7 @@ export class LeadsService {
     body: { rows?: LeadInput[]; allowDuplicates?: boolean; source?: string },
     userId?: string
   ) {
+    await requireCan(this.db, { tenantId, userId }, 'lead', 'import', 'You do not have permission to import leads');
     const rows = Array.isArray(body?.rows) ? body.rows : [];
     if (rows.length === 0) throw new BadRequestException('The file has no rows');
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');

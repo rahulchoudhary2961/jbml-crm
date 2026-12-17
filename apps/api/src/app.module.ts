@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { RequestContextInterceptor } from './common/request-context.js';
 import { createObserveModule } from '@nestjs/observe';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -18,6 +20,7 @@ import { AssignmentRulesModule } from './assignment-rules/assignment-rules.modul
 import { TasksModule } from './tasks/tasks.module.js';
 import { TeamModule } from './team/team.module.js';
 import { CollabModule } from './collab/collab.module.js';
+import { AccessModule } from './access/access.module.js';
 import { SavedViewsModule } from './views/saved-views.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -49,8 +52,9 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     TeamModule,
     CollabModule,
     SavedViewsModule,
+    AccessModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],
 })
 export class AppModule {}

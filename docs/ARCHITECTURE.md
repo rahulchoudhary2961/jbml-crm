@@ -36,6 +36,7 @@ One company must never see another company's data. With a shared database, these
 4. Cache keys, file paths in S3, search documents and background jobs all include the `tenant_id`.
 5. Automated isolation tests run on every release: create two companies and check that no API endpoint, search, export or report returns the other company's records. A failing test blocks the release.
 6. A very large customer can later be moved to its own database with the same schema, without code changes.
+7. Who may see or change a record (roles, ADM-05) is also enforced in Postgres: restrictive row-level policies call `crm_level(kind, action)`, which reads the person's roles live. Every list, count, search, board and report goes through those tables, so none can miss a rule. The API remembers the signed-in person for the whole request and the database layer sets `app.user_id` from it, so even queries that pass only the company run as that person. Work that belongs to the system (the public web form, timers, the assignment engine, number sequences, a hand-over that takes a record out of the person's reach) runs with `app.system = on` and sees the whole company. The API sets that flag itself when a call has no person, which today is only the unauthenticated web-form entry point and the purge timer: every signed-in request carries its person. Raw SQL with neither a person nor the flag sees nothing. A new entry point that runs work outside a request must pass the person or `system: true` on purpose.
 
 ## Launch scope
 

@@ -4,6 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
+import { asSystem, companyWide, requireCan, withCompanyWide } from '../common/access.js';
 import { CustomFieldsService, requiredLabels } from '../custom-fields/custom-fields.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
@@ -159,6 +160,7 @@ export class DealsService {
     return this.db.transaction(async (client) => {
       // Deals in the recycle bin still belong to the pipeline, so they count too.
       await showDeleted(client);
+      await companyWide(client);
       const deals = await client.query(`SELECT count(*) FILTER (WHERE deleted_at IS NULL)::int AS live, count(*) FILTER (WHERE deleted_at IS NOT NULL)::int AS binned FROM deals WHERE pipeline_id = $1`, [pipelineId]);
       if (deals.rows[0].live > 0) throw new BadRequestException('Move or delete the deals in this pipeline first');
       if (deals.rows[0].binned > 0) throw new BadRequestException(`${deals.rows[0].binned} deal${deals.rows[0].binned === 1 ? ' is' : 's are'} in the recycle bin and still belong to this pipeline. Restore or permanently delete ${deals.rows[0].binned === 1 ? 'it' : 'them'} first.`);
@@ -185,6 +187,7 @@ export class DealsService {
     await this.db.transaction(async (client) => {
       // Deals in the recycle bin move out of a removed stage with the others.
       await showDeleted(client);
+      await companyWide(client);
       await this.assertVisible(client, 'pipelines', pipelineId, 'pipeline');
       const existing = (await client.query(`SELECT id FROM pipeline_stages WHERE pipeline_id = $1`, [pipelineId])).rows.map((r) => r.id as string);
       const keep: string[] = [];
@@ -249,6 +252,7 @@ export class DealsService {
     if (!data.pipeline_id) throw new BadRequestException('pipeline_id is required');
     const value = cleanValue(data.value);
     const close = cleanDate(data.expected_close_date);
+    await requireCan(this.db, ctx, 'deal', 'add');
     return this.db
       .transaction(async (client) => {
         await this.assertVisible(client, 'pipelines', data.pipeline_id, 'pipeline');
@@ -268,7 +272,8 @@ export class DealsService {
         // Custom fields: checked, and those required on every save or at this stage must be filled (ADM-13).
         const customClean = await this.cf.clean(ctx, 'deal', data.custom ?? undefined, { enforce: true, stageKey: stage.id, q: client });
         await this.checkRequired(client, stage.id, { value, expected_close_date: close, contact_id: data.contact_id ?? null, owner_id: owner, custom: customClean.custom }, ctx);
-        const r = await client.query(
+        // The person may give the deal to someone else, so the new row is written company-wide (the add right was checked above).
+        const r = await withCompanyWide(client, () => client.query(
           `INSERT INTO deals (tenant_id, name, description, pipeline_id, stage_id, value, win_probability, owner_id,
                               expected_close_date, contact_id, company_id, source, deal_type, status, custom)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open', $14) RETURNING id`,
@@ -279,11 +284,12 @@ export class DealsService {
             data.deal_type?.trim().slice(0, 50) || null,
             JSON.stringify(customClean.custom),
           ]
-        );
+        ));
         await this.log(client, ctx, r.rows[0].id, 'created', null, name);
         return r.rows[0].id as string;
       }, ctx)
-      .then((id) => this.getDeal(ctx.tenantId, id));
+      // What the person just created is shown back to them even if they gave it to someone else.
+      .then((id) => asSystem(() => this.getDeal(ctx.tenantId, id)));
   }
 
   async getDeal(tenantId: string, dealId: string) {
@@ -394,7 +400,8 @@ export class DealsService {
         if (changed.length === 0) return dealId;
         const sets = changed.map(([k], i) => `${k} = $${i + 2}`);
         if (changed.some(([k]) => k === 'status')) sets.push('status_updated_at = now()');
-        await client.query(`UPDATE deals SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, [dealId, ...changed.map(([, v]) => v)]);
+        // The deal was locked above under the person's scope; the change may hand it to a colleague, so it runs company-wide.
+        await withCompanyWide(client, () => client.query(`UPDATE deals SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, [dealId, ...changed.map(([, v]) => v)]));
 
         // Every change is logged (CRM-06 "Every move is logged").
         const typeOf: Record<string, string> = {
@@ -410,7 +417,7 @@ export class DealsService {
         if (customChanged.length) await this.log(client, ctx, dealId, 'fields_change', null, null, customChanged.join(', '));
         return dealId;
       }, ctx)
-      .then((id) => this.getDeal(ctx.tenantId, id));
+      .then((id) => asSystem(() => this.getDeal(ctx.tenantId, id)));
   }
 
   /** A note or a logged call, meeting, email or WhatsApp message on the timeline. */
@@ -468,7 +475,8 @@ export class DealsService {
         const owner = body.owner_id || null;
         await this.assertActive(client, owner);
         const change = deals.filter((d) => d.owner_id !== owner);
-        await client.query(`UPDATE deals SET owner_id = $2, updated_at = now() WHERE id = ANY($1::uuid[])`, [change.map((d) => d.id), owner]);
+        // These deals were locked above under the person's scope; handing them over takes them out of reach.
+        await withCompanyWide(client, () => client.query(`UPDATE deals SET owner_id = $2, updated_at = now() WHERE id = ANY($1::uuid[])`, [change.map((d) => d.id), owner]));
         await logMany('owner_change', change.map((d) => ({ id: d.id, old: d.owner_id })), owner);
         if (owner && owner !== ctx.userId && change.length) {
           await this.notifications.notify(

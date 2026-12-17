@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { AssignmentRulesService } from './assignment-rules.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { requireAdmin } from '../common/admin.js';
+import { requireRight } from '../common/access.js';
 import { found } from '../common/db-helpers.js';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -26,7 +26,7 @@ export class AssignmentRulesController {
 
   /** Only the owner and admins change who gets leads. */
   private async requireAdmin(req: any) {
-    await requireAdmin(this.db, req, 'change assignment rules');
+    await requireRight(this.db, req, 'automation', 'change assignment rules');
   }
 
   @Post('apply-unassigned')

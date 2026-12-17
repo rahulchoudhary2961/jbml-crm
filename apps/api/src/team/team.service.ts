@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { createHash, randomBytes } from 'crypto';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
+import { companyWide } from '../common/access.js';
 import { pgToHttp } from '../common/db-helpers.js';
 import { AuthService } from '../auth/auth.service.js';
 import { initialsOf, nameFromEmail } from '../tasks/people.service.js';
@@ -215,6 +216,7 @@ export class TeamService {
         await client.query('SELECT team_update_member($1, $2, $3)', [userId, role, status]);
         // A leaver's work is handed over, including leads in the recycle bin.
         await showDeleted(client);
+        await companyWide(client);
         if (status === 'deactivated' && body.reassign_to) {
           const to = await client.query(
             `SELECT 1 FROM tenant_members() WHERE id = $1 AND status = 'active'`,

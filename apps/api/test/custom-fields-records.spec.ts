@@ -153,11 +153,11 @@ describe('Custom fields on records', () => {
 
     // Convert: values go to fields of the same name and type; the rest are named, and an admin can create them.
     const contactBudget = await field('contact', 'Budget', 'money');
-    const lead = await leads.createLead(tenantA, { name: 'Conv Cust', company_name: 'Conv Co', phone: '9777000009', custom: { [budget.code]: 500000, [region.code]: 'West', [grade.code]: grade.options[0].code } }, ann);
+    const lead = await leads.createLead(tenantA, { name: 'Conv Cust', company_name: 'Conv Co', phone: '9777000009', owner_id: ajay, custom: { [budget.code]: 500000, [region.code]: 'West', [grade.code]: grade.options[0].code } }, ann);
     const preview = await conversion.preview(tenantA, lead.id, ann);
     expect(preview.custom_unmatched.contact.sort()).toEqual(['Grade', 'Territory']);
     expect(preview.custom_unmatched.company.sort()).toEqual(['Budget', 'Grade', 'Territory']);
-    await expect(conversion.convertLead(A(ajay), lead.id, { skip_duplicate_check: true, create_deal: false, create_custom_fields: true })).rejects.toThrow(/Only the owner or an admin can create custom fields/);
+    await expect(conversion.convertLead(A(ajay), lead.id, { skip_duplicate_check: true, create_deal: false, create_custom_fields: true })).rejects.toThrow(/permission to create custom fields/);
     const r = await conversion.convertLead(A(), lead.id, { skip_duplicate_check: true, create_deal: false });
     const contact = await contacts.getContact(tenantA, r.contact!.id);
     expect(contact.custom).toEqual({ [contactBudget.code]: 500000 });

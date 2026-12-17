@@ -5,11 +5,12 @@ import { cleanStateCode } from '../common/gst.js';
 import { cleanPoints, type Point } from '../common/contact-points.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
+import { requireCan } from '../common/access.js';
 
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
                  p.phone_normalized, p.title, p.department, p.billing_address, p.shipping_address, p.is_primary,
                  p.state_code, p.created_at, p.contact_type, p.salutation, p.source, p.source_description, p.visible_to_all,
-                 p.phones, p.emails, p.custom, c.name AS company_name`;
+                 p.phones, p.emails, p.custom, p.owner_id, c.name AS company_name`;
 
 type ContactInput = {
   company_id?: string | null;
@@ -111,6 +112,7 @@ export class ContactsService {
   }
 
   async createContact(tenantId: string, data: ContactInput, userId?: string) {
+    await requireCan(this.db, { tenantId, userId }, 'contact', 'add');
     const first = String(data?.first_name ?? '').trim();
     if (!first) throw new BadRequestException('First name is required');
     // Every phone and email is checked; the single phone and email still work as the primary entry.
@@ -289,6 +291,7 @@ export class ContactsService {
     tenantId: string,
     body: { rows?: { name?: string; first_name?: string; last_name?: string; email?: string; phone?: string; title?: string; company?: string }[] }
   ) {
+    await requireCan(this.db, { tenantId }, 'contact', 'import', 'You do not have permission to import contacts');
     const rows = Array.isArray(body?.rows) ? body.rows : [];
     if (rows.length === 0) throw new BadRequestException('The file has no rows');
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');

@@ -4,7 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { parseGstin } from '../common/gst.js';
 import { emailNorms, phoneNorms, type Point } from '../common/contact-points.js';
-import { isAdmin } from '../common/admin.js';
+import { hasRight, requireCan } from '../common/access.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { missingRequired, requiredMessage } from '../deals/deals.service.js';
 
@@ -180,6 +180,10 @@ export class LeadConversionService {
       if (data.create_contact === false && data.create_deal === false && !data.contact_id && !data.company_id && !(companyName && data.create_company !== false)) {
         throw new BadRequestException('Choose at least one of contact, company or deal to create');
       }
+      // Converting adds records, so it needs the right to add each kind it creates (ADM-05).
+      if (data.create_contact !== false && !data.contact_id) await requireCan(this.db, ctx, 'contact', 'add');
+      if (!data.company_id && !data.contact_id && companyName && data.create_company !== false) await requireCan(this.db, ctx, 'company', 'add');
+      if (data.create_deal !== false) await requireCan(this.db, ctx, 'deal', 'add');
 
       // Like a duplicate check on save: stop and show what exists, unless the user chose.
       if (!data.skip_duplicate_check && !data.contact_id) {
@@ -195,8 +199,8 @@ export class LeadConversionService {
       }
 
       // The lead's custom fields follow it onto each new record, matched by name and type (ADM-13).
-      if (data.create_custom_fields && !(await isAdmin(this.db, ctx.tenantId, ctx.userId ?? ''))) {
-        throw new ForbiddenException('Only the owner or an admin can create custom fields');
+      if (data.create_custom_fields && !(await hasRight(this.db, ctx, 'fields'))) {
+        throw new ForbiddenException('You do not have permission to create custom fields. Ask the owner or an admin.');
       }
       const copyTo = async (to: 'contact' | 'company' | 'deal') =>
         JSON.stringify((await this.cf.copy(ctx, 'lead', to, (lead.custom ?? {}) as Record<string, unknown>, { create: !!data.create_custom_fields, q: client })).custom);

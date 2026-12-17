@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Put, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { requireAdmin } from '../common/admin.js';
+import { requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { LeadStagesService } from './lead-stages.service.js';
 
@@ -17,7 +17,7 @@ export class LeadStagesController {
 
   @Put()
   async save(@NestRequest() req: any, @Body() body: any) {
-    await requireAdmin(this.db, req, 'change lead stages');
+    await requireRight(this.db, req, 'stages', 'change lead stages');
     return this.stages.save({ tenantId: req.tenantId, userId: req.userId }, body);
   }
 }

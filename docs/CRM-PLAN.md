@@ -117,6 +117,34 @@ Built 16 Dec 2026, with tests on the real database and a browser check of each p
 - **Default roles:** Administrator, and Employee (own records only).
 - **Several roles:** the highest access level applies.
 
+## Phase 2: what is built and what is not
+
+Built 16 Dec 2026, with tests on the real database, a check over real HTTP requests and a browser check.
+
+**Built**
+- **Roles (ADM-05):** three starting roles per company: Administrator, Sales manager (everything) and Employee (own records only, the default). A person can hold several roles; the highest level wins. Owners and admins always reach everything. New custom roles are copies of any role. The PRD lists nine starting roles; the other six (accountant, HR manager and so on) belong to modules that are not built yet (ADM-06).
+- **Levels:** none, own, own and shared (records marked visible to everyone), all, for view, edit and delete on leads, deals, contacts, companies, quotes and invoices; add, import and export are yes or no.
+- **Enforced in the database:** restrictive row-level policies call `crm_level()`, so every list, count, search result, board, dashboard figure and API reply obeys the role, including queries written before roles existed. A record outside the role is a 404, not a 403, so it does not reveal that it exists. A role change applies on the next request (nothing is cached).
+- **Actions:** adding is checked on every create (lead, deal, contact, company, quote, invoice) and on each record a conversion creates; import is checked on lead and contact import; moving a record to the recycle bin needs the delete level on that record.
+- **Settings rights:** pipelines, stages, custom fields, delete custom fields, the standard layout, automation (assignment rules) and other CRM settings (dropdown lists) are each a yes-or-no right on a role. Owners and admins have them all. This closes the gap phase 1 left: deal pipelines and stages could be edited by any member.
+- **Handing over:** a person may give their own record to a colleague, in one record or in bulk, and cannot take or move anyone else's: the records are locked under the person's scope first, then the change runs on exactly those. Merging leads needs the delete level on the merged ones.
+- **History, lines and payments:** these have no role rule of their own; they are reachable only through the record, which a person must be allowed to see (tested for lead and deal history, notes, observers, quote lines and the related lists).
+- **Duplicates:** the warning checks the whole company but shows a person only that a lead outside their role exists and who has it.
+- **Company-wide work:** quote and invoice numbers, removing a stage or pipeline, renaming a dropdown value, deleting a custom field and handing over a leaver's work see the whole company whoever starts them.
+- **Screens:** Settings, Roles and permissions (a table of levels, the settings rights, who holds each role); Add, Import, Export and Edit pipeline buttons are hidden when the role does not allow them.
+- **Existing companies keep today's access:** their members were made Sales managers when this was installed. Only people invited from now on start as Employees. An owner changes anyone's role on the Roles page.
+
+**Not built in phase 2, and where it goes**
+- **Department level:** there are no departments yet (ADM-07). When they exist, a level between own and all is added.
+- **Permissions per deal pipeline, and per stage overrides** for leads, deals, quotes and invoices: roles apply to a kind of record everywhere. Planned with CRM-36 (pipelines, more).
+- **Edit as observer, move to stage, own form layout and manage-automation per record:** the role has no switch for these yet. Observers still follow the edit level; the personal layout follows the company setting from phase 1.
+- **Rights with no feature behind them yet:** see stage totals, sales plan, exceptions and full history are stored on a role but nothing checks them until the stage totals (CRM-32), sales plan and activity log (ADM-10) exist.
+- **Export:** lists are already limited to what the person may view, and the Export button follows the export switch. Export is still built in the browser from the loaded list, so the switch hides the button but the server cannot refuse it. A server-side export arrives with CRM-34 (server-side lists for every record).
+- **Who owns contacts and companies:** the owner is the person who created the record (existing ones belong to the company owner). There is no screen to change it yet, and "visible to everyone" has no toggle on deals, companies and quotes (it defaults to yes).
+- **Duplicate checks when converting** and in the contact and company forms warn only about records the person can see.
+- **Tasks:** roles for tasks and projects (also ADM-05) are not part of the CRM plan and are not built.
+- **Hydration warning (development):** pages that read the signed-in person from the shared cache (`useMe`) can log a React hydration warning, because the server renders "loading" and the browser may already hold the person. It shows on the new Roles page too, and on the existing settings pages. The fix is in `useMe`, not in this phase.
+
 ### Phase 3. Lead and deal work (14 wk)
 
 | ID | What | Pri | Wk | Done when |
@@ -127,7 +155,7 @@ Built 16 Dec 2026, with tests on the real database and a browser check of each p
 | CRM-33 | **Activities and Calendar views** for leads and deals. The Activities view groups records by next activity: overdue, today, this week, next week, later, none. The Calendar view places records on a date field | P1 | 1.5 | Moving a card in the Activities view changes the activity's deadline |
 | CRM-34 | **The same list on every record:** inline edit, server-side list, sort, timeline, bulk actions and saved views for deals, contacts, companies, quotes and invoices. Contacts and companies also get a "Dependencies" tab (all linked records) and an "include in export" flag. Plus the lead items still open: inline edit; value, created-by and modified-by filters; UTM fields; export all fields | P0 | 4 | Each list stays correct past 10,000 records |
 | CRM-35 | **Exceptions list:** phone numbers and emails (one per line, optional comment) that never create a lead or deal automatically from email or calls. As in Bitrix24, web forms and chats are not blocked, and replies to existing email threads are still logged. Entries are added from settings or from a record ("do not contact" also adds its phone number and email). The list can be searched and entries removed. Editing it is set by role | P1 | 1 | An email from a listed address creates no lead |
-| CRM-36 | **Pipelines, more:** copy a pipeline with its stages, permissions and layout. The default pipeline can't be deleted. A pipeline can't be deleted while it holds deals, including deals in the recycle bin. Tunnels are in phase 7 | P1 | 0.5 | A copied pipeline works with no further set-up |
+| CRM-36 | **Pipelines, more:** deal permissions set per pipeline on each role (the phase 2 gap; the Bitrix24 overview names it). Copy a pipeline with its stages, permissions and layout. The default pipeline can't be deleted. A pipeline can't be deleted while it holds deals, including deals in the recycle bin. Tunnels are in phase 7 | P1 | 0.5 | A copied pipeline works with no further set-up |
 | CRM-37 | **Recurring deals:** a deal template that creates a new deal on a schedule (every N days, weeks or months, from a start date, until an end date or a set number of runs) | P1 | 1 | The monthly deal appears on its date (IST), and a missed run is never created twice |
 | CRM-38 | **CRM mode:** with leads (classic), or without leads, where every enquiry becomes a deal with a contact or company. Switching keeps all data | P2 | 1 | In "without leads" mode a web form creates a deal and no lead |
 
@@ -137,7 +165,7 @@ Built 16 Dec 2026, with tests on the real database and a browser check of each p
 |---|---|---|---|---|
 | CRM-39 | **Quote and invoice stages:** configurable stages with won and lost, a board, and a deadline view. Create a quote or invoice from a deal, contact, company or list row, with client and products filled in. A deal's amount is its products' total unless it is set by hand | P0 | 1.5 | A quote made from a deal carries every product line and shows on the deal timeline |
 | extends CRM-09 | **Products on records:** products on leads, as well as on deals, quotes and invoices. Quantity, discount and tax per line, with a live total. Product table columns are set per user, and an admin can apply a layout to all. A setting allows product lines that aren't saved to the catalogue. Purchase price is hidden without permission | P0 | 1 | Totals match the PDF to the paisa |
-| CRM-40 | **Documents from templates:** pick a template on a deal, quote or invoice. The preview is filled from the record and company details, and can be edited before saving. Download as PDF or DOCX, print, or share a public link. Stamp and signature come from company details. Invoices get a UPI QR code. Each record lists its documents. Admins upload their own DOCX templates with merge fields. Copying the link works now; sending by email, SMS or WhatsApp waits on providers | P0 | 2.5 | The document lists every product line and the GST split, and shows on the timeline |
+| CRM-40 | **Documents from templates:** pick a template on a deal, quote or invoice. The preview is filled from the record and company details, and can be edited before saving. Download as PDF or DOCX, print, or share a public link. Stamp and signature come from company details. The template chooses which of the company's details and bank accounts to print (a company can have more than one). Invoices get a UPI QR code. Each record lists its documents. Admins upload their own DOCX templates with merge fields. Copying the link works now; sending by email, SMS or WhatsApp waits on providers | P0 | 2.5 | The document lists every product line and the GST split, and shows on the timeline |
 | CRM-41 | **Email templates** with merge fields (client name, company, deal amount in ₹), used by activities and automation | P1 | 0.5 | An empty merge field leaves no placeholder text |
 | CRM-42 | **Currencies and units:** INR is the base. Other currencies have an exchange rate, and reports convert to ₹. Units of measurement can be edited | P2 | 1 | A USD deal shows in reports at its ₹ value on its won date |
 
@@ -206,7 +234,8 @@ Runs on BullMQ, as ARCHITECTURE planned. Every job carries its tenant ID and is 
   - stop the remaining rules on one record.
 - **Stage and pipeline changes:** when a "Change stage" or "Change pipeline" rule moves a record, its remaining rules stop.
 - **On each record:** an Automation tab shows each rule as done, failed (with the reason), waiting, or not run.
-- **Who:** values can come from fields on the record, other records, constants and earlier rules' results. Changes are made as a chosen person.
+- **Who:** values can come from fields on the record, other records, constants and earlier rules' results. Changes are made as a chosen person ("change on behalf of"), and the record's history shows that person.
+- **Waiting rules:** "Wait for lead stage" and "Wait for deal stage" keep one waiting run per record. Bitrix24 warns that in a run started on every change, each change starts another waiting copy and they all fire together; we refuse a second copy instead.
 
 **Done when:**
 - A rule set for 1 day before the close date fires once, at the right IST time.
@@ -219,12 +248,12 @@ Runs on BullMQ, as ARCHITECTURE planned. Every job carries its tenant ID and is 
 |---|---|---|
 | Customer communication | – | Send email to customer (click tracking; uses the contact before the company) · Send SMS to customer (200 characters) · Send WhatsApp message (template) · Send a message to Open Channel · Make a call (spoken text or audio) · Invite customer to messenger |
 | Employee alerts | Add notification · Add comment to item · Add post (feed) · Create group chat · Add members to group chat · Send message to group chat · Send message to direct chat | Send email (to an employee) · Send SMS to employee |
-| Repeat sales | Create repeat lead (needs a client; usually delayed, e.g. 6 months) · Copy deal (option to copy the timeline) · Plan activity (all CRM-31 fields; complete automatically on stage change) | – |
-| Manage items | Modify item (append or replace multi-value fields) · Change observers (add, remove, replace) · Change responsible person (random, first available, in order; skip absent people; skip people who are off work). **If everyone is skipped, the owner stays and an admin is told**, rather than failing silently · Change stage · Change pipeline (deals only) · Delete item (goes to the recycle bin) · Create CRM item · Create using source (convert a lead; a quote or invoice from a deal) · Create contact for lead · End tasks created in chosen stages · Create task | – |
+| Repeat sales | Create repeat lead (needs a client; usually delayed, e.g. 6 months; lead name and owner) · Copy deal (name, default "<title> (Copy)"; target pipeline; first stage; owner; option to copy the timeline) · Plan activity (all CRM-31 fields; complete automatically on stage change). Bitrix24's separate "Schedule a call" and "Schedule a meeting" are Plan activity with the type preset to call or meeting, and also go on the owner's calendar | – |
+| Manage items | Modify item (append or replace multi-value fields) · Change observers (add, remove, replace) · Change responsible person (random, first available, in order; skip absent people; skip people who are off work). **If everyone is skipped, the owner stays and an admin is told**, rather than failing silently · Change stage · Change pipeline (deals only) · Delete item (goes to the recycle bin) · Create CRM item · Create using source (convert a lead, with the deal pipeline to use and "don't close the lead's activities after conversion"; a quote or invoice from a deal) · Add CRM event (a timeline entry of type information, phone call or email sent, with text and author) · Create contact for lead · End tasks created in chosen stages · Create task | – |
 | Customer information | Modify contact · Modify company (first linked one) · Add customer to exceptions (**keeps the record**, decision 3) · Modify details · Get details values | – |
 | Products (deals, quotes, invoices) | Add a product item (one per rule) · Copy or move product items · Get product item information · Delete product items | – |
 | Paperwork | Create document (wait for the PDF; stamp and signature; public link) | Submit document for signing (e-signature) |
-| Flow and data | Pause (a set time) · Wait for lead stage · Wait for deal stage · Get CRM data · Get CRM item information | – |
+| Flow and data | Pause (a set time) · Wait for lead stage · Wait for deal stage (one or more stages, or any final stage) · Get CRM data · Get CRM item information (first match of a filter) | Pause until the customer replies (needs an incoming channel) |
 | Payments | – | Create payment link (Razorpay) · Process automatic payment · Get payment information |
 | Ads | – | Add customer to Facebook audience · Add customer to Google Ads audience |
 | Custom record types (CRM-47) | Create SPA · Edit SPA item · Get SPA item information · Delete SPA | – |

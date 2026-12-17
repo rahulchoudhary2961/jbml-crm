@@ -1,5 +1,6 @@
 'use client';
 
+import { can, hasRight, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -38,6 +39,7 @@ const PAGE = 50;
 
 /** Deals: pipeline board and list with filters, saved views and bulk actions (CRM-03, CRM-06). */
 export function DealsView() {
+  const access = useAccess();
   const router = useRouter();
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
@@ -253,13 +255,17 @@ export function DealsView() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => void exportCsv()} disabled={shown.length === 0}>
-            Export
-          </Button>
-          <Button onClick={() => setEditStages(true)}>Edit pipeline</Button>
-          <Button variant="primary" onClick={() => setNewOpen(true)} disabled={!pipeline}>
-            New deal
-          </Button>
+          {can(access, 'deal', 'export') && (
+            <Button onClick={() => void exportCsv()} disabled={shown.length === 0}>
+              Export
+            </Button>
+          )}
+          {hasRight(access, 'stages') && <Button onClick={() => setEditStages(true)}>Edit pipeline</Button>}
+          {can(access, 'deal', 'add') && (
+            <Button variant="primary" onClick={() => setNewOpen(true)} disabled={!pipeline}>
+              New deal
+            </Button>
+          )}
         </div>
       </div>
 

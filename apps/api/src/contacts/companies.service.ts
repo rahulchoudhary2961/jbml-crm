@@ -3,9 +3,10 @@ import { DatabaseService } from '../database/database.service.js';
 import { cleanPan, cleanStateCode, parseGstin } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
+import { requireCan } from '../common/access.js';
 
 const COLUMNS = `id, name, gstin, pan, state_code, website, industry, employee_count, phone,
-                 billing_address, shipping_address, company_type, company_size, custom, created_at`;
+                 billing_address, shipping_address, company_type, company_size, custom, owner_id, visible_to_all, created_at`;
 const EDITABLE = ['name', 'gstin', 'pan', 'state_code', 'website', 'industry', 'employee_count', 'phone', 'billing_address', 'shipping_address', 'company_type', 'company_size'];
 
 type CompanyInput = Partial<{
@@ -76,6 +77,7 @@ export class CompaniesService {
   }
 
   async createCompany(tenantId: string, data: CompanyInput, userId?: string) {
+    await requireCan(this.db, { tenantId, userId }, 'company', 'add');
     const { custom, ...rest } = data ?? {};
     const fields = clean(rest, false);
     fields.custom = JSON.stringify((await this.cf.clean({ tenantId, userId }, 'company', custom, { enforce: true })).custom);
