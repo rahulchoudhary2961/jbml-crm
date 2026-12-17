@@ -294,6 +294,12 @@ function LeadsScreen() {
   // Roles that read everyone's leads can look at each person's counters; the others see their own.
   const seeEveryone = access?.levels.lead.read === 'all';
   const countersFor = data?.counters_for ?? me;
+  // Everyone's counters use the list's filters (but not the owner or the chip), so a cell is the list it opens.
+  const teamQuery = useMemo(() => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all' && !['owner', 'counter', 'sort', 'dir'].includes(k)) qs.set(k, v);
+    return qs.toString();
+  }, [filterParams]);
   useEffect(() => {
     const shown = cfs.filter((c) => c.type === 'record' && columns.includes(c.code));
     if (!shown.length) return;
@@ -637,7 +643,7 @@ function LeadsScreen() {
           );
         })}
       </div>
-      {seeEveryone && <TeamCounters version={data} onPick={(personId, c) => pickCounter(c, personId, true)} />}
+      {seeEveryone && <TeamCounters version={data} query={teamQuery} onPick={(personId, c) => pickCounter(c, personId, true)} />}
 
       <div className="flex flex-wrap items-center gap-2">
         <input type="search" aria-label="Search leads" placeholder="Search name, company, email, phone, GSTIN" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); setSelected(new Set()); setAllMatching(false); }} className={cn(field, 'min-w-56 flex-1')} />
@@ -2552,19 +2558,19 @@ interface PersonCounters {
 }
 
 /** Each person's counters side by side, for roles that read everyone's leads (CRM-32). Each number opens that person's list for that chip. */
-function TeamCounters({ version, onPick }: { version: unknown; onPick: (personId: string, counter: Counter) => void }) {
+function TeamCounters({ version, query, onPick }: { version: unknown; query: string; onPick: (personId: string, counter: Counter) => void }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<PersonCounters[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (!open) return;
-    api<{ people: PersonCounters[] }>('/leads/counters')
+    api<{ people: PersonCounters[] }>(`/leads/counters?${query}`)
       .then((d) => {
         setRows(d.people);
         setError(null);
       })
       .catch(setError);
-  }, [open, version]);
+  }, [open, version, query]);
   const cols: { id: Counter & keyof PersonCounters; label: string }[] = [
     { id: 'incoming', label: 'Incoming' },
     { id: 'current', label: 'Planned' },

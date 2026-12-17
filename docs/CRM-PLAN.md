@@ -190,7 +190,7 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 - **Limit:** a record holds at most 200 open activities (the "limit reached" state).
 - **Where:** a panel on a lead, a deal, a contact and a company. Quotes and invoices are supported by the API and the payment item, but have no panel yet.
 - **Not done:**
-  - **Calendar:** "add to calendar" is a stored flag. The Calendar view comes with CRM-33.
+  - **Calendar:** "add to calendar" is a stored flag. It takes effect with the personal calendar (COL-06), which is after launch. The Calendar view of CRM-33 is something else: it places records on a date field.
   - **Files:** attachments wait on file storage.
   - **Other channels:** reminders are in-app notifications only. Email, SMS and WhatsApp reminders wait on providers.
   - **Scheduler:** the 30-second timer runs inside the API and moves to the queue worker in phase 7.
@@ -219,6 +219,8 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
   - **Quotes and invoices:** no counters on them yet; they come with their stages (CRM-39).
   - **Clearing focus on opening:** opening a record does not take it out of focus; only the owner responding does.
   - **Lead board:** the lead board shows no "needs attention" badge yet (the list does).
+  - **Private-project tasks:** a record's stored summary counts every open task linked to it, whoever may see the task, so a task in a private project counts in the chips and the "1 to-do" badge for people who cannot open it. That the record has a to-do is visible; its title and details are not.
+  - **JIT:** the API turns JIT off in every transaction, not by a connection option, so a connection pooler cannot refuse it or mix sessions. The role setting in migration 044 is a backstop and cannot fail a deploy.
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 

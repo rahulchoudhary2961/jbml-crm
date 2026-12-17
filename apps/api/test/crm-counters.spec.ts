@@ -301,6 +301,27 @@ describe('Counters and focus', () => {
     expect(await stale()).toEqual([]);
   });
 
+  it('runs every query with JIT off', async () => {
+    expect((await db.query('SHOW jit', [], ctx(mia))).rows[0].jit).toBe('off');
+    expect(await db.transaction(async (c) => (await c.query('SHOW jit')).rows[0].jit, ctx(mia))).toBe('off');
+    expect((await db.queryNoContext('SHOW jit')).rows[0].jit).toBe('off');
+  });
+
+  it('shows everyone\'s counters for the same filters as the list, so a cell is the list it opens', async () => {
+    // Status "new" leaves out Raj's closed lead; the table and the filtered list must agree for each person and chip.
+    const table = (await as(mia, () => leads.countersByPerson(ctx(mia), { status: 'new' }))).people as Record<string, number | string>[];
+    expect(table.length).toBeGreaterThan(0);
+    for (const row of table) {
+      for (const c of ['incoming', 'current', 'overdue', 'idle']) {
+        const list = await page(mia, { owner: row.owner_id as string, status: 'new', counter: c });
+        expect(list.total, `${c} for ${row.name}`).toBe(row[c]);
+      }
+    }
+    // Without the filter the table counts at least as much.
+    const all = (await as(mia, () => leads.countersByPerson(ctx(mia), {}))).people as Record<string, number | string>[];
+    for (const row of table) expect(Number(all.find((a) => a.owner_id === row.owner_id)!.overdue)).toBeGreaterThanOrEqual(Number(row.overdue));
+  });
+
   it('answers every counter from the record\'s own columns, never by reading activities or tasks per record', async () => {
     // Measured at 10,000 leads and 20,000 activities: reading them per record took 0.6 to 1.7 s; the stored summary takes 60 ms.
     // Timing depends on the machine, so this checks the plan instead: no counter touches the source tables.

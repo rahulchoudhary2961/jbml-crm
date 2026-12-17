@@ -20,9 +20,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       max: 20,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 2000,
-      // PostgreSQL's just-in-time compiler is for long analytic queries. Here, every query carries row-level-security sub-plans, which
-      // push its estimated cost over the JIT threshold, and compiling them took 30 s for a query that runs in 0.4 s without it.
-      options: '-c jit=off',
     });
   }
 
@@ -41,7 +38,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (tenantId) sets.push(`set_config('app.tenant_id', $${values.push(tenantId)}, true)`);
     if (userId) sets.push(`set_config('app.user_id', $${values.push(userId)}, true)`);
     if (context?.system || !userId) sets.push("set_config('app.system', 'on', true)");
-    if (sets.length) await client.query(`SELECT ${sets.join(', ')}`, values);
+    // PostgreSQL's just-in-time compiler is for long analytic queries. Every query here carries row-level-security sub-plans, which
+    // push its estimated cost over the JIT threshold, and compiling them took 30 s for a query that runs in 0.4 s without it. Set per
+    // transaction, in the same round trip, because a connection pooler may refuse startup options or share one session between users.
+    sets.push("set_config('jit', 'off', true)");
+    await client.query(`SELECT ${sets.join(', ')}`, values);
   }
 
   async onModuleDestroy() {
@@ -104,6 +105,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async queryNoContext(sql: string, params: any[] = []) {
     const client = await this.pool.connect();
     try {
+      await client.query("SELECT set_config('jit', 'off', false)");
       return await client.query(sql, params);
     } finally {
       client.release();
