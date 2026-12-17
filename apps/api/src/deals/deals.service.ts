@@ -1,7 +1,7 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
-import { counterSql } from '../common/counters.js';
+import { bucketSql, counterSql } from '../common/counters.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
@@ -38,7 +38,8 @@ const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.
   COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom, d.repeat_kind, d.attention_at`;
 /** The counters (CRM-32) as flags on each open deal, worked out by the server so the board's chips and filters agree with each other and with the company's window. */
 const DEAL_COUNTER = counterSql('deal', 'd');
-const DEAL_FLAGS = `${DEAL_COUNTER.incoming} AS has_incoming, ${DEAL_COUNTER.current} AS is_current, ${DEAL_COUNTER.overdue} AS is_overdue, ${DEAL_COUNTER.idle} AS is_idle`;
+const DEAL_BUCKET = bucketSql('deal', 'd');
+const DEAL_FLAGS = `d.todo_deadlines[1] AS next_deadline, ${DEAL_BUCKET.expr} AS deadline_bucket, ${DEAL_COUNTER.incoming} AS has_incoming, ${DEAL_COUNTER.current} AS is_current, ${DEAL_COUNTER.overdue} AS is_overdue, ${DEAL_COUNTER.idle} AS is_idle`;
 /** A deal's company is its own (like an opportunity's account); older deals fall back to the contact's. */
 const DEAL_FROM = `deals d LEFT JOIN contacts c ON c.id = d.contact_id
   LEFT JOIN companies co ON co.id = COALESCE(d.company_id, c.company_id)`;

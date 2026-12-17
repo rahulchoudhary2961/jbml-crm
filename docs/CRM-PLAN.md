@@ -147,7 +147,7 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 
 ### Phase 3. Lead and deal work (14 wk)
 
-**Built so far:** CRM-30, CRM-31 and CRM-32, 18 Dec 2026. See "what is built and what is not" under each, below the table.
+**Built so far:** CRM-30, CRM-31, CRM-32 and CRM-33, 18 Dec 2026. See "what is built and what is not" under each, below the table.
 
 | ID | What | Pri | Wk | Done when |
 |---|---|---|---|---|
@@ -221,6 +221,21 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
   - **Lead board:** the lead board shows no "needs attention" badge yet (the list does).
   - **Private-project tasks:** a record's stored summary counts every open task linked to it, whoever may see the task, so a task in a private project counts in the chips and the "1 to-do" badge for people who cannot open it. That the record has a to-do is visible; its title and details are not.
   - **JIT:** the API turns JIT off in every transaction, not by a connection option, so a connection pooler cannot refuse it or mix sessions. The role setting in migration 044 is a backstop and cannot fail a deploy.
+
+#### CRM-33: what is built and what is not
+
+- **Activities view** (leads and deals): six columns by where a record's earliest dated open to-do falls, in India time with weeks Monday to Sunday: Overdue, Today, This week (after today until Sunday, so empty on a Sunday), Next week, Later, and No to-do. A record with no dated to-do is under No to-do (an open incoming item shows as a "needs attention" badge, not a column). Only records still being worked appear. Leads are loaded by the server a page per column with the list's own filters, so a column's number is its cards; deals carry their column from the server.
+- **Dragging a card:** moves the record's earliest open to-do to the column, keeping its time of day (default 10:00). Today keeps the time if it is still ahead, else the next hour, still today. This week lands tomorrow, next week on Monday, later on the Monday after. It goes through the same postpone path as everywhere else, so reminders move with it, the timeline records it ("Rescheduled" when earlier, "Postponed" when later) and the right to edit the record is checked. Every card also has a "Move to" list, the same action for the keyboard.
+- **Refused:** into Overdue (the past) and into No to-do ("finish or delete its to-do"); into This week on a Sunday; by someone who cannot see the record (not found) or can see but not edit it (a clear 403); and when the earliest to-do is a task, which is changed on the task.
+- **A card with no dated to-do** gets a "Contact customer" to-do on that day, for the record's owner. That is our rule; Bitrix24's notes do not say.
+- **Calendar view** (leads and deals): a month grid, Monday first, in India time, with a "place by" choice: created date, next to-do, the deal's expected close date, or a date field the company made. A day shows its first four records and "+N more", which opens the whole day. Each day's number is the list for that day. Leads load only the visible month, by the server; deals use the board's data. A close date or a date custom field can be dragged to another day to change it.
+- **Saved views** can open either layout.
+- **Not done:**
+  - **Touch:** dragging works with a mouse; on a phone use the "Move to" list. Calendar chips have no keyboard move yet.
+  - **Time fields:** a date-and-time custom field is shown on the calendar but cannot be dragged, because moving it would have to choose a time.
+  - **Tasks:** a card whose next to-do is a Tasks-module task cannot be moved here.
+  - **Range:** the calendar asks for at most about two months at a time.
+  - **Personal calendar:** merging meetings into a personal calendar is COL-06, after launch.
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 

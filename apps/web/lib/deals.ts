@@ -48,6 +48,9 @@ export interface Deal {
   is_idle?: boolean;
   /** Set while a new incoming item or a comment from someone else waits for the owner. */
   attention_at?: string | null;
+  /** CRM-33: the earliest deadline among the deal's open to-dos, and its Activities column (null for a deal no longer open). */
+  next_deadline?: string | null;
+  deadline_bucket?: string | null;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;
   contact_phone: string | null;

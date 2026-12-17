@@ -6,7 +6,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 
 export type ViewEntity = 'leads' | 'deals';
-export type ViewLayout = 'list' | 'board';
+export type ViewLayout = 'list' | 'board' | 'activities' | 'calendar';
 export interface ViewState {
   filters: Record<string, string>;
   columns: string[];

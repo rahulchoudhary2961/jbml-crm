@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { LeadStagesService, leadRequiredMessage, missingLeadFields } from './lead-stages.service.js';
-import { cleanQuery, COUNTER_SQL, DUPLICATE_SQL, LEAD_COUNTERS, LEAD_TABS, orderSql, tabSql, whereSql } from './lead-query.js';
+import { BUCKET, calendarDay, cleanQuery, COUNTER_SQL, DUPLICATE_SQL, LEAD_COUNTERS, LEAD_TABS, orderSql, tabSql, whereSql } from './lead-query.js';
 import { normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 import { cleanStateCode } from '../common/gst.js';
 import { cleanPoints, mergePoints, type Point } from '../common/contact-points.js';
@@ -279,6 +279,7 @@ export class LeadsService {
     const cols = LEAD_COLUMNS.split(',').map((c) => `l.${c.trim()}`).join(', ');
     const rows = await t.query(
       `SELECT ${cols}, ${CLIENT_SQL},
+              l.todo_deadlines[1] AS next_deadline, ${BUCKET.expr} AS activity_bucket,
               (cardinality(l.todo_deadlines) + l.todo_undated) AS open_tasks,
               (SELECT count(*)::int FROM unnest(l.todo_deadlines) AS d WHERE d < now()) AS overdue_tasks,
               ${DUPLICATE_SQL} AS is_duplicate,
@@ -333,6 +334,29 @@ export class LeadsService {
       counters_for: counterOwner ?? null,
       sources,
     };
+  }
+
+  /**
+   * The Calendar view (CRM-33): leads placed on a date field (created, next to-do, or a custom date field), by day in India time, with the
+   * same filters as the list. Each day carries its total and the first few names; the day's list is the list with that day as the range.
+   */
+  async calendar(ctx: Ctx, raw: Record<string, unknown>) {
+    const defs = (await this.cf.defs(ctx.tenantId, 'lead')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanQuery(raw, defs);
+    if (!q.cal_field || !q.cal_from || !q.cal_to) throw new BadRequestException('cal_field, cal_from and cal_to are required');
+    if (new Date(q.cal_to).getTime() - new Date(q.cal_from).getTime() > 62 * 24 * 3600 * 1000) throw new BadRequestException('Show at most about two months at a time');
+    const day = calendarDay(q.cal_field, defs)!;
+    const params: unknown[] = [];
+    const where = whereSql(q, params, ctx.userId, undefined, defs);
+    const r = await this.tq(ctx.tenantId).query(
+      `SELECT d.day::text AS day, count(*)::int AS total,
+              jsonb_agg(jsonb_build_object('id', d.id, 'name', d.name, 'status', d.status) ORDER BY d.rn) FILTER (WHERE d.rn <= 4) AS items
+         FROM (SELECT l.id, l.name, l.status, ${day} AS day, row_number() OVER (PARTITION BY ${day} ORDER BY lower(l.name), l.id) AS rn
+                 FROM leads l WHERE ${where}) d
+        GROUP BY d.day ORDER BY d.day`,
+      params
+    );
+    return { days: r.rows, total: r.rows.reduce((n, x) => n + (x.total as number), 0) };
   }
 
   /**

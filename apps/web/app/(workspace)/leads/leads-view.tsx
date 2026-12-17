@@ -17,6 +17,7 @@ import { useOnce } from '@/lib/use-once';
 import { isAdmin, useMe } from '@/lib/session';
 import { ClientField, type ClientValue } from '@/components/crm/ClientPicker';
 import { Activities } from '@/components/crm/Activities';
+import { LeadActivityBoard, LeadCalendar } from './lead-views';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -48,6 +49,9 @@ export interface Lead {
   excluded_at?: string | null;
   /** Set while a new incoming item or a comment from someone else waits for the owner (CRM-32). */
   attention_at?: string | null;
+  /** The earliest deadline among the lead's open to-dos, and the Activities column it is in (CRM-33). */
+  next_deadline?: string | null;
+  activity_bucket?: string | null;
   /** Full person fields (CRM-28). phone and email are the primary entry of phones and emails. */
   salutation?: string | null;
   first_name?: string | null;
@@ -244,9 +248,10 @@ function LeadsScreen() {
       // Newest first is the default and is left to the server, which puts leads in focus on top. Only a sort the person chose is sent.
       const defaultOrder = sort === 'created' && dir === 'desc';
       for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all' && !(defaultOrder && (k === 'sort' || k === 'dir'))) qs.set(k, v);
-      const take = layout === 'board' ? BOARD_PAGE : PAGE;
+      // The Activities and Calendar layouts load their own data; the list is asked only for the counts above it.
+      const take = layout === 'board' ? BOARD_PAGE : layout === 'list' ? PAGE : 1;
       qs.set('take', String(take));
-      qs.set('skip', String(layout === 'board' ? 0 : page * PAGE));
+      qs.set('skip', String(layout === 'list' ? page * PAGE : 0));
       const d = await api<ListResponse>(`/leads?${qs}`);
       // A slower, older answer must not replace a newer one.
       if (mine !== latest.current) return;
@@ -294,6 +299,12 @@ function LeadsScreen() {
   // Roles that read everyone's leads can look at each person's counters; the others see their own.
   const seeEveryone = access?.levels.lead.read === 'all';
   const countersFor = data?.counters_for ?? me;
+  // The Activities and Calendar views take the list's filters too, but choose their own columns, sort and paging.
+  const viewQuery = useMemo(() => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all' && !['sort', 'dir'].includes(k)) qs.set(k, v);
+    return qs.toString();
+  }, [filterParams]);
   // Everyone's counters use the list's filters (but not the owner or the chip), so a cell is the list it opens.
   const teamQuery = useMemo(() => {
     const qs = new URLSearchParams();
@@ -591,15 +602,15 @@ function LeadsScreen() {
           onColumns={setColumns}
         />
         <div role="group" aria-label="Layout" className="flex">
-          {(['list', 'board'] as const).map((l, i) => (
+          {(['list', 'board', 'activities', 'calendar'] as const).map((l, i, all) => (
             <button
               key={l}
               type="button"
               aria-pressed={layout === l}
               onClick={() => setLayout(l)}
-              className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : '-ml-px rounded-r', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
+              className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : i === all.length - 1 ? '-ml-px rounded-r' : '-ml-px', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
             >
-              {l === 'list' ? 'List' : 'Board'}
+              {l === 'list' ? 'List' : l === 'board' ? 'Board' : l === 'activities' ? 'Activities' : 'Calendar'}
             </button>
           ))}
         </div>
@@ -797,6 +808,18 @@ function LeadsScreen() {
         >
           Add leads by hand, import a sheet, or put a form on your website so enquiries arrive here on their own.
         </StateBox>
+      ) : layout === 'activities' ? (
+        <LeadActivityBoard query={viewQuery} version={data} people={people} canMove={can(access, 'lead', 'edit')} onOpen={setOpenId} onNotice={(tone, text) => setNotice({ tone, text })} />
+      ) : layout === 'calendar' ? (
+        <LeadCalendar
+          query={viewQuery}
+          version={data}
+          fields={cfs.filter((c) => c.type === 'date' || c.type === 'datetime')}
+          canEdit={can(access, 'lead', 'edit')}
+          onOpen={setOpenId}
+          onNotice={(tone, text) => setNotice({ tone, text })}
+          onChanged={() => void load()}
+        />
       ) : leads.length === 0 ? (
         <StateBox title="No leads match" action={filtersOn || tab !== 'all' ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
           {tab === 'duplicates' ? 'No two leads share a phone, email or GSTIN.' : counter ? 'No leads have this kind of to-do right now.' : 'Try another view, search or filter.'}

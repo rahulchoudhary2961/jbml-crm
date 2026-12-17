@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
-import { COUNTER_IDS, cleanCounter, counterSql } from '../common/counters.js';
+import { COUNTER_IDS, bucketSql, cleanBucket, cleanCounter, counterSql } from '../common/counters.js';
 
 /**
  * The lead list's filters, worked out on the server (CRM-03). The browser used to load
@@ -21,6 +21,12 @@ export type LeadQuery = {
   /** yes: repeat leads, linked to an existing contact or company; no: the others (CRM-30). */
   repeat?: string;
   sort?: string;
+  /** A column of the Activities view (CRM-33): overdue, today, this_week, next_week, later or none. */
+  bucket?: string;
+  /** The Calendar view (CRM-33): a date field (created, next, or a custom date field's code) and the days to show, inclusive. */
+  cal_field?: string;
+  cal_from?: string;
+  cal_to?: string;
   /** True when the person chose a sort; the default order puts leads in focus first (CRM-32). */
   sortGiven?: boolean;
   dir?: string;
@@ -124,12 +130,25 @@ const SORTS: Record<string, string> = {
   value: 'l.expected_value',
   created: 'l.created_at',
   updated: 'l.updated_at',
+  // The Activities view lists each column by the earliest deadline first.
+  next: 'l.todo_deadlines[1]',
 };
 
 /** Leads still being worked: those in a stage marked "in work". */
 const WORKING = `l.status IN (SELECT s.code FROM lead_stages s WHERE s.semantic = 'open')`;
 /** One definition per counter, shared by the chip counts and the list filter (CRM-32). */
 export const COUNTER_SQL = counterSql('lead', 'l');
+export const BUCKET = bucketSql('lead', 'l');
+
+/** The day (India time) a lead sits on in the Calendar view, for a date field the person may see. */
+export function calendarDay(field: string, defs: FieldDef[]): string | null {
+  if (field === 'created') return `(l.created_at AT TIME ZONE 'Asia/Kolkata')::date`;
+  if (field === 'next') return `(l.todo_deadlines[1] AT TIME ZONE 'Asia/Kolkata')::date`;
+  const def = CF_CODE.test(field) ? defs.find((d) => d.code === field) : undefined;
+  if (def?.type === 'date') return `(l.custom ->> '${def.code}')::date`;
+  if (def?.type === 'datetime') return `((l.custom ->> '${def.code}')::timestamptz AT TIME ZONE 'Asia/Kolkata')::date`;
+  return null;
+}
 
 /** Another lead shares this one's phone, email or GSTIN (CRM-01). */
 export const DUPLICATE_SQL = `(EXISTS (SELECT 1 FROM lead_point_keys k JOIN lead_point_keys o
@@ -167,7 +186,16 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   // An id an older saved view or link holds ("planned") is read as what it became.
   const counter = cleanCounter(counterText);
   if (counterText && !counter) throw new BadRequestException(`counter must be one of: ${LEAD_COUNTERS.join(', ')}`);
-  const sortGiven = text(q?.sort, 'sort');
+  const bucketText = text(q?.bucket, 'bucket');
+  const bucket = cleanBucket(bucketText);
+  if (bucketText && !bucket) throw new BadRequestException('bucket must be one of: overdue, today, this_week, next_week, later, none');
+  const calField = text(q?.cal_field, 'cal_field', 40);
+  const calFrom = text(q?.cal_from, 'cal_from');
+  const calTo = text(q?.cal_to, 'cal_to');
+  if ((calFrom && !DATE.test(calFrom)) || (calTo && !DATE.test(calTo))) throw new BadRequestException('Dates must look like 2026-12-31');
+  if ((calFrom || calTo) && !(calField && calendarDay(calField, defs))) throw new BadRequestException('cal_field must be created, next, or a date field you can see');
+  // A column of the Activities view is listed by its earliest deadline unless the person chose another order.
+  const sortGiven = text(q?.sort, 'sort') ?? (bucket ? 'next' : undefined);
   const sort = sortGiven ?? 'created';
   const sortField = CF_CODE.test(sort) ? defs.find((d) => d.code === sort) : undefined;
   if (!SORTS[sort] && !(sortField && CF_SORTABLE.includes(sortField.type))) throw new BadRequestException(`sort must be one of: ${Object.keys(SORTS).join(', ')}`);
@@ -192,6 +220,10 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   return {
     tab,
     counter,
+    bucket,
+    cal_field: calField,
+    cal_from: calFrom,
+    cal_to: calTo,
     sortGiven: !!sortGiven,
     excluded,
     repeat,
@@ -235,6 +267,12 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
   }
   if (q.excluded === 'only') parts.push('l.excluded_at IS NOT NULL');
   else if (q.excluded === 'hide') parts.push('l.excluded_at IS NULL');
+  if (q.bucket) parts.push(BUCKET.predicates[q.bucket as keyof typeof BUCKET.predicates]);
+  if (q.cal_field && (q.cal_from || q.cal_to)) {
+    const day = calendarDay(q.cal_field, defs);
+    if (day && q.cal_from) parts.push(`${day} >= ${p(q.cal_from)}::date`);
+    if (day && q.cal_to) parts.push(`${day} <= ${p(q.cal_to)}::date`);
+  }
   if (q.repeat === 'yes') parts.push('(l.contact_id IS NOT NULL OR l.company_id IS NOT NULL)');
   else if (q.repeat === 'no') parts.push('l.contact_id IS NULL AND l.company_id IS NULL');
   if (q.status && q.status !== 'any') parts.push(`l.status = ${p(q.status)}`);

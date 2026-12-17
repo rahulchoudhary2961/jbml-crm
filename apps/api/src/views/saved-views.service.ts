@@ -19,6 +19,11 @@ const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly strin
 const MAX_VIEWS = 50;
 const COLUMNS = 'id, entity, name, filters, columns, layout, is_default, created_at, updated_at';
 
+const LAYOUTS = ['list', 'board', 'activities', 'calendar'] as const;
+function cleanLayout(v: unknown): (typeof LAYOUTS)[number] {
+  return (LAYOUTS as readonly unknown[]).includes(v) ? (v as (typeof LAYOUTS)[number]) : 'list';
+}
+
 export function cleanEntity(v: unknown): Entity {
   if (v !== 'leads' && v !== 'deals') throw new BadRequestException('entity must be leads or deals');
   return v;
@@ -83,7 +88,7 @@ export class SavedViewsService {
   async create(ctx: Ctx, body: { entity?: unknown; name?: unknown; filters?: unknown; columns?: unknown; layout?: unknown; is_default?: unknown }) {
     const entity = cleanEntity(body?.entity);
     const name = cleanName(body.name);
-    const layout = body.layout === 'board' ? 'board' : 'list';
+    const layout = cleanLayout(body.layout);
     const isDefault = body.is_default === true;
     return this.db.transaction(async (client) => {
       const count = (await client.query(`SELECT count(*)::int AS n FROM saved_views WHERE entity = $1`, [entity])).rows[0].n as number;
@@ -117,7 +122,7 @@ export class SavedViewsService {
       if (body?.name !== undefined) set('name', cleanName(body.name));
       if (body?.filters !== undefined) set('filters', JSON.stringify(cleanFilters(entity, body.filters)));
       if (body?.columns !== undefined) set('columns', cleanColumns(entity, body.columns));
-      if (body?.layout !== undefined) set('layout', body.layout === 'board' ? 'board' : 'list');
+      if (body?.layout !== undefined) set('layout', cleanLayout(body.layout));
       if (body?.is_default !== undefined) {
         if (body.is_default === true) await this.clearDefault(client, entity, id);
         set('is_default', body.is_default === true);

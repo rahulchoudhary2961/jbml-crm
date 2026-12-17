@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
+import { DealActivityBoard, DealCalendar } from './deal-views';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
 import { exportCustom, formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
@@ -268,7 +269,8 @@ export function DealsView() {
   const total = shown.reduce((s, d) => s + (d.value ?? 0), 0);
   const weighted = shown.reduce((s, d) => s + Math.round(((d.value ?? 0) * (d.win_probability ?? 0)) / 100), 0);
   // Won and lost deals have no stage to drag between, so they always show as a list.
-  const asList = layout === 'list' || view !== 'open';
+  // Won and lost deals are always a list, except on the calendar, where their dates are as useful as an open deal's.
+  const asList = layout === 'list' || (view !== 'open' && layout !== 'calendar');
   const pages = Math.max(1, Math.ceil(shown.length / PAGE));
   const safePage = Math.min(page, pages - 1);
   const pageRows = shown.slice(safePage * PAGE, safePage * PAGE + PAGE);
@@ -344,15 +346,15 @@ export function DealsView() {
           onColumns={setColumns}
         />
         <div role="group" aria-label="Layout" className="flex">
-          {(['board', 'list'] as const).map((l, i) => (
+          {(['board', 'list', 'activities', 'calendar'] as const).map((l, i, all) => (
             <button
               key={l}
               type="button"
               aria-pressed={layout === l}
               onClick={() => setLayout(l)}
-              className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : '-ml-px rounded-r', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
+              className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : i === all.length - 1 ? '-ml-px rounded-r' : '-ml-px', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
             >
-              {l === 'list' ? 'List' : 'Board'}
+              {l === 'list' ? 'List' : l === 'board' ? 'Board' : l === 'activities' ? 'Activities' : 'Calendar'}
             </button>
           ))}
         </div>
@@ -512,6 +514,16 @@ export function DealsView() {
         <StateBox title={deals.length === 0 ? `No ${view} deals` : 'No deals match'} action={filtersOn ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
           {deals.length === 0 ? `Deals you mark ${view} show here.` : 'Try another search or filter.'}
         </StateBox>
+      ) : layout === 'calendar' ? (
+        <DealCalendar
+          deals={shown}
+          fields={cfs.filter((c) => c.type === 'date' || c.type === 'datetime')}
+          canEdit={can(access, 'deal', 'edit')}
+          onNotice={(ok, text) => setNotice({ ok, text })}
+          onChanged={() => void loadBoard()}
+        />
+      ) : layout === 'activities' && view === 'open' ? (
+        <DealActivityBoard deals={shown} people={people} canMove={can(access, 'deal', 'edit')} onNotice={(ok, text) => setNotice({ ok, text })} onChanged={() => void loadBoard()} />
       ) : asList ? (
         <>
           <div className="overflow-x-auto rounded-lg border border-line bg-surface">

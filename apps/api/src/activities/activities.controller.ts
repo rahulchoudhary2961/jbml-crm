@@ -20,6 +20,12 @@ export class ActivitiesController {
     return this.activities.create(ctx(req), body ?? {});
   }
 
+  /** Dragging a card in the Activities view (CRM-33). */
+  @Post('move')
+  async move(@NestRequest() req: any, @Body() body: any) {
+    return this.activities.moveToBucket(ctx(req), body ?? {});
+  }
+
   @Put(':id')
   async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.activities.update(ctx(req), id, body ?? {});

@@ -35,6 +35,12 @@ export class LeadsController {
     });
   }
 
+  /** Leads on a month calendar by a date field (CRM-33). */
+  @Get('calendar')
+  async calendar(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    return this.leads.calendar({ tenantId: req.tenantId, userId: req.userId }, query);
+  }
+
   /** Every person's counters side by side, for managers (CRM-32). */
   @Get('counters')
   async counters(@NestRequest() req: any, @Query() query: Record<string, string>) {

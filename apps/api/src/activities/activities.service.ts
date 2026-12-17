@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { lockInScope } from '../common/access.js';
@@ -305,11 +305,74 @@ export class ActivitiesService {
         next = new Date(Math.max(Date.now(), new Date(a.deadline).getTime()) + (m as number) * 60_000);
       }
       const offsets = (await client.query(`SELECT offset_minutes FROM crm_activity_reminders WHERE activity_id = $1`, [activityId])).rows.map((x) => x.offset_minutes as number);
-      await client.query(`UPDATE crm_activities SET deadline = $2, postponed_count = postponed_count + 1, updated_at = now() WHERE id = $1`, [activityId, next.toISOString()]);
+      const later = next.getTime() > new Date(a.deadline).getTime();
+      await client.query(`UPDATE crm_activities SET deadline = $2, postponed_count = postponed_count + $3, updated_at = now() WHERE id = $1`, [activityId, next.toISOString(), later ? 1 : 0]);
       await this.setReminders(client, ctx, activityId, next, offsets);
-      await this.history(client, ctx, type, recordId, `Postponed "${a.subject}" to ${istText(next)}`);
+      await this.history(client, ctx, type, recordId, `${later ? 'Postponed' : 'Rescheduled'} "${a.subject}" to ${istText(next)}`);
       return (await client.query(`${this.SELECT} WHERE a.id = $1`, [activityId])).rows[0];
     }, ctx);
+  }
+
+  /**
+   * Dragging a card in the Activities view (CRM-33): the record's earliest open to-do moves to the chosen column, keeping its time of
+   * day in India time. The columns are today; this week (tomorrow, while it is still this week); next week (Monday); later (the Monday
+   * after). Not into the past, and not into "none". A record with no dated to-do gets a "Contact customer" to-do on that day, for its
+   * owner (our rule: Bitrix24's notes do not say). The change goes through postpone or create, so reminders, the timeline and the right to
+   * edit the record all apply as they do anywhere else.
+   */
+  async moveToBucket(ctx: Ctx, body: { type?: unknown; id?: unknown; bucket?: unknown }) {
+    const p = this.parent(body?.type);
+    if (p.type !== 'lead' && p.type !== 'deal') throw new BadRequestException('Only leads and deals have an Activities view');
+    const recordId = body?.id;
+    if (typeof recordId !== 'string' || !UUID.test(recordId)) throw new BadRequestException('id must be a record id');
+    const bucket = body?.bucket;
+    if (bucket === 'overdue') throw new BadRequestException('A to-do cannot be moved into the past. Choose a later column.');
+    if (bucket === 'none') throw new BadRequestException('To take a record out of the plan, finish or delete its to-do.');
+    if (typeof bucket !== 'string' || !['today', 'this_week', 'next_week', 'later'].includes(bucket)) throw new BadRequestException('bucket must be today, this_week, next_week or later');
+
+    const plan = await this.db.transaction(async (client) => {
+      if ((await lockInScope(client, p.table, [recordId])).length === 0) await this.refuse(client, p.table, recordId, 'Record not found');
+      const act = (await client.query(`SELECT id, deadline FROM crm_activities WHERE ${p.col} = $1 AND completed_at IS NULL AND kind <> 'incoming' AND deadline IS NOT NULL ORDER BY deadline, created_at LIMIT 1`, [recordId])).rows[0];
+      const task = (await client.query(`SELECT number, deadline FROM tasks WHERE related_type = $2 AND related_id = $1 AND status <> 'done' AND deadline IS NOT NULL ORDER BY deadline LIMIT 1`, [recordId, p.type])).rows[0];
+      if (task && (!act || new Date(task.deadline) < new Date(act.deadline))) {
+        throw new ConflictException(`Its next to-do is task #${task.number}, so change its date on the task.`);
+      }
+      // The day for the column and the time of day to keep, worked out by the database in India time so it cannot disagree with the view.
+      const t = (
+        await client.query(
+          `WITH c AS (
+             SELECT date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AS today,
+                    date_trunc('week', now() AT TIME ZONE 'Asia/Kolkata') + interval '7 days' AS next_monday,
+                    COALESCE(($2::timestamptz AT TIME ZONE 'Asia/Kolkata')::time, time '10:00') AS tod
+           ), d AS (
+             SELECT c.*, CASE $1 WHEN 'today' THEN c.today WHEN 'this_week' THEN c.today + interval '1 day'
+                                  WHEN 'next_week' THEN c.next_monday ELSE c.next_monday + interval '7 days' END AS day FROM c
+           )
+           SELECT (d.day + d.tod) AT TIME ZONE 'Asia/Kolkata' AS target,
+                  (d.day >= d.next_monday AND $1 = 'this_week') AS no_days_left,
+                  GREATEST(date_trunc('hour', now()) + interval '1 hour', now() + interval '15 minutes') AS soonest,
+                  ((d.today + interval '1 day') AT TIME ZONE 'Asia/Kolkata') - interval '1 minute' AS end_of_today
+             FROM d`,
+          [bucket, act?.deadline ?? null]
+        )
+      ).rows[0];
+      if (t.no_days_left) throw new BadRequestException('There are no days left this week. Choose next week.');
+      let target = new Date(t.target);
+      // Today at a time that has gone: the next hour, but still today.
+      if (bucket === 'today' && target.getTime() <= Date.now()) target = new Date(Math.min(new Date(t.soonest).getTime(), new Date(t.end_of_today).getTime()));
+      let responsible = ctx.userId;
+      if (!act) {
+        const owner = (await client.query(`SELECT owner_id FROM ${p.table} WHERE id = $1`, [recordId])).rows[0]?.owner_id as string | null;
+        if (owner && (await client.query(`SELECT 1 FROM tenant_members() WHERE id = $1 AND status = 'active'`, [owner])).rows.length) responsible = owner;
+      }
+      return { activityId: act?.id as string | undefined, target, responsible };
+    }, ctx);
+
+    if (plan.activityId) return { how: 'moved', activity: await this.postpone(ctx, plan.activityId, { deadline: plan.target.toISOString() }) };
+    return {
+      how: 'created',
+      activity: await this.create(ctx, { type: p.type, id: recordId, kind: 'todo', subject: 'Contact customer', deadline: plan.target.toISOString(), responsible_id: plan.responsible }),
+    };
   }
 
   async remove(ctx: Ctx, activityId: string) {

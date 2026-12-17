@@ -44,3 +44,36 @@ export function cleanCounter(v: string | undefined): CounterId | undefined {
   const id = COUNTER_ALIASES[v] ?? v;
   return (COUNTER_IDS as readonly string[]).includes(id) ? (id as CounterId) : undefined;
 }
+
+/**
+ * The columns of the Activities view (CRM-33): a record sits under its earliest dated open to-do, in India time, weeks Monday to
+ * Sunday. "This week" is after today until the end of Sunday, so on a Sunday it is empty. A record with no dated to-do is under "none"
+ * (an open incoming item shows as a badge, not a column). Only records still being worked appear.
+ */
+export const BUCKET_IDS = ['overdue', 'today', 'this_week', 'next_week', 'later', 'none'] as const;
+export type BucketId = (typeof BUCKET_IDS)[number];
+
+const IST = `AT TIME ZONE 'Asia/Kolkata'`;
+const NEXT_WEEK = `((date_trunc('week', now() ${IST}) + interval '7 days') ${IST})`;
+const WEEK_AFTER = `((date_trunc('week', now() ${IST}) + interval '14 days') ${IST})`;
+
+export function bucketSql(entity: 'lead' | 'deal', a: string): { predicates: Record<BucketId, string>; expr: string } {
+  const working = entity === 'lead' ? `${a}.status IN (SELECT s.code FROM lead_stages s WHERE s.semantic = 'open')` : `${a}.status = 'open'`;
+  const first = `${a}.todo_deadlines[1]`;
+  const predicates: Record<BucketId, string> = {
+    overdue: `${working} AND ${first} < now()`,
+    today: `${working} AND ${first} >= now() AND ${first} < ${TODAY_END}`,
+    this_week: `${working} AND ${first} >= ${TODAY_END} AND ${first} < ${NEXT_WEEK}`,
+    next_week: `${working} AND ${first} >= ${NEXT_WEEK} AND ${first} < ${WEEK_AFTER}`,
+    later: `${working} AND ${first} >= ${WEEK_AFTER}`,
+    none: `${working} AND cardinality(${a}.todo_deadlines) = 0`,
+  };
+  // The same rules as one expression, for a column on each row; NULL for a record no longer being worked.
+  const expr = `CASE WHEN NOT (${working}) THEN NULL WHEN cardinality(${a}.todo_deadlines) = 0 THEN 'none' WHEN ${first} < now() THEN 'overdue'
+    WHEN ${first} < ${TODAY_END} THEN 'today' WHEN ${first} < ${NEXT_WEEK} THEN 'this_week' WHEN ${first} < ${WEEK_AFTER} THEN 'next_week' ELSE 'later' END`;
+  return { predicates, expr };
+}
+
+export function cleanBucket(v: string | undefined): BucketId | undefined {
+  return v && (BUCKET_IDS as readonly string[]).includes(v) ? (v as BucketId) : undefined;
+}
