@@ -48,8 +48,8 @@ export class DealsController {
   }
 
   @Get('pipeline/:pipelineId')
-  async getDealsByPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Query('status') status?: string) {
-    return this.deals.getDealsByPipeline(req.tenantId, pipelineId, ['open', 'won', 'lost', 'all'].includes(status ?? '') ? status : 'open');
+  async getDealsByPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Query('status') status?: string, @Query('repeat') repeat?: string) {
+    return this.deals.getDealsByPipeline(req.tenantId, pipelineId, ['open', 'won', 'lost', 'all'].includes(status ?? '') ? status : 'open', repeat);
   }
 
   @Post('bulk')

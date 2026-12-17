@@ -16,6 +16,9 @@ export interface Pipeline {
   open_deals?: number;
   stages?: Stage[];
 }
+/** How a deal's repeat label reads (CRM-30). */
+export const REPEAT_LABEL = { deal: 'Repeat deal', enquiry: 'Repeat enquiry' } as const;
+
 export interface Deal {
   id: string;
   name: string;
@@ -36,6 +39,8 @@ export interface Deal {
   /** The lead this deal was converted from (CRM-05). */
   lead_id?: string | null;
   deal_type?: string | null;
+  /** CRM-30: 'deal' when the client already had a won deal, 'enquiry' when it came from a repeat lead before any win. */
+  repeat_kind?: 'deal' | 'enquiry' | null;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;
   contact_phone: string | null;

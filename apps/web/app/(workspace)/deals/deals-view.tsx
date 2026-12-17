@@ -11,7 +11,7 @@ import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { formatDay, parseRupees, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { downloadText, toCsv } from '@/lib/csv';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
@@ -50,6 +50,7 @@ export function DealsView() {
   const [query, setQuery] = useState('');
   const [owner, setOwner] = useState('any');
   const [stageFilter, setStageFilter] = useState('any');
+  const [repeat, setRepeat] = useState('any');
   const [closeFrom, setCloseFrom] = useState('');
   const [closeTo, setCloseTo] = useState('');
   const [layout, setLayout] = useState<ViewLayout>('board');
@@ -116,12 +117,13 @@ export function DealsView() {
     return deals.filter((d) => {
       if (owner === 'none' ? d.owner_id : owner !== 'any' && d.owner_id !== owner) return false;
       if (stageFilter !== 'any' && d.stage_id !== stageFilter) return false;
+      if (repeat !== 'any' && (repeat === 'new' ? !!d.repeat_kind : d.repeat_kind !== repeat)) return false;
       const close = d.expected_close_date?.slice(0, 10) ?? '';
       if (closeFrom && (!close || close < closeFrom)) return false;
       if (closeTo && (!close || close > closeTo)) return false;
       return !q || `${d.name} ${d.contact_name ?? ''} ${d.company_name ?? ''} ${d.source ?? ''}`.toLowerCase().includes(q);
     });
-  }, [deals, query, owner, stageFilter, closeFrom, closeTo]);
+  }, [deals, query, owner, stageFilter, repeat, closeFrom, closeTo]);
 
   useEffect(() => {
     const shownRecords = cfs.filter((c) => c.type === 'record' && columns.includes(c.code));
@@ -343,6 +345,12 @@ export function DealsView() {
               </option>
             ))}
           </select>
+          <select aria-label="Repeat sales" className={cn(fieldBase, 'w-48')} value={repeat} onChange={(e) => { setRepeat(e.target.value); setPage(0); }}>
+            <option value="any">Repeat: any</option>
+            <option value="deal">Repeat deals</option>
+            <option value="enquiry">Repeat enquiries</option>
+            <option value="new">New clients</option>
+          </select>
           <label className="flex items-center gap-1 text-sm text-ink-500">
             Closing from
             <input type="date" className={fieldBase} value={closeFrom} onChange={(e) => { setCloseFrom(e.target.value); setPage(0); }} />
@@ -555,6 +563,7 @@ export function DealsView() {
                       {d.name}
                     </Link>
                     <p className="text-sm text-ink-500">{d.company_name ?? d.contact_name ?? 'No contact yet'}</p>
+                    {d.repeat_kind && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">{REPEAT_LABEL[d.repeat_kind]}</span>}
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-semibold">{rupees(d.value)}</span>
                       <span className="flex items-center gap-1 text-ink-500">

@@ -17,6 +17,8 @@ export type LeadQuery = {
   counter?: string;
   /** only: leads marked do not contact; hide: everything else (CRM-26). */
   excluded?: string;
+  /** yes: repeat leads, linked to an existing contact or company; no: the others (CRM-30). */
+  repeat?: string;
   sort?: string;
   dir?: string;
   /** Filters on custom fields (ADM-13), by field code: text to match, a choice, a range like 5..10, yes or no. */
@@ -187,10 +189,13 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   }
   const excluded = text(q?.excluded, 'excluded');
   if (excluded && excluded !== 'only' && excluded !== 'hide') throw new BadRequestException('excluded must be only or hide');
+  const repeat = text(q?.repeat, 'repeat');
+  if (repeat && repeat !== 'yes' && repeat !== 'no') throw new BadRequestException('repeat must be yes or no');
   return {
     tab,
     counter,
     excluded,
+    repeat,
     custom,
     sort,
     dir,
@@ -231,6 +236,8 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
   }
   if (q.excluded === 'only') parts.push('l.excluded_at IS NOT NULL');
   else if (q.excluded === 'hide') parts.push('l.excluded_at IS NULL');
+  if (q.repeat === 'yes') parts.push('(l.contact_id IS NOT NULL OR l.company_id IS NOT NULL)');
+  else if (q.repeat === 'no') parts.push('l.contact_id IS NULL AND l.company_id IS NULL');
   if (q.status && q.status !== 'any') parts.push(`l.status = ${p(q.status)}`);
   if (q.source && q.source !== 'any') parts.push(`l.source = ${p(q.source)}`);
   if (q.owner === 'none') parts.push('l.owner_id IS NULL');

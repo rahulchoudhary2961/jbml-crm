@@ -34,7 +34,7 @@ const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.
   d.expected_close_date, d.owner_id, d.contact_id, d.status, d.lost_reason, d.created_at, d.updated_at,
   d.status_updated_at, d.source, d.deal_type, d.lead_id, c.first_name || COALESCE(' ' || c.last_name, '') AS contact_name,
   COALESCE(d.company_id, c.company_id) AS company_id, co.name AS company_name, co.gstin AS company_gstin,
-  COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom`;
+  COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom, d.repeat_kind`;
 /** A deal's company is its own (like an opportunity's account); older deals fall back to the contact's. */
 const DEAL_FROM = `deals d LEFT JOIN contacts c ON c.id = d.contact_id
   LEFT JOIN companies co ON co.id = COALESCE(d.company_id, c.company_id)`;
@@ -223,13 +223,17 @@ export class DealsService {
 
   // ---- Deals ----
 
-  async getDealsByPipeline(tenantId: string, pipelineId: string, status = 'open') {
+  /** repeat: 'deal' or 'enquiry' (CRM-30), 'new' for neither, or any. */
+  async getDealsByPipeline(tenantId: string, pipelineId: string, status = 'open', repeat?: string) {
     const statuses = status === 'all' ? ['open', 'won', 'lost'] : [status];
+    if (repeat && !['any', 'new', 'enquiry', 'deal'].includes(repeat)) throw new BadRequestException('repeat must be new, enquiry, deal or any');
+    const params: unknown[] = [pipelineId, statuses];
+    const repeatSql = !repeat || repeat === 'any' ? '' : repeat === 'new' ? ' AND d.repeat_kind IS NULL' : ` AND d.repeat_kind = $${params.push(repeat)}`;
     const result = await this.db.query(
       `SELECT ${DEAL_COLUMNS} FROM ${DEAL_FROM}
-       WHERE d.pipeline_id = $1 AND d.status = ANY($2::text[])
+       WHERE d.pipeline_id = $1 AND d.status = ANY($2::text[])${repeatSql}
        ORDER BY d.updated_at DESC`,
-      [pipelineId, statuses],
+      params,
       { tenantId }
     );
     return result.rows;

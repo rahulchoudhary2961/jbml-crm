@@ -6,6 +6,7 @@ import {
   Get,
   HttpException,
   HttpStatus,
+  Logger,
   NotFoundException,
   Param,
   Post,
@@ -19,6 +20,7 @@ import { AuthGuard } from '../auth/auth.guard.js';
 import { DatabaseService } from '../database/database.service.js';
 import { buildUpdate, normalizeLowercase, normalizePhone, pgToHttp } from '../common/db-helpers.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
+import { NotificationsService } from '../collab/notifications.service.js';
 
 /** Web forms that create leads (CRM-01), managed by signed-in people. */
 @Controller('lead-forms')
@@ -88,9 +90,12 @@ function rateLimit(key: string) {
 /** The public side of a lead form: no sign-in. */
 @Controller('public/forms')
 export class PublicFormsController {
+  private readonly log = new Logger(PublicFormsController.name);
+
   constructor(
     private db: DatabaseService,
-    private rules: AssignmentRulesService
+    private rules: AssignmentRulesService,
+    private notifications: NotificationsService
   ) {}
 
   @Get(':key')
@@ -119,13 +124,27 @@ export class PublicFormsController {
 
     try {
       const r = await this.db.queryNoContext(
-        'SELECT out_lead_id, out_tenant_id FROM public_form_submit($1, $2, $3, $4, $5, $6, $7)',
+        'SELECT out_lead_id, out_tenant_id, out_kind, out_deal_id, out_owner_id FROM public_form_submit($1, $2, $3, $4, $5, $6, $7)',
         [key, name, email, phone, normalizePhone(phone), normalizeLowercase(email), String(body?.message ?? '')]
       );
-      const { out_lead_id: leadId, out_tenant_id: tenantId } = r.rows[0];
-      // The lead's timeline starts with where it came from (CRM-20).
+      const { out_lead_id: leadId, out_tenant_id: tenantId, out_kind: kind, out_deal_id: dealId, out_owner_id: ownerId } = r.rows[0];
+      // A known client's enquiry added to their open deal or lead (CRM-30, repeat sales off): its owner is told.
+      if (kind === 'deal_enquiry' || kind === 'lead_enquiry') {
+        await this.notifications
+          .notify(
+            { tenantId },
+            [ownerId],
+            kind === 'deal_enquiry'
+              ? { type: 'deal_enquiry', title: `New enquiry from ${name} on your deal`, link: `/deals/${dealId}` }
+              : { type: 'lead_enquiry', title: `New enquiry from ${name} on your lead`, link: `/leads?open=${leadId}` }
+          )
+          .catch((err) => this.log.error(`Could not tell the owner about an enquiry: ${err instanceof Error ? err.message : err}`));
+        return { received: true };
+      }
+      // The lead's timeline starts with where it came from (CRM-20); a known client makes it a repeat lead.
+      const origin = kind === 'repeat_lead' ? 'Web form (repeat lead: known client)' : 'Web form';
       await this.db
-        .query(`INSERT INTO lead_activities (tenant_id, lead_id, activity_type, new_value) VALUES ($1, $2, 'created', 'Web form')`, [tenantId, leadId], { tenantId })
+        .query(`INSERT INTO lead_activities (tenant_id, lead_id, activity_type, new_value) VALUES ($1, $2, 'created', $3)`, [tenantId, leadId, origin], { tenantId, system: true })
         .catch(() => undefined);
       // New web leads get an owner straight away (CRM-04).
       await this.rules.assignLead(tenantId, leadId, 'Web form').catch(() => undefined);

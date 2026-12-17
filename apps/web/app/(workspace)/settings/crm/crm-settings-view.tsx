@@ -1,0 +1,124 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Skeleton } from '@/components/ui';
+import { api } from '@/lib/api';
+import { hasRight, useAccess } from '@/lib/access';
+import { useOnce } from '@/lib/use-once';
+import { ErrorState } from '../../tasks/task-ui';
+
+interface CrmSettings {
+  /** CRM-30: a known client's new enquiry becomes a repeat lead (on), or goes to their open deal or lead (off). */
+  repeat_sales: boolean;
+}
+
+/**
+ * Company-wide CRM settings, like Bitrix24's "CRM settings → Other". Everyone can read them;
+ * people whose role has the "CRM settings" right change them.
+ */
+export function CrmSettingsView() {
+  const access = useAccess();
+  const canEdit = hasRight(access, 'crm_settings');
+  const [data, setData] = useState<CrmSettings | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [repeat, setRepeat] = useState(true);
+  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [busy, once] = useOnce();
+
+  const load = useCallback(() => {
+    api<CrmSettings>('/crm-settings')
+      .then((d) => {
+        setData(d);
+        setRepeat(d.repeat_sales);
+        setError(null);
+      })
+      .catch(setError);
+  }, []);
+  useEffect(() => {
+    // Loading the settings when the page opens is what this effect is for.
+    load();
+  }, [load]);
+
+  const save = async () => {
+    setSaveError('');
+    setSaved(false);
+    try {
+      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { repeat_sales: repeat } });
+      setData(d);
+      setSaved(true);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
+  return (
+    <div className="mx-auto flex max-w-design flex-col gap-4">
+      <div>
+        <Link href="/settings" className="text-sm text-primary hover:underline">
+          ← Settings
+        </Link>
+        <h1 className="text-3xl font-semibold">CRM settings</h1>
+        <p className="text-base text-ink-500">How the CRM treats clients who come back.</p>
+      </div>
+
+      {error ? (
+        <ErrorState error={error} onRetry={load} what="settings" />
+      ) : !data ? (
+        <div role="status" aria-label="Loading settings" className="flex flex-col gap-2">
+          <Skeleton className="h-6 w-64" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ) : (
+        <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="repeat-title">
+          <h2 id="repeat-title" className="text-lg font-semibold">
+            Repeat sales
+          </h2>
+          <fieldset className="flex flex-col gap-2" disabled={!canEdit}>
+            <legend className="sr-only">When a known client sends a new enquiry</legend>
+            <label className="flex items-start gap-2 text-base">
+              <input type="radio" name="repeat" className="mt-1" checked={repeat} onChange={() => { setRepeat(true); setSaved(false); }} />
+              <span>
+                <span className="font-medium">Create a repeat lead</span> (recommended)
+                <span className="block text-sm text-ink-500">
+                  A web-form enquiry from a phone number or email that a contact already has becomes a new lead linked to that contact and their company. It converts into a deal for them.
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-base">
+              <input type="radio" name="repeat" className="mt-1" checked={!repeat} onChange={() => { setRepeat(false); setSaved(false); }} />
+              <span>
+                <span className="font-medium">Add it to what is already open</span>
+                <span className="block text-sm text-ink-500">
+                  The enquiry goes on the client&apos;s open deal, or else their open lead, and its owner is told. When nothing is open, an ordinary new lead is made.
+                </span>
+              </span>
+            </label>
+          </fieldset>
+          <p className="text-sm text-ink-500">
+            Deals are labelled either way: a <strong>repeat deal</strong> when the client has already won a deal with you, a <strong>repeat enquiry</strong> when it came from a repeat lead before any win.
+          </p>
+          {!canEdit && <p className="text-sm text-ink-500">Only people whose role can change CRM settings can change this. Ask the owner or an admin.</p>}
+          {saveError && (
+            <p role="alert" className="text-sm text-danger-text">
+              {saveError}
+            </p>
+          )}
+          {saved && (
+            <p role="status" className="text-sm text-success-strong">
+              Saved. New enquiries follow this from now on.
+            </p>
+          )}
+          {canEdit && (
+            <div>
+              <Button variant="primary" disabled={busy || repeat === data.repeat_sales} onClick={() => void once(save)}>
+                {busy ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

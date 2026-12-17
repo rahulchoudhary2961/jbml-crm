@@ -7,7 +7,7 @@ import { Button, Labeled, StatusChip, fieldBase, fieldClass } from '@/components
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
-import { formatDay, parseRupees, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
@@ -124,6 +124,7 @@ export function DealPage({ id }: { id: string }) {
         : a.activity_type === 'company_change' ? 'changed the company'
         : a.activity_type === 'renamed' ? `renamed the deal to “${a.new_value}”`
         : a.activity_type === 'created' ? 'created the deal'
+        : a.activity_type === 'enquiry' ? `received a new enquiry${a.new_value ? ` from ${a.new_value}` : ''}`
         : a.activity_type === 'fields_change' ? 'changed custom fields'
         : `logged a ${a.activity_type === 'whatsapp' ? 'WhatsApp message' : a.activity_type}`,
     })),
@@ -160,6 +161,7 @@ export function DealPage({ id }: { id: string }) {
           <h1 className="flex items-center gap-2 text-3xl font-semibold">
             {deal.name}
             {deal.status !== 'open' && <StatusChip tone={deal.status === 'won' ? 'success' : 'neutral'}>{deal.status === 'won' ? 'Won' : 'Lost'}</StatusChip>}
+            {deal.repeat_kind && <StatusChip tone="info">{REPEAT_LABEL[deal.repeat_kind]}</StatusChip>}
           </h1>
           <p className="text-base text-ink-500">
             {rupees(deal.value)} · {deal.win_probability}% · {deal.company_name ?? deal.contact_name ?? 'No contact'} · owner {name(deal.owner_id)}

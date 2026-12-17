@@ -51,7 +51,7 @@ Nothing in this plan depends on those pages.
    ADM-05 is P0 and not built. Adding it later would mean reworking every list query.
 3. **Exceptions don't delete records.** Bitrix24's "Add to exceptions" and its "Add customer to exceptions" rule **delete** the lead or deal, and its contact. We keep the record, flag it (CRM-26), and block new automatic leads from that phone number or email. The PRD wins over Bitrix24 here.
 4. **AI features are not in the PRD:** call transcripts, speech analytics and AI repeat sales. They sit under "Not planned" until you decide.
-5. **Providers.** These each need a provider choice before we can build them past that point:
+5. **Providers.** On 18 Dec 2026 you chose to have all of them. The companies are not chosen yet, so each is built behind a provider interface with a test provider, and the real company is plugged in when named:
    - email sending and mailbox sync
    - SMS and WhatsApp
    - telephony
@@ -147,6 +147,8 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 
 ### Phase 3. Lead and deal work (14 wk)
 
+**Built so far:** CRM-30, 18 Dec 2026. See "CRM-30: what is built and what is not" below the table.
+
 | ID | What | Pri | Wk | Done when |
 |---|---|---|---|---|
 | CRM-30 | **Repeat leads and deals.** A lead is a repeat lead when it is linked to an existing contact or company, either picked by hand or because an enquiry arrived from known details (even if the old lead was closed as lost). A deal is a "repeat enquiry" when the client has no won deal yet, and a "repeat deal" when they have one. Filters for both. A setting chooses between creating repeat leads (default) and adding new enquiries to the existing record. A repeat lead converts only into a deal | P0 | 1.5 | A second web-form enquiry from a known phone number creates a repeat lead linked to that contact |
@@ -158,6 +160,21 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 | CRM-36 | **Pipelines, more:** deal permissions set per pipeline on each role (the phase 2 gap; the Bitrix24 overview names it). Copy a pipeline with its stages, permissions and layout. The default pipeline can't be deleted. A pipeline can't be deleted while it holds deals, including deals in the recycle bin. Tunnels are in phase 7 | P1 | 0.5 | A copied pipeline works with no further set-up |
 | CRM-37 | **Recurring deals:** a deal template that creates a new deal on a schedule (every N days, weeks or months, from a start date, until an end date or a set number of runs) | P1 | 1 | The monthly deal appears on its date (IST), and a missed run is never created twice |
 | CRM-38 | **CRM mode:** with leads (classic), or without leads, where every enquiry becomes a deal with a contact or company. Switching keeps all data | P2 | 1 | In "without leads" mode a web form creates a deal and no lead |
+
+#### CRM-30: what is built and what is not
+
+- **Repeat lead:** a lead linked to a contact or company. It is worked out from the link, so it is the same for everyone. A list filter, a badge, and a notice on the lead say so.
+- **Known client:** a web-form enquiry whose phone or email matches a contact (any phone or email on it, in any format) is linked to that contact and its company. The match ignores contacts in the recycle bin and other companies. When several match, the most recently changed contact wins. A match with an earlier lead only is a duplicate, not a repeat.
+- **Convert:** a repeat lead converts only into a deal for its client. No contact or company is created, and a person whose role cannot see the client can still convert their own repeat lead.
+- **Deal labels:** a deal is a repeat deal when its client had already won a deal on the day it was created (the win date counts, not the other deal's creation date), and a repeat enquiry when it came from a repeat lead and the client had none. It is decided once, company-wide, when the deal is saved or its client changes, and stored. So an Employee and a manager see the same label, and winning a later deal never relabels an earlier one. The deals board has a filter and a badge; the deal page shows a chip.
+- **Setting:** Settings → CRM settings. On (default): a repeat lead. Off: the enquiry is added to the client's open deal, else their open lead, with a timeline entry and a notification to its owner; with nothing open it makes an ordinary new lead. Needs the CRM settings right to change.
+- **Owner of a repeat lead:** the assignment rules, as for any new web lead. Bitrix24's help page does not say who owns a repeat lead.
+- **Existing data:** every lead where someone had already picked a client by hand is now a repeat lead, so its convert dialog offers only a deal. Bulk convert follows the same rule.
+- **Not done:**
+  - Bitrix24's third option (a "legacy" mode that adds the enquiry to the contact's form after a qualified lead) is not built.
+  - Leads created by hand, by import or by merge are linked only when a person picks the client. Only the web form links by phone or email, because that is the only automatic channel today. Email and calls link the same way when they arrive (phase 9).
+  - A deal's repeat filter works on the pipeline board only. The full server-side deal list comes with CRM-34.
+  - "Add to existing" writes a timeline line, not an incoming activity, until CRM-31 exists.
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 

@@ -161,6 +161,7 @@ function LeadsScreen() {
   const [copyFrom, setCopyFrom] = useState<Lead | null>(null);
   const [convertOnOpen, setConvertOnOpen] = useState(false);
   const [excluded, setExcluded] = useState('');
+  const [repeat, setRepeat] = useState('');
   // Custom fields (ADM-13): their filters, columns and the names of linked records shown in them.
   const customDefs = useCustomFields('lead');
   const cfs = useMemo(() => customDefs ?? [], [customDefs]);
@@ -221,8 +222,8 @@ function LeadsScreen() {
 
   /** The filters as the server wants them (CRM-03). */
   const filterParams = useCallback(
-    () => ({ tab, search: q, status, source, owner, from, to, counter, excluded, sort, dir, ...cfFilter }),
-    [tab, q, status, source, owner, from, to, counter, excluded, sort, dir, cfFilter],
+    () => ({ tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, ...cfFilter }),
+    [tab, q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, cfFilter],
   );
 
   const load = useCallback(async () => {
@@ -312,7 +313,7 @@ function LeadsScreen() {
 
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const safePage = Math.min(page, pages - 1);
-  const filtersOn = !!q || status !== 'any' || source !== 'any' || owner !== 'any' || !!from || !!to || !!counter || !!excluded || Object.keys(cfFilter).length > 0;
+  const filtersOn = !!q || status !== 'any' || source !== 'any' || owner !== 'any' || !!from || !!to || !!counter || !!excluded || !!repeat || Object.keys(cfFilter).length > 0;
   const sources = data?.sources ?? [];
   const selectedIds = useMemo(() => [...selected], [selected]);
   const bulkCount = allMatching ? total : selectedIds.length;
@@ -336,6 +337,7 @@ function LeadsScreen() {
     setTo('');
     setCounter('');
     setExcluded('');
+    setRepeat('');
     setCfFilter({});
     setPage(0);
     setSelected(new Set());
@@ -612,6 +614,11 @@ function LeadsScreen() {
           <option value="hide">Hide do not contact</option>
           <option value="only">Do not contact only</option>
         </select>
+        <select aria-label="Repeat lead" className={field} value={repeat} onChange={(e) => refilter(setRepeat)(e.target.value)}>
+          <option value="">Repeat lead: any</option>
+          <option value="yes">Repeat leads only</option>
+          <option value="no">New clients only</option>
+        </select>
         <label className="flex items-center gap-1 text-sm text-ink-500">
           From
           <input type="date" className={field} value={from} onChange={(e) => refilter(setFrom)(e.target.value)} />
@@ -884,6 +891,7 @@ function LeadsScreen() {
                           {[l.company_name, l.email].filter(Boolean).join(' · ')}
                           {l.is_duplicate && <span className="ml-1 rounded-sm bg-warning-subtle px-1 text-warning-strong">possible duplicate</span>}
                           {l.excluded_at && <span className="ml-1 rounded-sm bg-danger-faint px-1 text-danger-strong">do not contact</span>}
+                          {(l.contact_id || l.company_id) && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-info-strong">repeat lead</span>}
                           {!!l.open_tasks && (
                             <span className={cn('ml-1 rounded-sm px-1', l.overdue_tasks ? 'bg-danger-faint text-danger-strong' : 'bg-surface-subtle text-ink-500')}>
                               {l.overdue_tasks ? `${l.overdue_tasks} overdue to-do${l.overdue_tasks === 1 ? '' : 's'}` : `${l.open_tasks} to-do${l.open_tasks === 1 ? '' : 's'}`}
@@ -1041,7 +1049,7 @@ function LeadsScreen() {
 
 interface TimelineEntry {
   id: string;
-  activity_type: 'created' | 'status_change' | 'owner_change' | 'updated' | 'note' | 'merged' | 'converted';
+  activity_type: 'created' | 'status_change' | 'owner_change' | 'updated' | 'note' | 'merged' | 'converted' | 'enquiry';
   old_value: string | null;
   new_value: string | null;
   body: string | null;
@@ -1067,6 +1075,8 @@ function describe(a: TimelineEntry): string {
       return `Lead added${a.new_value ? ` from ${a.new_value}` : ''}`;
     case 'status_change':
       return `Stage changed from ${a.old_stage ?? a.old_value} to ${a.new_stage ?? a.new_value}${a.body ? ` (${a.body})` : ''}`;
+    case 'enquiry':
+      return `New enquiry${a.new_value ? ` from ${a.new_value}` : ''}${a.body ? `: ${a.body}` : ''}`;
     case 'owner_change':
       return `Owner changed${a.old_owner_name ? ` from ${a.old_owner_name}` : ''} to ${a.new_owner_name ?? 'nobody'}${a.body ? ` (${a.body})` : ''}`;
     default:
@@ -1786,6 +1796,11 @@ function LeadPanel({
           Do not contact: this lead asked not to be contacted, or is spam. Campaigns and call lists leave it out.
         </p>
       )}
+      {(lead.contact_id || lead.company_id) && !converted && (
+        <p role="status" className="rounded-md border border-info-line bg-info-faint p-2 text-sm text-info-strong">
+          Repeat lead: {[lead.client_contact_name, lead.client_company_name].filter(Boolean).join(' at ') || 'this client'} is already in your CRM. Converting makes a deal for them.
+        </p>
+      )}
       <ObserversRow lead={lead} people={people} onChanged={() => onChanged()} />
 
       {converted && (
@@ -2014,6 +2029,9 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
   const [conv, setConv] = useState({ company_name: '', create_contact: true, create_company: true, create_deal: true, deal_name: '', value: '', pipeline_id: '', close: '' });
   const [busy, once] = useOnce();
   const required = preview?.pipelines.find((p) => p.id === conv.pipeline_id)?.first_stage_required ?? [];
+  /** A repeat lead's client is already in the CRM, so it converts only into a deal for that client (CRM-30). */
+  const repeat = !!(lead.contact_id || lead.company_id);
+  const clientName = [lead.client_contact_name, lead.client_company_name].filter(Boolean).join(' at ') || 'its client';
 
   useEffect(() => {
     api<ConvertPreview>(`/leads/${lead.id}/convert-preview`)
@@ -2038,9 +2056,23 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
 
   const convert = async () => {
     setError('');
-    if (!conv.create_contact && !conv.create_company && !conv.create_deal) return setError('Choose at least one of contact, company or deal to create.');
+    if (!repeat && !conv.create_contact && !conv.create_company && !conv.create_deal) return setError('Choose at least one of contact, company or deal to create.');
     const value = conv.value.trim() ? parseRupees(conv.value) : 0;
     if (value === null) return setError('Enter the deal value in rupees, like 1,50,000');
+    if (repeat) {
+      if (value === null) return setError('Enter the deal value in rupees, like 1,50,000');
+      if (required.includes('expected_close_date') && !conv.close) return setError('This pipeline needs an expected close date for new deals.');
+      if (required.includes('value') && !value) return setError('This pipeline needs a deal value for new deals.');
+      try {
+        await api(`/leads/${lead.id}/convert`, {
+          method: 'POST',
+          body: { create_deal: true, deal_name: conv.deal_name, deal_value_in_paise: value, pipeline_id: conv.pipeline_id || undefined, expected_close_date: conv.close || undefined, create_custom_fields: createFields || undefined },
+        });
+        return onDone(`${lead.name} is now a deal for ${clientName} on the Deals board.`);
+      } catch (err) {
+        return setError(err instanceof Error ? err.message : 'Could not convert');
+      }
+    }
     if (conv.create_deal && required.includes('expected_close_date') && !conv.close) return setError('This pipeline needs an expected close date for new deals.');
     if (conv.create_deal && required.includes('value') && !value) return setError('This pipeline needs a deal value for new deals.');
     const contact = preview?.matches.contacts.find((c) => c.id === contactChoice);
@@ -2088,8 +2120,15 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
   const radio = 'flex items-start gap-2 text-base';
   return (
     <section className="flex flex-col gap-3 rounded-md border border-line bg-surface-subtle p-3" aria-label="Convert lead">
-      <p className="text-base font-medium">Turn this lead into a contact, a company and a deal in one step</p>
+      {repeat ? (
+        <p className="text-base">
+          <span className="font-medium">Repeat lead.</span> {clientName} is already in your CRM, so this lead becomes a deal for them. No new contact or company is made.
+        </p>
+      ) : (
+        <p className="text-base font-medium">Turn this lead into a contact, a company and a deal in one step</p>
+      )}
 
+      {!repeat && (<>
       <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
         <legend className="text-sm text-ink-500">Create from this lead</legend>
         {([['create_contact', 'Contact'], ['create_company', 'Company'], ['create_deal', 'Deal']] as const).map(([k, label]) => (
@@ -2147,11 +2186,12 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
       {lead.gstin && companyChoice === 'new' && conv.company_name.trim() && (
         <p className="text-sm text-ink-500">The company gets the lead’s GSTIN {lead.gstin}, its state and PAN.</p>
       )}
+      </>)}
 
       {(() => {
         // Custom fields of the lead that a new record has no field for: an admin can have them made (ADM-13).
         const un = preview?.custom_unmatched;
-        const names = [...new Set([...(conv.create_contact && contactChoice === 'new' ? un?.contact ?? [] : []), ...(conv.create_company && companyChoice === 'new' ? un?.company ?? [] : []), ...(conv.create_deal ? un?.deal ?? [] : [])])];
+        const names = repeat ? [...(un?.deal ?? [])] : [...new Set([...(conv.create_contact && contactChoice === 'new' ? un?.contact ?? [] : []), ...(conv.create_company && companyChoice === 'new' ? un?.company ?? [] : []), ...(conv.create_deal ? un?.deal ?? [] : [])])];
         if (!names.length) return null;
         return isAdmin(me) ? (
           <label className="flex items-start gap-2 rounded-md border border-line bg-surface-subtle p-3 text-sm">
@@ -2164,7 +2204,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
           <p className="rounded-md border border-line bg-surface-subtle p-3 text-sm text-ink-500">These custom fields have no matching field on the new records, so their values stay on the lead: {names.join(', ')}. An admin can create them.</p>
         );
       })()}
-      {conv.create_deal && (
+      {(repeat || conv.create_deal) && (
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
           <Labeled label="Deal name">
             <input className={cn(field, 'w-full')} value={conv.deal_name} onChange={(e) => setConv({ ...conv, deal_name: e.target.value })} />
@@ -2189,7 +2229,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
         </div>
       )}
       <p className="text-sm text-ink-500">
-        {conv.create_deal ? 'The lead’s notes and tasks move to the deal.' : 'The lead’s tasks move to the contact; its notes stay on the lead.'}
+        {repeat || conv.create_deal ? 'The lead’s notes and tasks move to the deal.' : 'The lead’s tasks move to the contact; its notes stay on the lead.'}
       </p>
       {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
       <div>

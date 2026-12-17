@@ -47,8 +47,9 @@ async function logActivity(
   values: { old?: string | null; new?: string | null; body?: string | null } = {}
 ) {
   await client.query(
-    `INSERT INTO lead_activities (tenant_id, lead_id, activity_type, old_value, new_value, body, user_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    // clock_timestamp, not now(): lines written in one transaction (a merge) keep the order they happened in.
+    `INSERT INTO lead_activities (tenant_id, lead_id, activity_type, old_value, new_value, body, user_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp())`,
     [ctx.tenantId, leadId, type, values.old ?? null, values.new ?? null, values.body ?? null, ctx.userId ?? null]
   );
 }

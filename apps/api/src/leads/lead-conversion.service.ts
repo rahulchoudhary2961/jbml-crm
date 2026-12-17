@@ -174,6 +174,13 @@ export class LeadConversionService {
     const result = await this.db.transaction(async (client) => {
       const lead = await this.lead(client, leadId, true);
       if (lead.status === 'converted') throw new BadRequestException('This lead was already converted');
+      // A repeat lead (CRM-30) belongs to a client already in the CRM, so it converts only into a deal for that
+      // client, as in Bitrix24. The client may be outside this person's role; the deal still links to it.
+      const repeat = !!(lead.contact_id || lead.company_id);
+      if (repeat) {
+        if (data.create_deal === false) throw new BadRequestException('A repeat lead converts only into a deal, because its client is already in your CRM');
+        data = { ...data, contact_id: undefined, company_id: undefined, create_contact: false, create_company: false, skip_duplicate_check: true };
+      }
 
       const companyName = String((data.company_name !== undefined ? data.company_name : lead.company_name) ?? '').trim();
       // Something must come out of it: a contact, a company or a deal (Bitrix24 offers the same combinations, §2.0).
@@ -206,9 +213,9 @@ export class LeadConversionService {
         JSON.stringify((await this.cf.copy(ctx, 'lead', to, (lead.custom ?? {}) as Record<string, unknown>, { create: !!data.create_custom_fields, q: client })).custom);
 
       // Company: an existing one, or a new one with everything the lead knows about it.
-      let companyId: string | null = data.company_id || null;
+      let companyId: string | null = repeat ? ((lead.company_id as string | null) ?? null) : data.company_id || null;
       let companyCreated = false;
-      if (companyId) {
+      if (companyId && !repeat) {
         if ((await client.query(`SELECT 1 FROM companies WHERE id = $1`, [companyId])).rows.length === 0) {
           throw new BadRequestException('That company does not exist');
         }
@@ -269,6 +276,8 @@ export class LeadConversionService {
         ).rows[0];
       }
 
+      if (repeat && lead.contact_id) contact = { id: lead.contact_id };
+
       // Deal: carries the value, source, owner and notes of the lead.
       let deal: Record<string, any> | null = null;
       if (data.create_deal !== false) {
@@ -320,7 +329,7 @@ export class LeadConversionService {
       await client.query(
         `INSERT INTO lead_activities (tenant_id, lead_id, activity_type, old_value, new_value, user_id, body)
          VALUES ($1, $2, 'converted', $3, 'converted', $4, $5)`,
-        [ctx.tenantId, leadId, lead.status, ctx.userId ?? null, `Became ${[contact && 'a contact', companyCreated && 'a company', deal && `the deal ${deal.name}`].filter(Boolean).join(', ') || 'a link to an existing company'}`]
+        [ctx.tenantId, leadId, lead.status, ctx.userId ?? null, `Became ${[contact && !repeat && 'a contact', companyCreated && 'a company', deal && `the deal ${deal.name}`].filter(Boolean).join(', ') || 'a link to an existing company'}`]
       );
       if (deal) {
         // The lead's history moves to the deal's timeline (CRM-05): one line per entry, oldest first.
@@ -333,6 +342,7 @@ export class LeadConversionService {
                     WHEN 'owner_change' THEN 'owner changed' || COALESCE(' (' || a.body || ')', '')
                     WHEN 'merged' THEN COALESCE(a.body, 'merged with another lead')
                     WHEN 'note' THEN 'note: ' || COALESCE(a.body, '')
+                    WHEN 'enquiry' THEN 'new enquiry' || COALESCE(' from ' || a.new_value, '') || COALESCE(': ' || a.body, '')
                     ELSE COALESCE(a.body, 'edited') END,
                   a.created_at
            FROM lead_activities a

@@ -45,13 +45,13 @@ These are the PRD requirements we build before the first paying customer. Everyt
 | Area | In the launch | Moved to after launch |
 |---|---|---|
 | Sign-in and admin | ADM-01, 02, 03, 04, 05, 07, 08, 10, 11, 13, 15; SET-01 | — |
-| CRM | CRM-01, 03, 04, 05, 06, 07, 08, 09, 11, 17, 20 to 45 (full Bitrix24 CRM plan, docs/CRM-PLAN.md, approved 16 Dec 2026) | CRM-13 (WhatsApp and email inbox); CRM-46, 47 (workflows, custom record types) |
+| CRM | CRM-01, 03, 04, 05, 06, 07, 08, 09, 11, 13, 14, 15, 17, 20 to 47 (full Bitrix24 CRM plan, docs/CRM-PLAN.md, approved 16 Dec 2026; workflows, custom record types and channels added 18 Dec 2026) | — |
 | Tasks | TSK-01, 02, 03, 04, 05, 06 | — |
 | Chat and collaboration | COL-03 (messenger), COL-12 (notifications), COL-13 (search) | COL-01 (feed), COL-06 (calendar), COL-08 (drive) |
 | HR | — | HR-01 (directory), HR-03 (clock-in and top-bar timer) |
 | Mobile | Web app works on phones | MOB-01 to MOB-05 (native apps) |
 | Super-admin | SA-01, 02, 03, 04, 05, 06, 07, 08, 09, 12, 13, 16 | — |
-| Integrations | Payment gateway, email, SMS | WhatsApp Business Platform |
+| Integrations | Payment gateway, email (sending and mailbox), SMS, WhatsApp Business Platform, telephony, e-signature (providers not chosen yet) | — |
 
 The moved items are a proposal. Change this table to bring any of them back into the launch.
 
