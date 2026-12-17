@@ -11,6 +11,7 @@ import { CrmListsModule } from './crm-lists/crm-lists.module.js';
 import { CustomFieldsModule } from './custom-fields/custom-fields.module.js';
 import { FormLayoutsModule } from './form-layouts/form-layouts.module.js';
 import { RecycleBinModule } from './recycle-bin/recycle-bin.module.js';
+import { ActivitiesModule } from './activities/activities.module.js';
 import { DealsModule } from './deals/deals.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
 import { ProductsModule } from './products/products.module.js';
@@ -42,6 +43,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     CustomFieldsModule,
     FormLayoutsModule,
     RecycleBinModule,
+    ActivitiesModule,
     DealsModule,
     ContactsModule,
     ProductsModule,

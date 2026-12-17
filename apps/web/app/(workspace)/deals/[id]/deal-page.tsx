@@ -10,6 +10,8 @@ import { waNumber } from '@/lib/csv';
 import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { ListSelect } from '@/components/crm/ListSelect';
+import { Activities } from '@/components/crm/Activities';
+import { can, useAccess } from '@/lib/access';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
@@ -33,6 +35,7 @@ const LOG_TYPES = [
 /** Deal page (CRM-07): details, stage, won/lost, and one timeline, newest first. */
 export function DealPage({ id }: { id: string }) {
   const router = useRouter();
+  const access = useAccess();
   const [data, setData] = useState<Timeline | null>(null);
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
@@ -112,7 +115,8 @@ export function DealPage({ id }: { id: string }) {
       key: a.id,
       at: a.created_at,
       who: a.user_id,
-      body: a.body,
+      // An activity line is its own text; the others show their note under it.
+      body: a.activity_type === 'activity' ? null : a.body,
       text:
         a.activity_type === 'stage_change' ? `moved the deal from ${a.old_stage ?? '—'} to ${a.new_stage ?? '—'}`
         : a.activity_type === 'value_change' ? `changed the value from ${rupees(Number(a.old_value))} to ${rupees(Number(a.new_value))}`
@@ -124,6 +128,8 @@ export function DealPage({ id }: { id: string }) {
         : a.activity_type === 'company_change' ? 'changed the company'
         : a.activity_type === 'renamed' ? `renamed the deal to “${a.new_value}”`
         : a.activity_type === 'created' ? 'created the deal'
+        : a.activity_type === 'activity' ? (a.body ?? 'changed an activity')
+        : a.activity_type === 'enquiry' ? `received a new enquiry${a.new_value ? ` from ${a.new_value}` : ''}`
         : a.activity_type === 'enquiry' ? `received a new enquiry${a.new_value ? ` from ${a.new_value}` : ''}`
         : a.activity_type === 'fields_change' ? 'changed custom fields'
         : `logged a ${a.activity_type === 'whatsapp' ? 'WhatsApp message' : a.activity_type}`,
@@ -211,6 +217,9 @@ export function DealPage({ id }: { id: string }) {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="flex flex-col gap-4 lg:col-span-2">
+          <section className="rounded-lg border border-line bg-surface p-4">
+            <Activities type="deal" id={id} people={people} canEdit={can(access, 'deal', 'edit')} onChanged={() => void load()} />
+          </section>
           <section className="rounded-lg border border-line bg-surface p-4" aria-label="Log activity">
             <div className="mb-2 flex flex-wrap gap-1">
               {LOG_TYPES.map(([t, label]) => (

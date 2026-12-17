@@ -16,6 +16,7 @@ import { ErrorState, NewTaskDialog, PersonAvatar, StateBox } from '../tasks/task
 import { useOnce } from '@/lib/use-once';
 import { isAdmin, useMe } from '@/lib/session';
 import { ClientField, type ClientValue } from '@/components/crm/ClientPicker';
+import { Activities } from '@/components/crm/Activities';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -1688,6 +1689,9 @@ function LeadPanel({
   onOpen: (id: string) => void;
 }) {
   const converted = lead.status === 'converted';
+  const access = useAccess();
+  // A change to an activity writes a line on the timeline, so the timeline reloads.
+  const [timelineKey, setTimelineKey] = useState(0);
   const { manual, byCode, name, tone } = useStages();
   const [lostReason, setLostReason] = useState('');
   const [form, setForm] = useState({
@@ -1978,7 +1982,8 @@ function LeadPanel({
         </div>
       </form>
 
-      <LeadTimeline lead={lead} />
+      <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => setTimelineKey((k) => k + 1)} />
+      <LeadTimeline key={timelineKey} lead={lead} />
 
       {taskOpen && (
         <LeadTaskDialog lead={lead} people={people} me={me} onClose={() => setTaskOpen(false)} onCreated={() => onChanged('Task added. Find it in My tasks.')} />

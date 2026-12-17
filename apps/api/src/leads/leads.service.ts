@@ -276,8 +276,10 @@ export class LeadsService {
     const cols = LEAD_COLUMNS.split(',').map((c) => `l.${c.trim()}`).join(', ');
     const rows = await t.query(
       `SELECT ${cols}, ${CLIENT_SQL},
-              (SELECT count(*)::int FROM tasks k WHERE k.related_type = 'lead' AND k.related_id = l.id AND k.status <> 'done') AS open_tasks,
-              (SELECT count(*)::int FROM tasks k WHERE k.related_type = 'lead' AND k.related_id = l.id AND k.status <> 'done' AND k.deadline < now()) AS overdue_tasks,
+              (SELECT count(*)::int FROM tasks k WHERE k.related_type = 'lead' AND k.related_id = l.id AND k.status <> 'done')
+                + (SELECT count(*)::int FROM crm_activities a WHERE a.lead_id = l.id AND a.completed_at IS NULL AND a.kind <> 'incoming') AS open_tasks,
+              (SELECT count(*)::int FROM tasks k WHERE k.related_type = 'lead' AND k.related_id = l.id AND k.status <> 'done' AND k.deadline < now())
+                + (SELECT count(*)::int FROM crm_activities a WHERE a.lead_id = l.id AND a.completed_at IS NULL AND a.kind <> 'incoming' AND a.deadline < now()) AS overdue_tasks,
               ${DUPLICATE_SQL} AS is_duplicate,
               count(*) OVER ()::int AS full_count
        FROM leads l
@@ -455,6 +457,8 @@ export class LeadsService {
         [keepId, others]
       );
       await client.query(`UPDATE lead_activities SET lead_id = $1 WHERE lead_id = ANY($2::uuid[])`, [keepId, others]);
+      // Calls, meetings and to-dos (CRM-31) move to the kept lead before the others are deleted, or deleting them would delete these too.
+      await withCompanyWide(client, () => client.query(`UPDATE crm_activities SET lead_id = $1, updated_at = now() WHERE lead_id = ANY($2::uuid[])`, [keepId, others]));
       // A lead the person may not delete stops the whole merge, so no history is left moved with the lead still there.
       const removed = await client.query(`DELETE FROM leads WHERE id = ANY($1::uuid[]) RETURNING id`, [others]);
       if (removed.rows.length !== others.length) throw new ForbiddenException('You do not have permission to delete one of these leads, so they cannot be merged');

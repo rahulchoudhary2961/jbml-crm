@@ -1,6 +1,7 @@
 'use client';
 
 import { can, useAccess } from '@/lib/access';
+import { Activities } from '@/components/crm/Activities';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -387,6 +388,7 @@ function DetailPanel({
   onError: (msg: string) => void;
 }) {
   const router = useRouter();
+  const access = useAccess();
   const [busy, setBusy] = useState(false);
   const wa = waNumber(person?.phone ?? person?.phone_normalized ?? company?.phone);
 
@@ -489,6 +491,7 @@ function DetailPanel({
           )}
         </div>
       )}
+      <Activities key={`a-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} />
       <Related key={person ? `p-${person.id}` : `c-${company?.id}`} kind={person ? 'contacts' : 'companies'} id={(person ?? company)!.id} />
       {person && (
         <div className="flex flex-col gap-2 border-t border-line pt-3">

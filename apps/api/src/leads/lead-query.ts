@@ -123,8 +123,15 @@ const SORTS: Record<string, string> = {
   updated: 'l.updated_at',
 };
 
-/** Open to-dos on a lead are its tasks that are not done (TSK-01 links tasks to leads). */
-const OPEN_TASK = `SELECT 1 FROM tasks t WHERE t.related_type = 'lead' AND t.related_id = l.id AND t.status <> 'done'`;
+/**
+ * Open to-dos on a lead: its tasks that are not done (TSK-01 links tasks to leads) and its open activities (CRM-31).
+ * An open incoming item (an enquiry, a payment) has no deadline: it keeps a lead from being idle but is no to-do.
+ */
+const OPEN_TASK = `SELECT 1 FROM (
+    SELECT t.deadline, false AS incoming FROM tasks t WHERE t.related_type = 'lead' AND t.related_id = l.id AND t.status <> 'done'
+    UNION ALL
+    SELECT a.deadline, (a.kind = 'incoming') AS incoming FROM crm_activities a WHERE a.lead_id = l.id AND a.completed_at IS NULL
+  ) t WHERE true`;
 const TODAY_END = `((date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') + interval '1 day') AT TIME ZONE 'Asia/Kolkata')`;
 /** Counters only count leads still being worked: those in a stage marked "in work". */
 const WORKING = `l.status IN (SELECT s.code FROM lead_stages s WHERE s.semantic = 'open')`;
@@ -132,7 +139,7 @@ const WORKING = `l.status IN (SELECT s.code FROM lead_stages s WHERE s.semantic 
 export const COUNTER_SQL: Record<(typeof LEAD_COUNTERS)[number], string> = {
   overdue: `${WORKING} AND EXISTS (${OPEN_TASK} AND t.deadline < now())`,
   today: `${WORKING} AND EXISTS (${OPEN_TASK} AND t.deadline >= now() AND t.deadline < ${TODAY_END})`,
-  planned: `${WORKING} AND EXISTS (${OPEN_TASK} AND (t.deadline IS NULL OR t.deadline >= now()))`,
+  planned: `${WORKING} AND EXISTS (${OPEN_TASK} AND NOT t.incoming AND (t.deadline IS NULL OR t.deadline >= now()))`,
   idle: `${WORKING} AND NOT EXISTS (${OPEN_TASK})`,
 };
 

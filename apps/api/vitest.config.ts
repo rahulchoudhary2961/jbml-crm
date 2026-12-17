@@ -8,5 +8,7 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.spec.ts'],
+    // These run against a real database with thousands of rows, so 5 s is too tight on a busy machine.
+    testTimeout: 30_000,
   },
 });

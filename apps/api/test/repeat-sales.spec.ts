@@ -191,6 +191,10 @@ describe('Repeat leads and deals', () => {
     const entry = (await admin.query(`SELECT activity_type, new_value, body FROM deal_activities WHERE deal_id = $1`, [open])).rows;
     expect(entry).toEqual([{ activity_type: 'enquiry', new_value: 'Web form: Contact us', body: 'Need 20 more units' }]);
     expect(notify).toHaveBeenCalledWith({ tenantId: tenant }, [mia], expect.objectContaining({ type: 'deal_enquiry', link: `/deals/${open}` }));
+    // It is also an incoming item on the deal (CRM-31): no deadline, open until someone deals with it, for the deal's owner.
+    expect((await admin.query(`SELECT kind, incoming_kind, subject, description, deadline, completed_at, responsible_id FROM crm_activities WHERE deal_id = $1`, [open])).rows).toEqual([
+      { kind: 'incoming', incoming_kind: 'enquiry', subject: 'New enquiry from Ravi', description: 'Need 20 more units', deadline: null, completed_at: null, responsible_id: mia },
+    ]);
 
     // No open deal but an open lead: the enquiry goes on the lead.
     const tara = await contact('Tara', '98111 00005', null, raj);
@@ -198,6 +202,7 @@ describe('Repeat leads and deals', () => {
     await submit(key, { name: 'Tara', phone: '98111 00005' });
     expect(await leadCount()).toBe(before + 1);
     expect((await admin.query(`SELECT activity_type FROM lead_activities WHERE lead_id = $1`, [lead])).rows).toEqual([{ activity_type: 'enquiry' }]);
+    expect((await admin.query(`SELECT incoming_kind, responsible_id FROM crm_activities WHERE lead_id = $1`, [lead])).rows).toEqual([{ incoming_kind: 'enquiry', responsible_id: raj }]);
 
     // Nothing open (the deal is won): an ordinary new lead, not linked.
     await admin.query(`UPDATE deals SET status = 'won' WHERE id = $1`, [open]);

@@ -4,7 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { parseGstin } from '../common/gst.js';
 import { emailNorms, phoneNorms, type Point } from '../common/contact-points.js';
-import { hasRight, requireCan } from '../common/access.js';
+import { hasRight, requireCan, withCompanyWide } from '../common/access.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { missingRequired, requiredMessage } from '../deals/deals.service.js';
 
@@ -326,6 +326,18 @@ export class LeadConversionService {
          WHERE related_type = 'lead' AND related_id = $1`,
         [leadId, deal ? 'deal' : contact ? 'contact' : 'company', deal ? deal.id : contact ? contact.id : companyId]
       );
+      // Open activities (CRM-31) follow it too; finished ones stay on the lead as its history.
+      const moveTo = deal ? (['deal_id', deal.id] as const) : contact ? (['contact_id', contact.id] as const) : companyId ? (['company_id', companyId] as const) : null;
+      if (moveTo) {
+        const moved = await withCompanyWide(client, () =>
+          client.query(`UPDATE crm_activities SET lead_id = NULL, ${moveTo[0]} = $2, updated_at = now() WHERE lead_id = $1 AND completed_at IS NULL`, [leadId, moveTo[1]])
+        );
+        if (deal && moved.rowCount) {
+          await client.query(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, user_id, body) VALUES ($1, $2, 'activity', $3, $4)`, [
+            ctx.tenantId, deal.id, ctx.userId ?? null, `${moved.rowCount} open activit${moved.rowCount === 1 ? 'y' : 'ies'} moved here from the lead`,
+          ]);
+        }
+      }
       await client.query(
         `INSERT INTO lead_activities (tenant_id, lead_id, activity_type, old_value, new_value, user_id, body)
          VALUES ($1, $2, 'converted', $3, 'converted', $4, $5)`,

@@ -147,7 +147,7 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 
 ### Phase 3. Lead and deal work (14 wk)
 
-**Built so far:** CRM-30, 18 Dec 2026. See "CRM-30: what is built and what is not" below the table.
+**Built so far:** CRM-30 and CRM-31, 18 Dec 2026. See "what is built and what is not" under each, below the table.
 
 | ID | What | Pri | Wk | Done when |
 |---|---|---|---|---|
@@ -174,7 +174,29 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
   - Bitrix24's third option (a "legacy" mode that adds the enquiry to the contact's form after a qualified lead) is not built.
   - Leads created by hand, by import or by merge are linked only when a person picks the client. Only the web form links by phone or email, because that is the only automatic channel today. Email and calls link the same way when they arrive (phase 9).
   - A deal's repeat filter works on the pipeline board only. The full server-side deal list comes with CRM-34.
-  - "Add to existing" writes a timeline line, not an incoming activity, until CRM-31 exists.
+
+#### CRM-31: what is built and what is not
+
+- **Model:** a new table, not the Tasks module and not the timeline history. An activity has a kind (call, meeting, to-do, email, or "incoming"), a subject (default "Contact customer"), a description, a deadline (default 3 days ahead, IST), the person responsible, a colour, an address, a video link, "add to calendar", "complete automatically when the stage changes", customers involved and colleagues invited.
+- **Reminders:** up to 5 per activity, as minutes before the deadline (presets: at the time, 15 minutes, 1 hour, 1 day, or any custom time up to 30 days). A database function claims each due reminder once and tells the person responsible at that moment, in the app. It runs every 30 seconds from the API. Nothing is sent for a finished activity, a deleted or binned record, or someone who has left. A reminder more than a week late is dropped, and one whose time had already passed when it was set is never sent late. Postponing moves the reminders with the deadline.
+- **Actions:** add, edit, complete, postpone (by an hour, a day, 3 days, a week, or to a date) and delete. "It already happened" logs one as done with no reminders. Each action is a line on a lead's or deal's timeline.
+- **Incoming items:** no deadline, open until someone completes them. Made for an enquiry added to an open deal or lead (CRM-30) and for a payment received on an invoice. Missed calls, emails and chats wait on providers.
+- **Who sees and changes them:** an activity is visible exactly when its record is, through the record's own row-level security, so an Employee sees activities only on their own records and another company sees none. Adding, editing, completing, postponing or deleting needs the right to edit the record. Others get "not found".
+- **Automatic completion:** a database trigger on a lead's status and a deal's stage, so a bulk move, a board drag, a merge and later an automation rule all complete the flagged activities.
+- **Merge and convert:** a merge moves the merged leads' activities to the kept lead before deleting them. Converting moves open activities to the deal (or the contact, or the company); finished ones stay on the lead.
+- **Counters:** a lead's open to-dos now count its open activities as well as its tasks, so a lead with only an activity is not "idle". An open incoming item keeps a lead from being idle and is not a to-do.
+- **Limit:** a record holds at most 200 open activities (the "limit reached" state).
+- **Where:** a panel on a lead, a deal, a contact and a company. Quotes and invoices are supported by the API and the payment item, but have no panel yet.
+- **Not done:**
+  - **Calendar:** "add to calendar" is a stored flag. The Calendar view comes with CRM-33.
+  - **Files:** attachments wait on file storage.
+  - **Other channels:** reminders are in-app notifications only. Email, SMS and WhatsApp reminders wait on providers.
+  - **Scheduler:** the 30-second timer runs inside the API and moves to the queue worker in phase 7.
+  - **Customers:** the form picks one customer; the API accepts up to 20.
+  - **Reopen and repeat:** there is no reopening a done activity and no repeating activity.
+  - **Timelines:** contacts and companies show the activity list, not a history, until CRM-34.
+  - **Tasks:** existing tasks linked to records stay as tasks and are not converted.
+  - **Visibility:** someone given an activity on a record they cannot see will not see it, because it follows the record.
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 
