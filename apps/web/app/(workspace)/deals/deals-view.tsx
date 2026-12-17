@@ -38,6 +38,16 @@ const DEFAULT_COLUMNS = ['company', 'stage', 'value', 'owner', 'close'];
 const PAGE = 50;
 
 /** Deals: pipeline board and list with filters, saved views and bulk actions (CRM-03, CRM-06). */
+type DealCounter = 'incoming' | 'current' | 'overdue' | 'idle';
+const PERSON = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The chips above the board (CRM-32), after Bitrix24's "My items": each is a flag the server worked out for the deal, so the board never decides what "due soon" means. */
+const DEAL_COUNTERS: { id: DealCounter; label: string; tone?: 'good' | 'danger'; flag: (d: Deal) => boolean }[] = [
+  { id: 'incoming', label: 'Incoming', tone: 'good', flag: (d) => !!d.has_incoming },
+  { id: 'current', label: 'Planned', tone: 'danger', flag: (d) => !!d.is_current },
+  { id: 'overdue', label: 'Overdue', tone: 'danger', flag: (d) => !!d.is_overdue },
+  { id: 'idle', label: 'No to-do', tone: 'danger', flag: (d) => !!d.is_idle },
+];
+
 export function DealsView() {
   const access = useAccess();
   const router = useRouter();
@@ -51,6 +61,8 @@ export function DealsView() {
   const [owner, setOwner] = useState('any');
   const [stageFilter, setStageFilter] = useState('any');
   const [repeat, setRepeat] = useState('any');
+  const [counter, setCounter] = useState<DealCounter | ''>('');
+  const [me, setMe] = useState('');
   const [closeFrom, setCloseFrom] = useState('');
   const [closeTo, setCloseTo] = useState('');
   const [layout, setLayout] = useState<ViewLayout>('board');
@@ -105,17 +117,17 @@ export function DealsView() {
     // Loading data from the API when the page opens is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadPipelines();
-    api<{ people: Person[] }>('/people').then((d) => setPeople(d.people)).catch(() => {});
+    api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
   }, [loadPipelines]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadBoard();
   }, [loadBoard]);
 
-  const shown = useMemo(() => {
+  // Every filter except the owner and the chips: what the chips count within.
+  const base = useMemo(() => {
     const q = query.trim().toLowerCase();
     return deals.filter((d) => {
-      if (owner === 'none' ? d.owner_id : owner !== 'any' && d.owner_id !== owner) return false;
       if (stageFilter !== 'any' && d.stage_id !== stageFilter) return false;
       if (repeat !== 'any' && (repeat === 'new' ? !!d.repeat_kind : d.repeat_kind !== repeat)) return false;
       const close = d.expected_close_date?.slice(0, 10) ?? '';
@@ -123,7 +135,41 @@ export function DealsView() {
       if (closeTo && (!close || close > closeTo)) return false;
       return !q || `${d.name} ${d.contact_name ?? ''} ${d.company_name ?? ''} ${d.source ?? ''}`.toLowerCase().includes(q);
     });
-  }, [deals, query, owner, stageFilter, repeat, closeFrom, closeTo]);
+  }, [deals, query, stageFilter, repeat, closeFrom, closeTo]);
+  // The chips count one person's deals: the one in the Owner filter, else the one asking. A chip sets the owner too, so its number is its list.
+  const countersFor = PERSON.test(owner) ? owner : me;
+  const seeEveryone = access?.levels.deal.read === 'all';
+  const counts = useMemo(() => {
+    const mine = base.filter((d) => d.owner_id === countersFor);
+    return Object.fromEntries(DEAL_COUNTERS.map((c) => [c.id, mine.filter((d) => c.flag(d)).length])) as Record<DealCounter, number>;
+  }, [base, countersFor]);
+  const shown = useMemo(
+    () =>
+      base.filter((d) => {
+        if (owner === 'none' ? d.owner_id : owner !== 'any' && d.owner_id !== owner) return false;
+        const c = DEAL_COUNTERS.find((x) => x.id === counter);
+        return !c || c.flag(d);
+      }),
+    [base, owner, counter],
+  );
+  const pickCounter = (c: DealCounter | '') => {
+    setCounter(c);
+    if (c && countersFor && !PERSON.test(owner)) setOwner(countersFor);
+    setPage(0);
+  };
+
+  // The chips follow what happens elsewhere: refresh every minute and when the tab comes back.
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') void loadBoard();
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [loadBoard]);
 
   useEffect(() => {
     const shownRecords = cfs.filter((c) => c.type === 'record' && columns.includes(c.code));
@@ -151,6 +197,8 @@ export function DealsView() {
     setStageFilter(f.stage ?? 'any');
     setCloseFrom(f.close_from ?? '');
     setCloseTo(f.close_to ?? '');
+    setRepeat(f.repeat ?? 'any');
+    setCounter(DEAL_COUNTERS.some((c) => c.id === f.counter) ? (f.counter as DealCounter) : '');
     setColumns(v ? v.columns : DEFAULT_COLUMNS);
     setLayout(v?.layout ?? 'board');
     setSelected(new Set());
@@ -290,7 +338,7 @@ export function DealsView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SavedViewsBar
           entity="deals"
-          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo }, columns, layout }}
+          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter }, columns, layout }}
           columns={allColumns}
           onApply={applyView}
           onColumns={setColumns}
@@ -308,6 +356,43 @@ export function DealsView() {
             </button>
           ))}
         </div>
+      </div>
+
+      <div role="group" aria-label="Filter by to-dos" className="flex flex-wrap items-center gap-2">
+        {seeEveryone ? (
+          <label className="flex items-center gap-1 text-sm text-ink-500">
+            Items of
+            <select aria-label="Counters for" className={cn(fieldBase, 'w-48')} value={countersFor} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
+              {activePeople(people).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.id === me ? `${p.name} (me)` : p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="text-sm text-ink-500">My items:</span>
+        )}
+        {DEAL_COUNTERS.map((c) => {
+          const n = counts[c.id] ?? 0;
+          const on = counter === c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => pickCounter(on ? '' : c.id)}
+              className={cn(
+                'h-7 rounded-full border px-3 text-sm font-medium',
+                on ? 'border-ink bg-ink text-white' : 'border-line bg-surface hover:bg-surface-subtle',
+                !on && c.tone === 'danger' && n > 0 && 'border-danger-line text-danger-text',
+                !on && c.tone === 'good' && n > 0 && 'border-success-line text-success-strong',
+              )}
+            >
+              {c.label} <span className="tabular-nums">{n}</span>
+            </button>
+          );
+        })}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -563,6 +648,7 @@ export function DealsView() {
                       {d.name}
                     </Link>
                     <p className="text-sm text-ink-500">{d.company_name ?? d.contact_name ?? 'No contact yet'}</p>
+                    {d.attention_at && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">needs attention</span>}
                     {d.repeat_kind && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">{REPEAT_LABEL[d.repeat_kind]}</span>}
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-semibold">{rupees(d.value)}</span>

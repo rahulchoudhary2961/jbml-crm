@@ -11,12 +11,15 @@ import { asSystem, lockInScope, requireCan, withCompanyWide } from '../common/ac
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The counters a manager's per-person table shows. */
+const PERSON_COUNTERS = ['incoming', 'current', 'overdue', 'idle'] as const;
 const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const LEAD_COLUMNS = `id, tenant_id, name, email, phone, source, status, gstin, owner_id, assigned_rule, notes,
                       company_name, title, website, city, state_code, expected_value,
                       converted_at, converted_contact_id, converted_company_id, converted_deal_id,
                       created_at, updated_at, lost_reason, excluded_at, contact_id, company_id,
-                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom`;
+                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom, attention_at`;
 /** The names of the lead’s client (CRM-28), for a query over leads aliased l. */
 const CLIENT_SQL = `(SELECT trim(p.first_name || ' ' || COALESCE(p.last_name, '')) FROM contacts p WHERE p.id = l.contact_id) AS client_contact_name,
   (SELECT c.name FROM companies c WHERE c.id = l.company_id) AS client_company_name`;
@@ -276,10 +279,8 @@ export class LeadsService {
     const cols = LEAD_COLUMNS.split(',').map((c) => `l.${c.trim()}`).join(', ');
     const rows = await t.query(
       `SELECT ${cols}, ${CLIENT_SQL},
-              (SELECT count(*)::int FROM tasks k WHERE k.related_type = 'lead' AND k.related_id = l.id AND k.status <> 'done')
-                + (SELECT count(*)::int FROM crm_activities a WHERE a.lead_id = l.id AND a.completed_at IS NULL AND a.kind <> 'incoming') AS open_tasks,
-              (SELECT count(*)::int FROM tasks k WHERE k.related_type = 'lead' AND k.related_id = l.id AND k.status <> 'done' AND k.deadline < now())
-                + (SELECT count(*)::int FROM crm_activities a WHERE a.lead_id = l.id AND a.completed_at IS NULL AND a.kind <> 'incoming' AND a.deadline < now()) AS overdue_tasks,
+              (cardinality(l.todo_deadlines) + l.todo_undated) AS open_tasks,
+              (SELECT count(*)::int FROM unnest(l.todo_deadlines) AS d WHERE d < now()) AS overdue_tasks,
               ${DUPLICATE_SQL} AS is_duplicate,
               count(*) OVER ()::int AS full_count
        FROM leads l
@@ -307,8 +308,11 @@ export class LeadsService {
         tp
       )
     ).rows[0];
+    // The chips count one person's records, as Bitrix24's do: the person the Owner filter names, else the one asking. A chip
+    // sets the owner too, so what it counts is exactly what the list then shows.
+    const counterOwner = q.owner && UUID.test(q.owner) ? q.owner : ctx.userId;
     const cp: unknown[] = [];
-    const counterWhere = whereSql(q, cp, ctx.userId, 'counter', defs);
+    const counterWhere = whereSql({ ...q, owner: counterOwner }, cp, ctx.userId, 'counter', defs);
     const counters = (
       await t.query(
         `SELECT ${LEAD_COUNTERS.map((c) => `count(*) FILTER (WHERE ${COUNTER_SQL[c]})::int AS "${c}"`).join(', ')}
@@ -326,8 +330,33 @@ export class LeadsService {
       new_this_week: all.week as number,
       tabs: tabCounts,
       counters,
+      counters_for: counterOwner ?? null,
       sources,
     };
+  }
+
+  /**
+   * Each person's counters in one table, for managers (CRM-32). Records outside the asker's role are not in it, so an Employee
+   * would see only themselves; the screen offers the table to roles that read everyone's leads.
+   */
+  async countersByPerson(ctx: Ctx, raw: Record<string, unknown>) {
+    const defs = (await this.cf.defs(ctx.tenantId, 'lead')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanQuery({ ...raw, counter: undefined, owner: undefined }, defs);
+    const params: unknown[] = [];
+    const where = whereSql(q, params, ctx.userId, 'counter', defs);
+    const r = await this.tq(ctx.tenantId).query(
+      `SELECT * FROM (
+         SELECT l.owner_id, COALESCE(m.full_name, m.email) AS name,
+                ${PERSON_COUNTERS.map((c) => `count(*) FILTER (WHERE ${COUNTER_SQL[c]})::int AS "${c}"`).join(', ')}
+           FROM leads l LEFT JOIN tenant_members() m ON m.id = l.owner_id
+          WHERE ${where} AND l.owner_id IS NOT NULL
+          GROUP BY l.owner_id, m.full_name, m.email
+       ) p
+       WHERE ${PERSON_COUNTERS.map((c) => `p.${c} > 0`).join(' OR ')}
+       ORDER BY lower(p.name), p.owner_id`,
+      params
+    );
+    return { people: r.rows };
   }
 
   /** Ids of every lead matching the filters, for "apply to all N matching" (CRM-03). */

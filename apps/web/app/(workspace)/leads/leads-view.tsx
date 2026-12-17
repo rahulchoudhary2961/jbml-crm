@@ -46,6 +46,8 @@ export interface Lead {
   lost_reason?: string | null;
   /** Set when the lead asked not to be contacted, or is spam (CRM-26). */
   excluded_at?: string | null;
+  /** Set while a new incoming item or a comment from someone else waits for the owner (CRM-32). */
+  attention_at?: string | null;
   /** Full person fields (CRM-28). phone and email are the primary entry of phones and emails. */
   salutation?: string | null;
   first_name?: string | null;
@@ -97,14 +99,20 @@ const DEFAULT_COLUMNS = ['phone', 'source', 'status', 'owner', 'created'];
 const BOARD_LIMIT = 100;
 const field = 'h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring';
 
-type Counter = 'overdue' | 'today' | 'planned' | 'idle';
-/** To-do chips above the list (CRM-21), like Bitrix24's "My items" counters. They count leads by their open to-dos. */
-const COUNTERS: { id: Counter; label: string; danger?: boolean }[] = [
-  { id: 'overdue', label: 'Overdue to-dos', danger: true },
+type Counter = 'incoming' | 'current' | 'overdue' | 'today' | 'pending' | 'idle';
+/**
+ * The chips above the list (CRM-21, CRM-32), like Bitrix24's "My items" counters. They count one person's leads by their open items:
+ * Incoming (something arrived), Planned (overdue or due within the company's window), and so on. Each number is the list its chip opens.
+ */
+const COUNTERS: { id: Counter; label: string; tone?: 'good' | 'danger' }[] = [
+  { id: 'incoming', label: 'Incoming', tone: 'good' },
+  { id: 'current', label: 'Planned', tone: 'danger' },
+  { id: 'overdue', label: 'Overdue', tone: 'danger' },
   { id: 'today', label: 'Due today' },
-  { id: 'planned', label: 'Planned' },
-  { id: 'idle', label: 'No to-do' },
+  { id: 'pending', label: 'Upcoming' },
+  { id: 'idle', label: 'No to-do', tone: 'danger' },
 ];
+const PERSON = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 interface ListResponse {
   leads: Lead[];
   total: number;
@@ -112,6 +120,8 @@ interface ListResponse {
   new_this_week: number;
   tabs: Record<Tab, number>;
   counters: Record<Counter, number>;
+  /** Whose leads the chips count: the person in the Owner filter, else the one asking. */
+  counters_for?: string | null;
   sources: string[];
 }
 type SortKey = `cf_${string}` | 'name' | 'phone' | 'email' | 'company' | 'city' | 'source' | 'status' | 'owner' | 'value' | 'created';
@@ -231,7 +241,9 @@ function LeadsScreen() {
     const mine = ++latest.current;
     try {
       const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all') qs.set(k, v);
+      // Newest first is the default and is left to the server, which puts leads in focus on top. Only a sort the person chose is sent.
+      const defaultOrder = sort === 'created' && dir === 'desc';
+      for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all' && !(defaultOrder && (k === 'sort' || k === 'dir'))) qs.set(k, v);
       const take = layout === 'board' ? BOARD_PAGE : PAGE;
       qs.set('take', String(take));
       qs.set('skip', String(layout === 'board' ? 0 : page * PAGE));
@@ -248,7 +260,20 @@ function LeadsScreen() {
     } finally {
       if (mine === latest.current) setLoading(false);
     }
-  }, [filterParams, layout, page]);
+  }, [filterParams, layout, page, sort, dir]);
+
+  // The chips and the list follow what happens elsewhere (an enquiry, a reminder): refresh every minute and when the tab comes back.
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [load]);
 
   useEffect(() => {
     // Loading data from the API when the filters change is what this effect is for.
@@ -266,6 +291,9 @@ function LeadsScreen() {
   }, []);
 
   const leads = useMemo(() => data?.leads ?? [], [data]);
+  // Roles that read everyone's leads can look at each person's counters; the others see their own.
+  const seeEveryone = access?.levels.lead.read === 'all';
+  const countersFor = data?.counters_for ?? me;
   useEffect(() => {
     const shown = cfs.filter((c) => c.type === 'record' && columns.includes(c.code));
     if (!shown.length) return;
@@ -327,6 +355,15 @@ function LeadsScreen() {
     setAllMatching(false);
   };
 
+  /** A chip counts one person's leads, so choosing it also chooses that person: then the list is exactly what the chip counted. */
+  const pickCounter = (c: Counter | '', person: string | null | undefined, force = false) => {
+    setCounter(c);
+    if (c && person && (force || !PERSON.test(owner))) setOwner(person);
+    setPage(0);
+    setSelected(new Set());
+    setAllMatching(false);
+  };
+
   const resetFilters = () => {
     setTab('all');
     setSearch('');
@@ -358,7 +395,11 @@ function LeadsScreen() {
     setOwner(f.owner ?? 'any');
     setFrom(f.from ?? '');
     setTo(f.to ?? '');
-    setCounter(COUNTERS.some((c) => c.id === f.counter) ? (f.counter as Counter) : '');
+    // A view saved when "planned" meant "a to-do for later" now opens "Upcoming".
+    const savedCounter = f.counter === 'planned' ? 'pending' : f.counter;
+    setCounter(COUNTERS.some((c) => c.id === savedCounter) ? (savedCounter as Counter) : '');
+    setExcluded(f.excluded ?? '');
+    setRepeat(f.repeat ?? '');
     setCfFilter(Object.fromEntries(Object.entries(f).filter(([k, v]) => /^cf_[0-9a-f]{10}$/.test(k) && typeof v === 'string' && v)) as Record<string, string>);
     const s = sorts.includes(f.sort as SortKey) || /^cf_[0-9a-f]{10}$/.test(f.sort ?? '') ? (f.sort as SortKey) : 'created';
     setSort(s);
@@ -561,7 +602,20 @@ function LeadsScreen() {
       <Tabs tabs={tabs} value={tab} onChange={(id) => refilter(setTab)(id as Tab)} label="Lead views" idPrefix="leads" />
 
       <div role="group" aria-label="Filter by to-dos" className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-ink-500">My to-dos on leads:</span>
+        {seeEveryone ? (
+          <label className="flex items-center gap-1 text-sm text-ink-500">
+            Items of
+            <select aria-label="Counters for" className={field} value={countersFor ?? ''} onChange={(e) => refilter(setOwner)(e.target.value)}>
+              {activePeople(people).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.id === me ? `${p.name} (me)` : p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="text-sm text-ink-500">My items:</span>
+        )}
         {COUNTERS.map((c) => {
           const n = data?.counters[c.id] ?? 0;
           const on = counter === c.id;
@@ -570,11 +624,12 @@ function LeadsScreen() {
               key={c.id}
               type="button"
               aria-pressed={on}
-              onClick={() => refilter(setCounter)(on ? '' : c.id)}
+              onClick={() => pickCounter(on ? '' : c.id, countersFor)}
               className={cn(
                 'h-7 rounded-full border px-3 text-sm font-medium',
                 on ? 'border-ink bg-ink text-white' : 'border-line bg-surface hover:bg-surface-subtle',
-                !on && c.danger && n > 0 && 'border-danger-line text-danger-text',
+                !on && c.tone === 'danger' && n > 0 && 'border-danger-line text-danger-text',
+                !on && c.tone === 'good' && n > 0 && 'border-success-line text-success-strong',
               )}
             >
               {c.label} <span className="tabular-nums">{n}</span>
@@ -582,6 +637,7 @@ function LeadsScreen() {
           );
         })}
       </div>
+      {seeEveryone && <TeamCounters version={data} onPick={(personId, c) => pickCounter(c, personId, true)} />}
 
       <div className="flex flex-wrap items-center gap-2">
         <input type="search" aria-label="Search leads" placeholder="Search name, company, email, phone, GSTIN" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); setSelected(new Set()); setAllMatching(false); }} className={cn(field, 'min-w-56 flex-1')} />
@@ -890,6 +946,7 @@ function LeadsScreen() {
                         </button>
                         <p className="text-xs text-ink-500">
                           {[l.company_name, l.email].filter(Boolean).join(' · ')}
+                          {l.attention_at && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-info-strong">needs attention</span>}
                           {l.is_duplicate && <span className="ml-1 rounded-sm bg-warning-subtle px-1 text-warning-strong">possible duplicate</span>}
                           {l.excluded_at && <span className="ml-1 rounded-sm bg-danger-faint px-1 text-danger-strong">do not contact</span>}
                           {(l.contact_id || l.company_id) && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-info-strong">repeat lead</span>}
@@ -2482,5 +2539,83 @@ function FormsDialog({ onClose }: { onClose: () => void }) {
         </ul>
       )}
     </Modal>
+  );
+}
+
+interface PersonCounters {
+  owner_id: string;
+  name: string | null;
+  incoming: number;
+  current: number;
+  overdue: number;
+  idle: number;
+}
+
+/** Each person's counters side by side, for roles that read everyone's leads (CRM-32). Each number opens that person's list for that chip. */
+function TeamCounters({ version, onPick }: { version: unknown; onPick: (personId: string, counter: Counter) => void }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<PersonCounters[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    if (!open) return;
+    api<{ people: PersonCounters[] }>('/leads/counters')
+      .then((d) => {
+        setRows(d.people);
+        setError(null);
+      })
+      .catch(setError);
+  }, [open, version]);
+  const cols: { id: Counter & keyof PersonCounters; label: string }[] = [
+    { id: 'incoming', label: 'Incoming' },
+    { id: 'current', label: 'Planned' },
+    { id: 'overdue', label: 'Overdue' },
+    { id: 'idle', label: 'No to-do' },
+  ];
+  return (
+    <details className="text-sm" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="cursor-pointer text-ink-500">Everyone&apos;s counters</summary>
+      {error ? (
+        <p role="alert" className="text-danger-text">
+          Could not load the counters. They load again when you reopen this.
+        </p>
+      ) : rows === null ? (
+        <p role="status" className="text-ink-500">
+          Loading…
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="text-ink-500">Nobody has anything waiting.</p>
+      ) : (
+        <table className="mt-1 text-left">
+          <thead>
+            <tr className="text-ink-500">
+              <th className="pr-4 font-medium">Person</th>
+              {cols.map((c) => (
+                <th key={c.id} className="pr-4 font-medium">
+                  {c.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={p.owner_id}>
+                <td className="pr-4">{p.name ?? 'Someone'}</td>
+                {cols.map((c) => (
+                  <td key={c.id} className="pr-4 tabular-nums">
+                    {p[c.id] > 0 ? (
+                      <button type="button" className="text-primary hover:underline" onClick={() => onPick(p.owner_id, c.id)}>
+                        {p[c.id]}
+                      </button>
+                    ) : (
+                      '0'
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </details>
   );
 }

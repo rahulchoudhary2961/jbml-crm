@@ -99,11 +99,11 @@ describe('Lead list, timeline and merge', () => {
     await expect(leads.bulk(tenantA, { filter: { search: 'zzzz-no-match' }, action: 'delete' }, ann)).rejects.toThrow(/at least one/);
   });
 
-  it('counts overdue, today, planned and idle leads from their open to-dos', async () => {
+  it('counts overdue, pending and idle leads from their open to-dos, for the person asking', async () => {
     const [l1, l2, l3] = (
       await admin.query(
-        `INSERT INTO leads (tenant_id, name, status) VALUES ($1, 'Todo overdue', 'contacted'), ($1, 'Todo later', 'contacted'), ($1, 'Todo done', 'contacted') RETURNING id`,
-        [tenantA]
+        `INSERT INTO leads (tenant_id, name, status, owner_id) VALUES ($1, 'Todo overdue', 'contacted', $2), ($1, 'Todo later', 'contacted', $2), ($1, 'Todo done', 'contacted', $2) RETURNING id`,
+        [tenantA, ann]
       )
     ).rows.map((r) => r.id);
     await admin.query(
@@ -116,12 +116,15 @@ describe('Lead list, timeline and merge', () => {
     const overdue = await leads.list(A(), { counter: 'overdue' }, {});
     expect(overdue.leads.map((l) => l.id)).toEqual([l1]);
     expect(overdue.leads[0]).toMatchObject({ open_tasks: 1, overdue_tasks: 1 });
-    const planned = await leads.list(A(), { counter: 'planned' }, {});
-    expect(planned.leads.map((l) => l.id)).toEqual([l2]);
+    // "pending" is a to-do for later (CRM-21's "planned"); that old id still works.
+    const pending = await leads.list(A(), { counter: 'pending' }, {});
+    expect(pending.leads.map((l) => l.id)).toEqual([l2]);
+    expect((await leads.list(A(), { counter: 'planned' }, {})).leads.map((l) => l.id)).toEqual([l2]);
     // A done to-do does not make a lead "planned" or "overdue"; it counts as having none.
     const idle = await leads.list(A(), { counter: 'idle', status: 'contacted' }, {});
     expect(idle.leads.map((l) => l.id)).toEqual([l3]);
-    expect(overdue.counters).toMatchObject({ overdue: 1, planned: 1 });
+    // The chips count the asker's own leads (CRM-32): these are Ann's.
+    expect(overdue.counters).toMatchObject({ overdue: 1, pending: 1 });
   });
 
   it('writes the timeline, merges duplicates and moves history to the deal', async () => {

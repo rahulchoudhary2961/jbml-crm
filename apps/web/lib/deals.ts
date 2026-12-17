@@ -41,6 +41,13 @@ export interface Deal {
   deal_type?: string | null;
   /** CRM-30: 'deal' when the client already had a won deal, 'enquiry' when it came from a repeat lead before any win. */
   repeat_kind?: 'deal' | 'enquiry' | null;
+  /** CRM-32: set by the server for an open deal, so the board's chips and filters agree with each other and with the company's window. */
+  has_incoming?: boolean;
+  is_current?: boolean;
+  is_overdue?: boolean;
+  is_idle?: boolean;
+  /** Set while a new incoming item or a comment from someone else waits for the owner. */
+  attention_at?: string | null;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;
   contact_phone: string | null;

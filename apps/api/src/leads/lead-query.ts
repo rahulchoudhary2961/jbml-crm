@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
+import { COUNTER_IDS, cleanCounter, counterSql } from '../common/counters.js';
 
 /**
  * The lead list's filters, worked out on the server (CRM-03). The browser used to load
@@ -20,6 +21,8 @@ export type LeadQuery = {
   /** yes: repeat leads, linked to an existing contact or company; no: the others (CRM-30). */
   repeat?: string;
   sort?: string;
+  /** True when the person chose a sort; the default order puts leads in focus first (CRM-32). */
+  sortGiven?: boolean;
   dir?: string;
   /** Filters on custom fields (ADM-13), by field code: text to match, a choice, a range like 5..10, yes or no. */
   custom?: Record<string, string>;
@@ -27,8 +30,8 @@ export type LeadQuery = {
 
 /** in_work: stages marked "in work"; closed: won or lost stages (Bitrix24's "in work" and "closed" presets). */
 export const LEAD_TABS = ['all', 'my', 'unassigned', 'in_work', 'closed', 'duplicates'] as const;
-/** To-do counters above the list (CRM-21), like Bitrix24's "My items" chips (§9.5). */
-export const LEAD_COUNTERS = ['overdue', 'today', 'planned', 'idle'] as const;
+/** To-do counters above the list (CRM-21, CRM-32), like Bitrix24's "My items" chips (§9.5). */
+export const LEAD_COUNTERS = COUNTER_IDS;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CF_CODE = /^cf_[0-9a-f]{10}$/;
@@ -123,25 +126,10 @@ const SORTS: Record<string, string> = {
   updated: 'l.updated_at',
 };
 
-/**
- * Open to-dos on a lead: its tasks that are not done (TSK-01 links tasks to leads) and its open activities (CRM-31).
- * An open incoming item (an enquiry, a payment) has no deadline: it keeps a lead from being idle but is no to-do.
- */
-const OPEN_TASK = `SELECT 1 FROM (
-    SELECT t.deadline, false AS incoming FROM tasks t WHERE t.related_type = 'lead' AND t.related_id = l.id AND t.status <> 'done'
-    UNION ALL
-    SELECT a.deadline, (a.kind = 'incoming') AS incoming FROM crm_activities a WHERE a.lead_id = l.id AND a.completed_at IS NULL
-  ) t WHERE true`;
-const TODAY_END = `((date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') + interval '1 day') AT TIME ZONE 'Asia/Kolkata')`;
-/** Counters only count leads still being worked: those in a stage marked "in work". */
+/** Leads still being worked: those in a stage marked "in work". */
 const WORKING = `l.status IN (SELECT s.code FROM lead_stages s WHERE s.semantic = 'open')`;
-
-export const COUNTER_SQL: Record<(typeof LEAD_COUNTERS)[number], string> = {
-  overdue: `${WORKING} AND EXISTS (${OPEN_TASK} AND t.deadline < now())`,
-  today: `${WORKING} AND EXISTS (${OPEN_TASK} AND t.deadline >= now() AND t.deadline < ${TODAY_END})`,
-  planned: `${WORKING} AND EXISTS (${OPEN_TASK} AND NOT t.incoming AND (t.deadline IS NULL OR t.deadline >= now()))`,
-  idle: `${WORKING} AND NOT EXISTS (${OPEN_TASK})`,
-};
+/** One definition per counter, shared by the chip counts and the list filter (CRM-32). */
+export const COUNTER_SQL = counterSql('lead', 'l');
 
 /** Another lead shares this one's phone, email or GSTIN (CRM-01). */
 export const DUPLICATE_SQL = `(EXISTS (SELECT 1 FROM lead_point_keys k JOIN lead_point_keys o
@@ -175,9 +163,12 @@ function text(v: unknown, name: string, max = 200): string | undefined {
 export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDef[] = []): Required<Pick<LeadQuery, 'tab' | 'dir' | 'sort'>> & LeadQuery {
   const tab = text(q?.tab, 'tab') ?? 'all';
   if (!(LEAD_TABS as readonly string[]).includes(tab)) throw new BadRequestException(`tab must be one of: ${LEAD_TABS.join(', ')}`);
-  const counter = text(q?.counter, 'counter');
-  if (counter && !(LEAD_COUNTERS as readonly string[]).includes(counter)) throw new BadRequestException(`counter must be one of: ${LEAD_COUNTERS.join(', ')}`);
-  const sort = text(q?.sort, 'sort') ?? 'created';
+  const counterText = text(q?.counter, 'counter');
+  // An id an older saved view or link holds ("planned") is read as what it became.
+  const counter = cleanCounter(counterText);
+  if (counterText && !counter) throw new BadRequestException(`counter must be one of: ${LEAD_COUNTERS.join(', ')}`);
+  const sortGiven = text(q?.sort, 'sort');
+  const sort = sortGiven ?? 'created';
   const sortField = CF_CODE.test(sort) ? defs.find((d) => d.code === sort) : undefined;
   if (!SORTS[sort] && !(sortField && CF_SORTABLE.includes(sortField.type))) throw new BadRequestException(`sort must be one of: ${Object.keys(SORTS).join(', ')}`);
   const dir = text(q?.dir, 'dir') ?? (sort === 'created' || sort === 'updated' || sort === 'value' ? 'desc' : 'asc');
@@ -201,6 +192,7 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   return {
     tab,
     counter,
+    sortGiven: !!sortGiven,
     excluded,
     repeat,
     custom,
@@ -258,6 +250,8 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
 export function orderSql(q: ReturnType<typeof cleanQuery>, defs: FieldDef[] = []): string {
   const dir = q.dir === 'asc' ? 'ASC' : 'DESC';
   const sortField = CF_CODE.test(q.sort) ? defs.find((d) => d.code === q.sort) : undefined;
-  // id last so paging never repeats or skips a row when values tie.
-  return `${sortField ? customOrder(sortField) : SORTS[q.sort]} ${dir} NULLS LAST, l.id ${dir}`;
+  // Under the default sort, leads in focus (a new incoming item, a comment from someone else) come first. A sort the person
+  // chose is never overridden. id last so paging never repeats or skips a row when values tie.
+  const focus = q.sortGiven ? '' : 'l.attention_at DESC NULLS LAST, ';
+  return `${focus}${sortField ? customOrder(sortField) : SORTS[q.sort]} ${dir} NULLS LAST, l.id ${dir}`;
 }

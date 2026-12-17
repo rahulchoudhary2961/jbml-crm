@@ -147,7 +147,7 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 
 ### Phase 3. Lead and deal work (14 wk)
 
-**Built so far:** CRM-30 and CRM-31, 18 Dec 2026. See "what is built and what is not" under each, below the table.
+**Built so far:** CRM-30, CRM-31 and CRM-32, 18 Dec 2026. See "what is built and what is not" under each, below the table.
 
 | ID | What | Pri | Wk | Done when |
 |---|---|---|---|---|
@@ -201,6 +201,24 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
   - **Visibility:** someone given an activity on a record they cannot see will not see it, because it follows the record.
   - **Invoice panel:** quotes and invoices have no activities panel yet. It comes with the payment gateway or CRM-39, which is when incoming payments start to appear.
   - **Two ways to log:** the deal page keeps its older "Log activity" note box, which also logs WhatsApp messages. The new panel's "It already happened" logs a call, meeting, to-do or email as a done activity.
+
+#### CRM-32: what is built and what is not
+
+- **Counters:** Incoming (an open incoming item), Planned (a to-do overdue or due within the company's window, 15 minutes until changed in Settings → CRM settings, 1 to 1440), Overdue, Due today, Upcoming (a to-do for later, formerly "Planned") and No to-do. A to-do is an open task linked to the record or an open activity. Only records still being worked count: leads in an "in work" stage, open deals.
+- **Per person:** the chips count one person's records, as Bitrix24's do: the person in the Owner filter, else the one asking. Choosing a chip also sets that person as the owner, so the number is exactly the list it opens (tested for every chip, for several people and viewers). Roles that read every lead get a picker for whose items to count and an "Everyone's counters" table, one row per person, each number opening that person's list. "Their people" is everyone until departments exist. An Employee sees only their own.
+- **Deals:** the board's chips use flags the server works out for each open deal, so the browser never decides what "due soon" means.
+- **Focus:** a lead or deal gets a "needs attention" badge and moves to the top of its list (under the default sort only; a sort the person chose is never overridden) and of its board column when a new incoming item arrives or someone other than its owner writes a note. It leaves focus when the owner responds (writes a note, schedules an activity) or the last incoming item is finished or deleted. Converting a lead does not put the new deal in focus for the history copied onto it.
+- **Old links:** the earlier "planned" id (a to-do for later) is now "pending" and still works, including in saved views, which a migration rewrote. Saved views also keep the repeat-lead and do-not-contact filters now.
+- **Refresh:** the list and board reload every minute and when the tab comes back. There are no sockets yet.
+- **How fast:** at 10,000 leads and 20,000 activities the list takes about 0.4 s for a manager and the per-person table 70 ms. Two things made that so:
+  - **JIT off:** PostgreSQL's just-in-time compiler spent about 30 s compiling a counters query that runs in 0.4 s without it, because row-level security gives every query hundreds of sub-plans. The API now opens connections with JIT off, and the app's role is set to it.
+  - **Stored summaries:** each lead and deal keeps its open to-do deadlines and incoming count (migration 045), kept current by triggers on tasks and activities. Counters read those columns, with no joins. Reading the source rows per record had made the list 0.6 to 0.9 s and the table 1.3 to 1.7 s. A test checks that the summaries equal the source rows after every kind of change, and another that no counter's plan touches the source tables.
+- **Not done:**
+  - **Live updates:** counters refresh by polling, not by push.
+  - **Departments:** no "my people" until departments exist (ADM-07).
+  - **Quotes and invoices:** no counters on them yet; they come with their stages (CRM-39).
+  - **Clearing focus on opening:** opening a record does not take it out of focus; only the owner responding does.
+  - **Lead board:** the lead board shows no "needs attention" badge yet (the list does).
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 

@@ -1,6 +1,7 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
+import { counterSql } from '../common/counters.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
@@ -34,7 +35,10 @@ const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.
   d.expected_close_date, d.owner_id, d.contact_id, d.status, d.lost_reason, d.created_at, d.updated_at,
   d.status_updated_at, d.source, d.deal_type, d.lead_id, c.first_name || COALESCE(' ' || c.last_name, '') AS contact_name,
   COALESCE(d.company_id, c.company_id) AS company_id, co.name AS company_name, co.gstin AS company_gstin,
-  COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom, d.repeat_kind`;
+  COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom, d.repeat_kind, d.attention_at`;
+/** The counters (CRM-32) as flags on each open deal, worked out by the server so the board's chips and filters agree with each other and with the company's window. */
+const DEAL_COUNTER = counterSql('deal', 'd');
+const DEAL_FLAGS = `${DEAL_COUNTER.incoming} AS has_incoming, ${DEAL_COUNTER.current} AS is_current, ${DEAL_COUNTER.overdue} AS is_overdue, ${DEAL_COUNTER.idle} AS is_idle`;
 /** A deal's company is its own (like an opportunity's account); older deals fall back to the contact's. */
 const DEAL_FROM = `deals d LEFT JOIN contacts c ON c.id = d.contact_id
   LEFT JOIN companies co ON co.id = COALESCE(d.company_id, c.company_id)`;
@@ -230,9 +234,9 @@ export class DealsService {
     const params: unknown[] = [pipelineId, statuses];
     const repeatSql = !repeat || repeat === 'any' ? '' : repeat === 'new' ? ' AND d.repeat_kind IS NULL' : ` AND d.repeat_kind = $${params.push(repeat)}`;
     const result = await this.db.query(
-      `SELECT ${DEAL_COLUMNS} FROM ${DEAL_FROM}
+      `SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS} FROM ${DEAL_FROM}
        WHERE d.pipeline_id = $1 AND d.status = ANY($2::text[])${repeatSql}
-       ORDER BY d.updated_at DESC`,
+       ORDER BY d.attention_at DESC NULLS LAST, d.updated_at DESC, d.id`,
       params,
       { tenantId }
     );

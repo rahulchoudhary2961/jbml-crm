@@ -20,6 +20,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       max: 20,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 2000,
+      // PostgreSQL's just-in-time compiler is for long analytic queries. Here, every query carries row-level-security sub-plans, which
+      // push its estimated cost over the JIT threshold, and compiling them took 30 s for a query that runs in 0.4 s without it.
+      options: '-c jit=off',
     });
   }
 

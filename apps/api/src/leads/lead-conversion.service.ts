@@ -174,6 +174,8 @@ export class LeadConversionService {
     const result = await this.db.transaction(async (client) => {
       const lead = await this.lead(client, leadId, true);
       if (lead.status === 'converted') throw new BadRequestException('This lead was already converted');
+      // The lead's history is copied onto the deal as notes, by the people who wrote them: not new comments that put the deal in focus (CRM-32).
+      await client.query(`SELECT set_config('app.skip_attention', 'on', true)`);
       // A repeat lead (CRM-30) belongs to a client already in the CRM, so it converts only into a deal for that
       // client, as in Bitrix24. The client may be outside this person's role; the deal still links to it.
       const repeat = !!(lead.contact_id || lead.company_id);

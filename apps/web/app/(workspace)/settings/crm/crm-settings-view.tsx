@@ -11,6 +11,8 @@ import { ErrorState } from '../../tasks/task-ui';
 interface CrmSettings {
   /** CRM-30: a known client's new enquiry becomes a repeat lead (on), or goes to their open deal or lead (off). */
   repeat_sales: boolean;
+  /** CRM-32: how soon a to-do must be due to count as "planned" (due now), in minutes. */
+  planned_window_minutes: number;
 }
 
 /**
@@ -23,6 +25,9 @@ export function CrmSettingsView() {
   const [data, setData] = useState<CrmSettings | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [repeat, setRepeat] = useState(true);
+  const [windowText, setWindowText] = useState('15');
+  const [windowSaved, setWindowSaved] = useState(false);
+  const [windowError, setWindowError] = useState('');
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [busy, once] = useOnce();
@@ -32,6 +37,7 @@ export function CrmSettingsView() {
       .then((d) => {
         setData(d);
         setRepeat(d.repeat_sales);
+        setWindowText(String(d.planned_window_minutes));
         setError(null);
       })
       .catch(setError);
@@ -53,6 +59,21 @@ export function CrmSettingsView() {
     }
   };
 
+  const saveWindow = async () => {
+    setWindowError('');
+    setWindowSaved(false);
+    const minutes = Number(windowText);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return setWindowError('Enter a whole number of minutes from 1 to 1440.');
+    try {
+      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { planned_window_minutes: minutes } });
+      setData(d);
+      setWindowText(String(d.planned_window_minutes));
+      setWindowSaved(true);
+    } catch (err) {
+      setWindowError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div>
@@ -60,7 +81,7 @@ export function CrmSettingsView() {
           ← Settings
         </Link>
         <h1 className="text-3xl font-semibold">CRM settings</h1>
-        <p className="text-base text-ink-500">How the CRM treats clients who come back.</p>
+        <p className="text-base text-ink-500">How the CRM treats clients who come back, and what its counters count.</p>
       </div>
 
       {error ? (
@@ -113,6 +134,46 @@ export function CrmSettingsView() {
           {canEdit && (
             <div>
               <Button variant="primary" disabled={busy || repeat === data.repeat_sales} onClick={() => void once(save)}>
+                {busy ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+      {data && !error && (
+        <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="window-title">
+          <h2 id="window-title" className="text-lg font-semibold">
+            Planned counter
+          </h2>
+          <p className="text-base text-ink-500">
+            The Planned chip on leads and deals counts records with a to-do that is overdue or due within this many minutes. The Incoming chip counts records with something that arrived and has not been dealt with.
+          </p>
+          <label className="flex max-w-xs flex-col gap-1">
+            <span className="text-sm font-medium text-ink-700">Due within (minutes)</span>
+            <input
+              inputMode="numeric"
+              className="h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle"
+              value={windowText}
+              disabled={!canEdit}
+              onChange={(e) => {
+                setWindowText(e.target.value.replace(/D/g, ''));
+                setWindowSaved(false);
+              }}
+            />
+          </label>
+          {windowError && (
+            <p role="alert" className="text-sm text-danger-text">
+              {windowError}
+            </p>
+          )}
+          {windowSaved && (
+            <p role="status" className="text-sm text-success-strong">
+              Saved. The counters use it from now on.
+            </p>
+          )}
+          {canEdit && (
+            <div>
+              <Button variant="primary" disabled={busy || Number(windowText) === data.planned_window_minutes} onClick={() => void once(saveWindow)}>
                 {busy ? 'Saving…' : 'Save'}
               </Button>
             </div>
