@@ -237,6 +237,15 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
   - **Range:** the calendar asks for at most about two months at a time.
   - **Personal calendar:** merging meetings into a personal calendar is COL-06, after launch.
 
+#### CRM-34: progress (built in slices; each is committed and tested)
+
+Built so far:
+- **Shared pieces:** the filter and sort SQL for custom fields, and the value checks every list uses, moved into one module that leads and deals share. The lead list's Activities view now loads all six columns in one request and keeps what "Show more" opened across refreshes.
+- **Deals, server-side:** one filtered, sorted, paged list (search by name, company, contact or source; owner, stage, close dates, repeat kind, chips, Activities column, calendar day; sort by any column or custom field) with the chips' counts, the real total, and, for roles with the "stage totals" right, the value and weighted value of everything that matches. The board loads a stage at a time with each stage's true total and value, and "Show more" per stage; it no longer loads a whole pipeline. The Activities and Calendar views read the server. Bulk actions can apply to "all N matching" up to 5,000. A page past the end still reports the total. An Employee sees only their own deals and no totals.
+- **Export** of deals fetches every page that matches (up to 10,000) and writes the file in the browser. Server-side export for every list is a later slice.
+
+Still to do in CRM-34: contacts and companies, quotes and invoices (server-side lists, "Dependencies", the include-in-export flag), timelines for contacts, companies, quotes and invoices, server-side export, inline edit, and the lead leftovers (value, created-by and modified-by filters, UTM fields).
+
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 
 | ID | What | Pri | Wk | Done when |

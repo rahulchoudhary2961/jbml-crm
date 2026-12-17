@@ -1,45 +1,93 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityColumns, BUCKETS, type Bucket, type ColumnData } from '@/components/crm/ActivityColumns';
-import { MonthCalendar, istDay, istMonth, type CalDay } from '@/components/crm/MonthCalendar';
+import { MonthCalendar, istMonth, monthRange, type CalDay } from '@/components/crm/MonthCalendar';
 import { Modal } from '@/components/ui';
 import { api } from '@/lib/api';
 import { rupees, type Deal } from '@/lib/deals';
 import { formatDateTime, personById, type Person } from '@/lib/tasks';
+import { ErrorState, StateBox } from '../tasks/task-ui';
+
+type Page = { deals: Deal[]; total: number };
 
 /**
- * The Activities view of deals (CRM-33): each open deal under the column of its earliest dated to-do. The server works out the column
- * (deadline_bucket) for every deal, in India time, so the browser's clock never decides it.
+ * The Activities view of deals (CRM-33): each open deal under the column of its earliest dated to-do. The server works out every column
+ * and its total in India time, with the list's own filters, in one request; the browser's clock never decides it.
  */
 export function DealActivityBoard({
-  deals,
+  query,
+  version,
   people,
   canMove,
   onNotice,
   onChanged,
 }: {
-  deals: Deal[];
+  /** The list's filters as a query string (pipeline included). */
+  query: string;
+  /** Changes whenever the list reloads, so the columns follow it. */
+  version: unknown;
   people: Person[];
   canMove: boolean;
   onNotice: (ok: boolean, text: string) => void;
   onChanged: () => void;
 }) {
-  const columns: ColumnData<Deal>[] = BUCKETS.map((b) => {
-    const cards = deals.filter((d) => d.deadline_bucket === b.id);
-    return { id: b.id, total: cards.length, cards };
-  });
+  const [cols, setCols] = useState<Record<Bucket, Page> | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  // How many cards a column has shown, so a refresh keeps what "Show more" opened.
+  const shown = useRef(25);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<{ columns: Record<Bucket, Page> }>(`/deals/columns?${query}&take=${shown.current}`);
+      setCols(r.columns);
+      setError(null);
+    } catch (err) {
+      setError(err);
+    }
+  }, [query]);
+  useEffect(() => {
+    // Loading the columns when the filters change or the list refreshes is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load, version]);
+
+  const more = async (b: Bucket) => {
+    const have = cols?.[b].deals.length ?? 0;
+    try {
+      const next = await api<Page>(`/deals?${query}&bucket=${b}&take=25&skip=${have}`);
+      setCols((c) => (c ? { ...c, [b]: { total: next.total, deals: [...c[b].deals, ...next.deals] } } : c));
+      shown.current = Math.max(shown.current, have + next.deals.length);
+    } catch (err) {
+      onNotice(false, err instanceof Error ? err.message : 'Could not load more');
+    }
+  };
+
   const move = async (deal: Deal, to: Bucket) => {
     try {
       const r = await api<{ how: 'moved' | 'created' }>('/crm-activities/move', { method: 'POST', body: { type: 'deal', id: deal.id, bucket: to } });
       const label = BUCKETS.find((b) => b.id === to)!.label;
       onNotice(true, r.how === 'created' ? `Planned a to-do for ${deal.name} in “${label}”.` : `Moved ${deal.name}'s next to-do to “${label}”.`);
+      void load();
       onChanged();
     } catch (err) {
       onNotice(false, err instanceof Error ? err.message : 'Could not move it');
     }
   };
+
+  if (error) return <ErrorState error={error} what="activities" onRetry={() => void load()} />;
+  if (!cols) {
+    return (
+      <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">
+        Loading activities…
+      </div>
+    );
+  }
+  if (BUCKETS.every((b) => cols[b.id].total === 0)) {
+    return <StateBox title="No deals match">No open deals match these filters. Try another search or filter.</StateBox>;
+  }
+  const columns: ColumnData<Deal>[] = BUCKETS.map((b) => ({ id: b.id, total: cols[b.id].total, cards: cols[b.id].deals }));
   return (
     <ActivityColumns
       columns={columns}
@@ -47,6 +95,7 @@ export function DealActivityBoard({
       canMove={canMove}
       onMove={(d, to) => void move(d, to)}
       onRefuse={(reason) => onNotice(false, reason)}
+      onMore={(b) => void more(b)}
       card={(d) => (
         <>
           <Link href={`/deals/${d.id}`} className="font-medium text-ink hover:underline">
@@ -72,29 +121,22 @@ export interface DealDateField {
   label: string;
   type: string;
 }
-
-/** The day (India time) a deal sits on for a date field, or null when it has none. */
-function dayOf(d: Deal, field: string): string | null {
-  if (field === 'close') return d.expected_close_date ? d.expected_close_date.slice(0, 10) : null;
-  if (field === 'created') return istDay(d.created_at);
-  if (field === 'next') return d.next_deadline ? istDay(d.next_deadline) : null;
-  const v = d.custom?.[field];
-  if (typeof v !== 'string' || !v) return null;
-  return v.length > 10 ? istDay(v) : v.slice(0, 10);
-}
+type CalResponse = { days: { day: string; total: number; items: { id: string; name: string; status: string }[] }[]; total: number };
 
 /**
- * The Calendar view of deals (CRM-33): the deals on screen placed on a day by a date field, a month at a time. The close date and the
- * date fields a company made can be dragged to another day.
+ * The Calendar view of deals (CRM-33): deals placed on a day by a date field, a month at a time, from the server with the list's filters.
+ * The close date and the date fields a company made can be dragged to another day. A day's number is the list for that day.
  */
 export function DealCalendar({
-  deals,
+  query,
+  version,
   fields,
   canEdit,
   onNotice,
   onChanged,
 }: {
-  deals: Deal[];
+  query: string;
+  version: unknown;
   fields: DealDateField[];
   canEdit: boolean;
   onNotice: (ok: boolean, text: string) => void;
@@ -102,29 +144,43 @@ export function DealCalendar({
 }) {
   const [month, setMonth] = useState(istMonth());
   const [field, setField] = useState('close');
-  const [dayList, setDayList] = useState<string | null>(null);
+  const [data, setData] = useState<CalResponse | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [dayList, setDayList] = useState<{ day: string; deals: Deal[] } | null>(null);
   const custom = fields.find((f) => f.code === field);
   const editable = canEdit && (field === 'close' || custom?.type === 'date');
 
-  const byDay: Record<string, Deal[]> = {};
-  for (const d of deals) {
-    const day = dayOf(d, field);
-    if (day && day.startsWith(month)) (byDay[day] ??= []).push(d);
-  }
-  const days: Record<string, CalDay> = Object.fromEntries(
-    Object.entries(byDay).map(([day, list]) => {
-      const sorted = [...list].sort((a, b) => a.name.localeCompare(b.name));
-      return [day, { total: sorted.length, items: sorted.slice(0, 4).map((d) => ({ id: d.id, label: d.name, draggable: editable })) }];
-    }),
-  );
-  const total = Object.values(byDay).reduce((n, l) => n + l.length, 0);
+  const load = useCallback(async () => {
+    const { from, to } = monthRange(month);
+    try {
+      setData(await api<CalResponse>(`/deals/calendar?${query}&cal_field=${field}&cal_from=${from}&cal_to=${to}`));
+      setError(null);
+    } catch (err) {
+      setError(err);
+    }
+  }, [query, month, field]);
+  useEffect(() => {
+    // Loading the month when the month, field or filters change is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load();
+  }, [load, version]);
 
+  const days: Record<string, CalDay> = Object.fromEntries((data?.days ?? []).map((d) => [d.day, { total: d.total, items: d.items.map((i) => ({ id: i.id, label: i.name, draggable: editable })) }]));
+  const openDay = async (day: string) => {
+    try {
+      const r = await api<Page>(`/deals?${query}&cal_field=${field}&cal_from=${day}&cal_to=${day}&take=50`);
+      setDayList({ day, deals: r.deals });
+    } catch (err) {
+      onNotice(false, err instanceof Error ? err.message : 'Could not load that day');
+    }
+  };
   const move = async (id: string, toDay: string) => {
     const body = field === 'close' ? { expected_close_date: toDay } : { custom: { [field]: toDay } };
     try {
       await api(`/deals/${id}`, { method: 'PUT', body });
       onNotice(true, `Moved to ${toDay.split('-').reverse().join('-')}.`);
       onChanged();
+      void load();
     } catch (err) {
       onNotice(false, err instanceof Error ? err.message : 'Could not move it');
     }
@@ -145,22 +201,25 @@ export function DealCalendar({
           ))}
         </select>
       </label>
-      <MonthCalendar
-        month={month}
-        onMonth={setMonth}
-        days={days}
-        onOpen={(id) => window.location.assign(`/deals/${id}`)}
-        onMore={setDayList}
-        onMove={editable ? (id, day) => void move(id, day) : undefined}
-      />
-      <p role="status" className="text-sm text-ink-500">
-        {total === 0 ? 'No deals fall in this month for this date. Try another month or date field.' : `${total.toLocaleString('en-IN')} deal${total === 1 ? '' : 's'} this month.`}
-        {editable && ' Drag a deal to another day to change its date.'}
-      </p>
+      {error ? (
+        <ErrorState error={error} what="calendar" onRetry={() => void load()} />
+      ) : !data ? (
+        <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">
+          Loading calendar…
+        </div>
+      ) : (
+        <>
+          <MonthCalendar month={month} onMonth={setMonth} days={days} onOpen={(id) => window.location.assign(`/deals/${id}`)} onMore={(d) => void openDay(d)} onMove={editable ? (id, d) => void move(id, d) : undefined} />
+          <p role="status" className="text-sm text-ink-500">
+            {data.total === 0 ? 'No deals fall in this month for this date. Try another month or date field.' : `${data.total.toLocaleString('en-IN')} deal${data.total === 1 ? '' : 's'} this month.`}
+            {editable && ' Drag a deal to another day to change its date.'}
+          </p>
+        </>
+      )}
       {dayList && (
-        <Modal title={`Deals on ${dayList.split('-').reverse().join('-')}`} onClose={() => setDayList(null)}>
+        <Modal title={`Deals on ${dayList.day.split('-').reverse().join('-')}`} onClose={() => setDayList(null)}>
           <ul className="flex flex-col gap-1">
-            {(byDay[dayList] ?? []).map((d) => (
+            {dayList.deals.map((d) => (
               <li key={d.id}>
                 <Link href={`/deals/${d.id}`} className="text-primary hover:underline">
                   {d.name}

@@ -3,7 +3,7 @@
 import { can, hasRight, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { DealActivityBoard, DealCalendar } from './deal-views';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
@@ -36,10 +36,28 @@ const DEAL_COLUMNS = [
   { id: 'updated', label: 'Last change' },
 ];
 const DEFAULT_COLUMNS = ['company', 'stage', 'value', 'owner', 'close'];
+/** The most deals one export takes: a page at a time, up to here. */
+const EXPORT_CAP = 10000;
 const PAGE = 50;
 
 /** Deals: pipeline board and list with filters, saved views and bulk actions (CRM-03, CRM-06). */
 type DealCounter = 'incoming' | 'current' | 'overdue' | 'idle';
+/** What GET /deals returns (CRM-34): one page, the real total, the chips' counts, and totals for roles that may see them. */
+interface DealList {
+  deals: Deal[];
+  total: number;
+  /** Deals in this pipeline and status before any other filter, so "none yet" is told apart from "none match". */
+  all_count: number;
+  counters: Record<string, number>;
+  counters_for: string | null;
+  sums: { value: number; weighted: number } | null;
+}
+/** One board column: its real total and value (null without the right to see totals) and the first cards. */
+interface StageData {
+  total: number;
+  value: number | null;
+  deals: Deal[];
+}
 const PERSON = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The chips above the board (CRM-32), after Bitrix24's "My items": each is a flag the server worked out for the deal, so the board never decides what "due soon" means. */
 const DEAL_COUNTERS: { id: DealCounter; label: string; tone?: 'good' | 'danger'; flag: (d: Deal) => boolean }[] = [
@@ -55,7 +73,11 @@ export function DealsView() {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
-  const [deals, setDeals] = useState<Deal[]>([]);
+  const [listData, setListData] = useState<DealList | null>(null);
+  const [boardData, setBoardData] = useState<Record<string, StageData> | null>(null);
+  const [allMatching, setAllMatching] = useState(false);
+  // How many cards each board column asks for; a refresh keeps what "Show more" opened.
+  const stageTake = useRef(25);
   const [people, setPeople] = useState<Person[]>([]);
   const [view, setView] = useState<View>('open');
   const [query, setQuery] = useState('');
@@ -97,22 +119,35 @@ export function DealsView() {
     }
   }, []);
 
+  // The filters every request carries: the server filters, sorts and pages, so the browser only ever holds a page.
+  const filterQs = useMemo(() => {
+    const qs = new URLSearchParams();
+    const f: Record<string, string> = { pipeline_id: pipelineId, status: view, search: query.trim(), owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter };
+    for (const [k, v] of Object.entries(f)) if (v && v !== 'any') qs.set(k, v);
+    return qs.toString();
+  }, [pipelineId, view, query, owner, stageFilter, closeFrom, closeTo, repeat, counter]);
+  const asListLayout = layout === 'list' || (view !== 'open' && layout !== 'calendar' && layout !== 'activities');
+
   const loadBoard = useCallback(async () => {
     if (!pipelineId) return;
     try {
-      const [p, d] = await Promise.all([
+      const wantBoard = layout === 'board' && view === 'open';
+      // The list call also carries the chips' counts and the totals, so it runs for every layout; only the list needs a full page.
+      const [p, l, b] = await Promise.all([
         api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${pipelineId}`),
-        api<Deal[]>(`/deals/pipeline/${pipelineId}?status=${view}`),
+        api<DealList>(`/deals?${filterQs}&take=${asListLayout ? PAGE : 1}&skip=${asListLayout ? page * PAGE : 0}`),
+        wantBoard ? api<{ stages: Record<string, StageData> }>(`/deals/board?${filterQs}&take=${stageTake.current}`) : Promise.resolve(null),
       ]);
       setPipeline(p);
-      setDeals(d);
+      setListData(l);
+      setBoardData(b ? b.stages : null);
       setError(null);
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, [pipelineId, view]);
+  }, [pipelineId, view, layout, page, filterQs, asListLayout]);
 
   useEffect(() => {
     // Loading data from the API when the page opens is what this effect is for.
@@ -125,34 +160,12 @@ export function DealsView() {
     void loadBoard();
   }, [loadBoard]);
 
-  // Every filter except the owner and the chips: what the chips count within.
-  const base = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return deals.filter((d) => {
-      if (stageFilter !== 'any' && d.stage_id !== stageFilter) return false;
-      if (repeat !== 'any' && (repeat === 'new' ? !!d.repeat_kind : d.repeat_kind !== repeat)) return false;
-      const close = d.expected_close_date?.slice(0, 10) ?? '';
-      if (closeFrom && (!close || close < closeFrom)) return false;
-      if (closeTo && (!close || close > closeTo)) return false;
-      return !q || `${d.name} ${d.contact_name ?? ''} ${d.company_name ?? ''} ${d.source ?? ''}`.toLowerCase().includes(q);
-    });
-  }, [deals, query, stageFilter, repeat, closeFrom, closeTo]);
   // The chips count one person's deals: the one in the Owner filter, else the one asking. A chip sets the owner too, so its number is its list.
-  const countersFor = PERSON.test(owner) ? owner : me;
+  const countersFor = listData?.counters_for ?? me;
   const seeEveryone = access?.levels.deal.read === 'all';
-  const counts = useMemo(() => {
-    const mine = base.filter((d) => d.owner_id === countersFor);
-    return Object.fromEntries(DEAL_COUNTERS.map((c) => [c.id, mine.filter((d) => c.flag(d)).length])) as Record<DealCounter, number>;
-  }, [base, countersFor]);
-  const shown = useMemo(
-    () =>
-      base.filter((d) => {
-        if (owner === 'none' ? d.owner_id : owner !== 'any' && d.owner_id !== owner) return false;
-        const c = DEAL_COUNTERS.find((x) => x.id === counter);
-        return !c || c.flag(d);
-      }),
-    [base, owner, counter],
-  );
+  const counts = (listData?.counters ?? {}) as Record<DealCounter, number>;
+  /** The deals on screen: the list's page, or every board column's loaded cards. */
+  const shown = useMemo(() => (layout === 'board' && view === 'open' ? Object.values(boardData ?? {}).flatMap((st) => st.deals) : (listData?.deals ?? [])), [layout, view, boardData, listData]);
   const pickCounter = (c: DealCounter | '') => {
     setCounter(c);
     if (c && countersFor && !PERSON.test(owner)) setOwner(countersFor);
@@ -178,7 +191,14 @@ export function DealsView() {
   }, [cfs, columns, shown]);
 
   const visibleSelected = useMemo(() => shown.filter((d) => selected.has(d.id)).map((d) => d.id), [shown, selected]);
-  const filtersOn = !!query.trim() || owner !== 'any' || stageFilter !== 'any' || !!closeFrom || !!closeTo;
+  const bulkCount = allMatching ? (listData?.total ?? 0) : visibleSelected.length;
+  const filtersOn = !!query.trim() || owner !== 'any' || stageFilter !== 'any' || !!closeFrom || !!closeTo || repeat !== 'any' || !!counter;
+  useEffect(() => {
+    // A different filter, page or layout is a different set of deals: "all matching" no longer means what it did.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAllMatching(false);
+  }, [filterQs, page, layout]);
+
   const resetFilters = () => {
     setQuery('');
     setOwner('any');
@@ -208,7 +228,6 @@ export function DealsView() {
 
   const move = async (deal: Deal, stageId: string) => {
     if (deal.stage_id === stageId) return;
-    setDeals((ds) => ds.map((d) => (d.id === deal.id ? { ...d, stage_id: stageId } : d)));
     try {
       await api(`/deals/${deal.id}`, { method: 'PUT', body: { stage_id: stageId } });
       setNotice(null);
@@ -221,15 +240,15 @@ export function DealsView() {
   const runBulk = async () => {
     if (!bulk) return;
     // Only deals still in the list: a filter changed after selecting must not reach hidden rows.
-    const ids = visibleSelected;
+    const which = allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: visibleSelected };
     const body =
       bulk === 'assign'
-        ? { ids, action: 'assign', owner_id: bulkValue || null }
+        ? { ...which, action: 'assign', owner_id: bulkValue || null }
         : bulk === 'stage'
-          ? { ids, action: 'stage', stage_id: bulkValue }
+          ? { ...which, action: 'stage', stage_id: bulkValue }
           : bulk === 'delete'
-            ? { ids, action: 'delete' }
-            : { ids, action: 'status', status: bulk, lost_reason: bulk === 'lost' ? bulkValue : undefined };
+            ? { ...which, action: 'delete' }
+            : { ...which, action: 'status', status: bulk, lost_reason: bulk === 'lost' ? bulkValue : undefined };
     setBulkBusy(true);
     try {
       const r = await api<{ updated: number; skipped: { id: string; name: string; reason: string }[] }>('/deals/bulk', { method: 'POST', body });
@@ -240,6 +259,7 @@ export function DealsView() {
         details: r.skipped.slice(0, 20).map((s) => `${s.name}: ${s.reason}`),
       });
       setSelected(new Set(r.skipped.map((s) => s.id)));
+      setAllMatching(false);
       setBulk(null);
       setBulkValue('');
     } catch (err) {
@@ -251,12 +271,19 @@ export function DealsView() {
   };
 
   const exportCsv = async () => {
-    const names = await recordNamesFor(cfs, shown);
+    // Everything that matches, not just the page on screen: fetched a page at a time.
+    const all: Deal[] = [];
+    for (let skip = 0; skip < EXPORT_CAP; skip += 200) {
+      const r = await api<DealList>(`/deals?${filterQs}&take=200&skip=${skip}`);
+      all.push(...r.deals);
+      if (all.length >= r.total) break;
+    }
+    const names = await recordNamesFor(cfs, all);
     downloadText(
       `deals-${new Date().toISOString().slice(0, 10)}.csv`,
       toCsv(
         ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', ...cfs.map((c) => c.label)],
-        shown.map((d) => [
+        all.map((d) => [
           d.name, d.company_name, d.contact_name, stageName(d.stage_id), ((d.value ?? 0) / 100).toFixed(2), d.win_probability,
           personById(people, d.owner_id)?.name ?? '', formatDay(d.expected_close_date), d.source, d.status,
           ...exportCustom(cfs, d.custom, { people, names }),
@@ -265,15 +292,25 @@ export function DealsView() {
     );
   };
 
+  /** "Show more" in one board column: the next deals of that stage, in the order the board uses. */
+  const moreInStage = async (stageId: string, have: number) => {
+    try {
+      const r = await api<DealList>(`/deals?${filterQs}&stage=${stageId}&take=25&skip=${have}`);
+      setBoardData((b) => (b ? { ...b, [stageId]: { ...(b[stageId] ?? { total: r.total, value: null }), deals: [...(b[stageId]?.deals ?? []), ...r.deals] } } : b));
+      stageTake.current = Math.max(stageTake.current, have + r.deals.length);
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not load more' });
+    }
+  };
+
   const stageName = (id: string | null) => pipeline?.stages.find((s) => s.id === id)?.name ?? '—';
-  const total = shown.reduce((s, d) => s + (d.value ?? 0), 0);
-  const weighted = shown.reduce((s, d) => s + Math.round(((d.value ?? 0) * (d.win_probability ?? 0)) / 100), 0);
+  const matching = listData?.total ?? 0;
   // Won and lost deals have no stage to drag between, so they always show as a list.
   // Won and lost deals are always a list, except on the calendar, where their dates are as useful as an open deal's.
   const asList = layout === 'list' || (view !== 'open' && layout !== 'calendar');
-  const pages = Math.max(1, Math.ceil(shown.length / PAGE));
+  const pages = Math.max(1, Math.ceil(matching / PAGE));
   const safePage = Math.min(page, pages - 1);
-  const pageRows = shown.slice(safePage * PAGE, safePage * PAGE + PAGE);
+  const pageRows = listData?.deals ?? [];
 
   if (loading) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deals…</div>;
   if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deals" onRetry={() => void loadPipelines()} /></div>;
@@ -302,13 +339,14 @@ export function DealsView() {
             </select>
           </div>
           <p className="text-base text-ink-500">
-            {shown.length} {view} deal{shown.length === 1 ? '' : 's'} · {rupees(total)}
-            {view === 'open' && ` · ${rupees(weighted)} weighted by win probability`}
+            {matching.toLocaleString('en-IN')} {view} deal{matching === 1 ? '' : 's'}
+            {listData?.sums && ` · ${rupees(listData.sums.value)}`}
+            {listData?.sums && view === 'open' && ` · ${rupees(listData.sums.weighted)} weighted by win probability`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, 'deal', 'export') && (
-            <Button onClick={() => void exportCsv()} disabled={shown.length === 0}>
+            <Button onClick={() => void exportCsv()} disabled={matching === 0}>
               Export
             </Button>
           )}
@@ -457,15 +495,21 @@ export function DealsView() {
       {asList && visibleSelected.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
           <span className="px-2">
-            {visibleSelected.length} selected{selected.size > visibleSelected.length && ` (${selected.size - visibleSelected.length} hidden by filters, left out)`}
+            {allMatching ? `All ${matching.toLocaleString('en-IN')} matching deals selected` : `${visibleSelected.length} selected`}
+            {!allMatching && selected.size > visibleSelected.length && ` (${selected.size - visibleSelected.length} hidden by filters, left out)`}
           </span>
+          {!allMatching && matching > visibleSelected.length && visibleSelected.length === pageRows.length && (
+            <Button size="sm" onClick={() => setAllMatching(true)}>
+              Select all {matching.toLocaleString('en-IN')} matching
+            </Button>
+          )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkValue(''); }}>Assign to…</Button>
           <Button size="sm" onClick={() => { setBulk('stage'); setBulkValue(pipeline?.stages[0]?.id ?? ''); }}>Move to stage…</Button>
           {view !== 'won' && <Button size="sm" onClick={() => setBulk('won')}>Mark won</Button>}
           {view !== 'lost' && <Button size="sm" onClick={() => { setBulk('lost'); setBulkValue(''); }}>Mark lost</Button>}
           {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
-          <Button size="sm" onClick={() => setSelected(new Set())}>Clear selection</Button>
+          <Button size="sm" onClick={() => { setSelected(new Set()); setAllMatching(false); }}>Clear selection</Button>
           {bulk && (
             <span className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-1 text-ink">
               {bulk === 'assign' && (
@@ -490,9 +534,9 @@ export function DealsView() {
               {bulk === 'lost' && (
                 <input aria-label="Reason lost" placeholder="Reason (optional)" className={cn(fieldBase, 'h-8 w-56')} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} />
               )}
-              {bulk === 'won' && <span className="px-1">Mark {visibleSelected.length} deals as won?</span>}
-              {bulk === 'open' && <span className="px-1">Reopen {visibleSelected.length} deals?</span>}
-              {bulk === 'delete' && <span className="px-1 text-danger-text">Delete {visibleSelected.length} deals? They move to the recycle bin for 30 days, with their timelines.</span>}
+              {bulk === 'won' && <span className="px-1">Mark {bulkCount} deals as won?</span>}
+              {bulk === 'open' && <span className="px-1">Reopen {bulkCount} deals?</span>}
+              {bulk === 'delete' && <span className="px-1 text-danger-text">Delete {bulkCount} deals? They move to the recycle bin for 30 days, with their timelines.</span>}
               <Button size="sm" variant={bulk === 'delete' ? 'danger' : 'primary'} loading={bulkBusy} onClick={() => void runBulk()}>
                 {bulk === 'delete' ? 'Delete' : 'Apply'}
               </Button>
@@ -506,24 +550,25 @@ export function DealsView() {
 
       {!pipeline ? (
         <StateBox title="No pipeline yet" action={<Button onClick={() => setEditStages(true)}>Create a pipeline</Button>} />
-      ) : deals.length === 0 && view === 'open' ? (
+      ) : (listData?.all_count ?? 0) === 0 && view === 'open' ? (
         <StateBox title="No open deals" action={<Button variant="primary" onClick={() => setNewOpen(true)}>New deal</Button>}>
           Create a deal here, from a contact, or by converting a lead.
         </StateBox>
-      ) : shown.length === 0 ? (
-        <StateBox title={deals.length === 0 ? `No ${view} deals` : 'No deals match'} action={filtersOn ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
-          {deals.length === 0 ? `Deals you mark ${view} show here.` : 'Try another search or filter.'}
-        </StateBox>
       ) : layout === 'calendar' ? (
         <DealCalendar
-          deals={shown}
+          query={filterQs}
+          version={listData}
           fields={cfs.filter((c) => c.type === 'date' || c.type === 'datetime')}
           canEdit={can(access, 'deal', 'edit')}
           onNotice={(ok, text) => setNotice({ ok, text })}
           onChanged={() => void loadBoard()}
         />
       ) : layout === 'activities' && view === 'open' ? (
-        <DealActivityBoard deals={shown} people={people} canMove={can(access, 'deal', 'edit')} onNotice={(ok, text) => setNotice({ ok, text })} onChanged={() => void loadBoard()} />
+        <DealActivityBoard query={filterQs} version={listData} people={people} canMove={can(access, 'deal', 'edit')} onNotice={(ok, text) => setNotice({ ok, text })} onChanged={() => void loadBoard()} />
+      ) : matching === 0 ? (
+        <StateBox title={(listData?.all_count ?? 0) === 0 ? `No ${view} deals` : 'No deals match'} action={filtersOn ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
+          {(listData?.all_count ?? 0) === 0 ? `Deals you mark ${view} show here.` : 'Try another search or filter.'}
+        </StateBox>
       ) : asList ? (
         <>
           <div className="overflow-x-auto rounded-lg border border-line bg-surface">
@@ -604,7 +649,7 @@ export function DealsView() {
           {pages > 1 && (
             <div className="flex items-center justify-between text-sm">
               <p className="text-ink-500">
-                {safePage * PAGE + 1}–{Math.min((safePage + 1) * PAGE, shown.length)} of {shown.length}
+                {safePage * PAGE + 1}–{Math.min((safePage + 1) * PAGE, matching)} of {matching.toLocaleString('en-IN')}
               </p>
               <div className="flex gap-2">
                 <Button size="sm" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
@@ -620,7 +665,13 @@ export function DealsView() {
       ) : (
         <div className="flex gap-3 overflow-x-auto pb-2">
           {pipeline.stages.map((stage) => {
-            const col = shown.filter((d) => (d.stage_id ?? pipeline.stages[0]?.id) === stage.id);
+            const first = pipeline.stages[0]?.id === stage.id;
+            // Deals with no stage show in the first column.
+            const sd = boardData?.[stage.id];
+            const orphan = first ? boardData?.none : undefined;
+            const col = [...(sd?.deals ?? []), ...(orphan?.deals ?? [])];
+            const colTotal = (sd?.total ?? 0) + (orphan?.total ?? 0);
+            const colValue = sd?.value == null && orphan?.value == null ? null : (sd?.value ?? 0) + (orphan?.value ?? 0);
             return (
               <section
                 key={stage.id}
@@ -633,7 +684,7 @@ export function DealsView() {
                 onDrop={(e) => {
                   e.preventDefault();
                   setOver(null);
-                  const deal = deals.find((d) => d.id === e.dataTransfer.getData('text/plain'));
+                  const deal = shown.find((d) => d.id === e.dataTransfer.getData('text/plain'));
                   if (deal) void move(deal, stage.id);
                 }}
                 className={cn('flex min-w-56 flex-1 flex-col gap-2 self-start rounded-lg bg-surface-subtle p-2', over === stage.id && 'ring')}
@@ -644,7 +695,7 @@ export function DealsView() {
                     {stage.name}
                   </h2>
                   <p className="text-xs text-ink-500">
-                    {col.length} · {rupees(col.reduce((s, d) => s + (d.value ?? 0), 0))}
+                    {colTotal.toLocaleString('en-IN')}{colValue !== null && ` · ${rupees(colValue)}`}
                     {stage.win_probability !== null ? ` · ${stage.win_probability}%` : ''}
                   </p>
                   {stage.required_fields?.length > 0 && <p className="text-xs text-ink-500">Needs: {stage.required_fields.map((f) => REQUIRABLE[f] ?? f).join(', ')}</p>}
@@ -681,6 +732,11 @@ export function DealsView() {
                     </label>
                   </article>
                 ))}
+                {col.length < colTotal && (
+                  <Button size="sm" onClick={() => void moreInStage(stage.id, col.length)}>
+                    Show more ({(colTotal - col.length).toLocaleString('en-IN')} left)
+                  </Button>
+                )}
               </section>
             );
           })}

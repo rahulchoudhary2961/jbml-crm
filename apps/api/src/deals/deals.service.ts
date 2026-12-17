@@ -5,8 +5,10 @@ import { bucketSql, counterSql } from '../common/counters.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, companyWide, requireCan, withCompanyWide } from '../common/access.js';
-import { CustomFieldsService, requiredLabels } from '../custom-fields/custom-fields.service.js';
+import { asSystem, companyWide, hasRight, requireCan, withCompanyWide } from '../common/access.js';
+import { UUID } from '../common/list-sql.js';
+import { cleanDealQuery, dealCalendarDay, dealOrder, dealWhere, DEAL_COUNTER_SQL, DEAL_COUNTERS } from './deal-query.js';
+import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -227,6 +229,152 @@ export class DealsService {
   }
 
   // ---- Deals ----
+
+  // ---- The server-side deal list (CRM-34) -------------------------------------------------------------------------------------------
+  // Everything the web list, board, Activities columns and calendar need, filtered, sorted and paged by the database: a pipeline can hold
+  // any number of deals, and the browser only ever holds a page.
+
+  private async defsFor(ctx: Ctx) {
+    return (await this.cf.defs(ctx.tenantId, 'deal')).filter((d) => canSee(d, ctx.userId));
+  }
+  /** The deal tables with the owner's name to sort by. */
+  private static readonly FROM = `${DEAL_FROM} LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = d.owner_id`;
+
+  /** One filtered, sorted page of deals with the counts the chips and the footer show. */
+  async list(ctx: Ctx, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+    const defs = await this.defsFor(ctx);
+    const q = cleanDealQuery(raw, defs);
+    const take = Math.min(Math.max(paging.take ?? 25, 1), 200);
+    const skip = Math.max(paging.skip ?? 0, 0);
+    const params: unknown[] = [];
+    const where = dealWhere(q, params, defs);
+    const rows = await this.db.query(
+      `SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS}, count(*) OVER ()::int AS full_count FROM ${DealsService.FROM}
+        WHERE ${where} ORDER BY ${dealOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`,
+      params,
+      ctx
+    );
+    // A page past the end has no rows to carry the count: ask for it.
+    let total: number = rows.rows[0]?.full_count ?? 0;
+    if (rows.rows.length === 0 && skip > 0) {
+      const p2: unknown[] = [];
+      total = (await this.db.query(`SELECT count(*)::int AS n FROM ${DealsService.FROM} WHERE ${dealWhere(q, p2, defs)}`, p2, ctx)).rows[0].n;
+    }
+    // The chips count one person's deals: the person in the Owner filter, else the one asking. Choosing a chip sets the owner too.
+    const counterOwner = q.owner && UUID.test(q.owner) ? q.owner : ctx.userId;
+    const cp: unknown[] = [];
+    const counters = (
+      await this.db.query(
+        `SELECT ${DEAL_COUNTERS.map((c) => `count(*) FILTER (WHERE ${DEAL_COUNTER_SQL[c]})::int AS "${c}"`).join(', ')}
+           FROM ${DealsService.FROM} WHERE ${dealWhere({ ...q, owner: counterOwner }, cp, defs, 'counter')}`,
+        cp,
+        ctx
+      )
+    ).rows[0];
+    // Totals of what is shown: only for roles that may see stage and pipeline totals.
+    let sums: { value: number; weighted: number } | null = null;
+    if (await hasRight(this.db, ctx, 'stage_totals')) {
+      const sp: unknown[] = [];
+      sums = (
+        await this.db.query(
+          `SELECT COALESCE(sum(d.value), 0)::bigint AS value, COALESCE(sum(d.value * d.win_probability / 100), 0)::bigint AS weighted
+             FROM ${DealsService.FROM} WHERE ${dealWhere(q, sp, defs)}`,
+          sp,
+          ctx
+        )
+      ).rows[0];
+    }
+    // Deals in this pipeline and status before any other filter: "none yet" is not "none match".
+    const ap: unknown[] = [];
+    const allCount = (await this.db.query(`SELECT count(*)::int AS n FROM ${DealsService.FROM} WHERE ${dealWhere(cleanDealQuery({ pipeline_id: q.pipeline_id, status: q.status }, defs), ap, defs)}`, ap, ctx)).rows[0].n as number;
+    return { deals: rows.rows.map(({ full_count: _c, ...d }) => d), total, all_count: allCount, counters, counters_for: counterOwner ?? null, sums };
+  }
+
+  /** The board: the first `take` open deals of every stage and each stage's real total, in one query. */
+  async board(ctx: Ctx, raw: Record<string, unknown>, take = 25) {
+    const defs = await this.defsFor(ctx);
+    const q = cleanDealQuery({ ...raw, status: 'open' }, defs);
+    if (!q.pipeline_id) throw new BadRequestException('pipeline_id is required');
+    const n = Math.min(Math.max(Math.floor(take) || 25, 1), 200);
+    const params: unknown[] = [];
+    const where = dealWhere(q, params, defs);
+    const r = await this.db.query(
+      `SELECT x.* FROM (
+         SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS},
+                row_number() OVER (PARTITION BY d.stage_id ORDER BY d.attention_at DESC NULLS LAST, d.updated_at DESC, d.id) AS rn,
+                count(*) OVER (PARTITION BY d.stage_id)::int AS stage_total,
+                sum(d.value) OVER (PARTITION BY d.stage_id)::bigint AS stage_value
+           FROM ${DealsService.FROM} WHERE ${where}
+       ) x WHERE x.rn <= ${n} ORDER BY x.stage_id, x.rn`,
+      params,
+      ctx
+    );
+    const showValues = await hasRight(this.db, ctx, 'stage_totals');
+    const stages: Record<string, { total: number; value: number | null; deals: Record<string, unknown>[] }> = {};
+    for (const { rn: _rn, stage_total, stage_value, ...deal } of r.rows) {
+      const key = (deal.stage_id as string | null) ?? 'none';
+      const s = (stages[key] ??= { total: stage_total as number, value: showValues ? (stage_value as number) : null, deals: [] });
+      s.deals.push(deal);
+    }
+    return { stages };
+  }
+
+  /** The Activities view in one query: every column's first cards and real total (CRM-33). */
+  async columns(ctx: Ctx, raw: Record<string, unknown>, take = 25) {
+    const defs = await this.defsFor(ctx);
+    const q = cleanDealQuery({ ...raw, status: 'open', bucket: undefined }, defs);
+    const n = Math.min(Math.max(Math.floor(take) || 25, 1), 200);
+    const params: unknown[] = [];
+    const where = dealWhere(q, params, defs);
+    const r = await this.db.query(
+      `SELECT x.* FROM (
+         SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS},
+                row_number() OVER (PARTITION BY ${DEAL_BUCKET.expr} ORDER BY d.todo_deadlines[1] NULLS LAST, d.created_at DESC, d.id) AS rn,
+                count(*) OVER (PARTITION BY ${DEAL_BUCKET.expr})::int AS bucket_total
+           FROM ${DealsService.FROM} WHERE ${where}
+       ) x WHERE x.deadline_bucket IS NOT NULL AND x.rn <= ${n} ORDER BY x.deadline_bucket, x.rn`,
+      params,
+      ctx
+    );
+    const columns: Record<string, { total: number; deals: Record<string, unknown>[] }> = Object.fromEntries(['overdue', 'today', 'this_week', 'next_week', 'later', 'none'].map((b) => [b, { total: 0, deals: [] }]));
+    for (const { rn: _rn, bucket_total, ...deal } of r.rows) {
+      const col = columns[deal.deadline_bucket as string];
+      col.total = bucket_total as number;
+      col.deals.push(deal);
+    }
+    return { columns };
+  }
+
+  /** The Calendar view (CRM-33): deals placed on a day by a date field, a month at a time, with the list's filters. */
+  async calendar(ctx: Ctx, raw: Record<string, unknown>) {
+    const defs = await this.defsFor(ctx);
+    const q = cleanDealQuery(raw, defs);
+    if (!q.cal_field || !q.cal_from || !q.cal_to) throw new BadRequestException('cal_field, cal_from and cal_to are required');
+    if (new Date(q.cal_to).getTime() - new Date(q.cal_from).getTime() > 62 * 24 * 3600 * 1000) throw new BadRequestException('Show at most about two months at a time');
+    const day = dealCalendarDay(q.cal_field, defs)!;
+    const params: unknown[] = [];
+    const where = dealWhere(q, params, defs);
+    const r = await this.db.query(
+      `SELECT x.day::text AS day, count(*)::int AS total,
+              jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name, 'status', x.status) ORDER BY x.rn) FILTER (WHERE x.rn <= 4) AS items
+         FROM (SELECT d.id, d.name, d.status, ${day} AS day, row_number() OVER (PARTITION BY ${day} ORDER BY lower(d.name), d.id) AS rn
+                 FROM ${DealsService.FROM} WHERE ${where}) x
+        GROUP BY x.day ORDER BY x.day`,
+      params,
+      ctx
+    );
+    return { days: r.rows, total: r.rows.reduce((n, x) => n + (x.total as number), 0) };
+  }
+
+  /** Ids of every deal matching the filters, for "apply to all N matching". */
+  async idsMatching(ctx: Ctx, filter: Record<string, unknown>): Promise<string[]> {
+    const defs = await this.defsFor(ctx);
+    const q = cleanDealQuery(filter, defs);
+    const params: unknown[] = [];
+    const r = await this.db.query(`SELECT d.id FROM ${DealsService.FROM} WHERE ${dealWhere(q, params, defs)} LIMIT 5001`, params, ctx);
+    if (r.rows.length > 5000) throw new BadRequestException('That is more than 5,000 deals. Narrow the filters first.');
+    return r.rows.map((x) => x.id as string);
+  }
 
   /** repeat: 'deal' or 'enquiry' (CRM-30), 'new' for neither, or any. */
   async getDealsByPipeline(tenantId: string, pipelineId: string, status = 'open', repeat?: string) {
@@ -449,9 +597,9 @@ export class DealsService {
    * Every change is still logged per deal (CRM-06). Deals a stage would reject are skipped
    * and named, never half-moved.
    */
-  async bulk(ctx: Ctx, body: { ids?: unknown; action?: string; owner_id?: string | null; stage_id?: string; status?: string; lost_reason?: string }) {
-    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
+  async bulk(ctx: Ctx, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string; status?: string; lost_reason?: string }) {
+    // Ticked rows, or every deal matching the list's filters ("all 1,200 matching").
+    const ids = body?.filter && typeof body.filter === 'object' ? await this.idsMatching(ctx, body.filter) : Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
     if (ids.length === 0) throw new BadRequestException('Select at least one deal');
     if (ids.length > 5000) throw new BadRequestException('Select at most 5,000 deals at a time');
     if (!['assign', 'stage', 'status', 'delete'].includes(body.action ?? '')) throw new BadRequestException('action must be assign, stage, status or delete');

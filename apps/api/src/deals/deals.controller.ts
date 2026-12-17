@@ -13,6 +13,33 @@ const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userI
 export class DealsController {
   constructor(private deals: DealsService, private db: DatabaseService) {}
 
+  /** One filtered, sorted page of deals with the chips' counts (CRM-34). */
+  @Get()
+  async list(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { skip, take, ...filters } = query;
+    return this.deals.list(ctx(req), filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 25 : 25 });
+  }
+
+  /** The board: every stage's first deals and total in one request. */
+  @Get('board')
+  async board(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { take, ...filters } = query;
+    return this.deals.board(ctx(req), filters, take ? parseInt(take) || 25 : 25);
+  }
+
+  /** All six columns of the Activities view in one request (CRM-33). */
+  @Get('columns')
+  async columns(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { take, ...filters } = query;
+    return this.deals.columns(ctx(req), filters, take ? parseInt(take) || 25 : 25);
+  }
+
+  /** Deals on a month calendar by a date field (CRM-33). */
+  @Get('calendar')
+  async calendar(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    return this.deals.calendar(ctx(req), query);
+  }
+
   @Get('pipelines')
   async getPipelines(@NestRequest() req: any) {
     return this.deals.getPipelines(req.tenantId);

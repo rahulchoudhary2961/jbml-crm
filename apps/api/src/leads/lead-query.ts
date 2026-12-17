@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
+import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from '../common/list-sql.js';
 import { COUNTER_IDS, bucketSql, cleanBucket, cleanCounter, counterSql } from '../common/counters.js';
 
 /**
@@ -38,82 +39,7 @@ export type LeadQuery = {
 export const LEAD_TABS = ['all', 'my', 'unassigned', 'in_work', 'closed', 'duplicates'] as const;
 /** To-do counters above the list (CRM-21, CRM-32), like Bitrix24's "My items" chips (§9.5). */
 export const LEAD_COUNTERS = COUNTER_IDS;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CF_CODE = /^cf_[0-9a-f]{10}$/;
-/** Custom field types a list can be sorted by. */
-const CF_SORTABLE = ['text', 'number', 'money', 'date', 'datetime', 'boolean', 'address', 'url'];
 
-/** SQL for ordering by a custom field. The code is checked against this company's fields, so it is safe to write into the query. */
-function customOrder(def: FieldDef): string {
-  const v = `l.custom ->> '${def.code}'`;
-  switch (def.type) {
-    case 'number':
-    case 'money':
-      return `(${v})::numeric`;
-    case 'datetime':
-      return `(${v})::timestamptz`;
-    case 'boolean':
-      return `(${v})::boolean`;
-    default:
-      return `lower(${v})`;
-  }
-}
-
-/** One custom field filter, as SQL over leads aliased l. Ranges are written 5..10, ..10 or 5.. . */
-function customWhere(def: FieldDef, raw: string, p: (v: unknown) => string): string {
-  const c = `l.custom ->> '${def.code}'`;
-  const range = (): [string | null, string | null] => {
-    const [a, b] = raw.includes('..') ? raw.split('..', 2) : [raw, raw];
-    return [a.trim() || null, b.trim() || null];
-  };
-  const num = (v: string | null, what: string) => {
-    if (v === null) return null;
-    const n = Number(v.replace(/,/g, ''));
-    if (!Number.isFinite(n)) throw new BadRequestException(`${what}: enter a number or a range like 1000..5000`);
-    return n;
-  };
-  switch (def.type) {
-    case 'text':
-    case 'address':
-    case 'url':
-      return `${c} ILIKE ${p(`%${raw.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`)}`;
-    case 'number':
-    case 'money': {
-      const [lo, hi] = range();
-      const scale = def.type === 'money' ? 100 : 1;
-      const parts: string[] = [];
-      const a = num(lo, def.label);
-      const b = num(hi, def.label);
-      if (a !== null) parts.push(`(${c})::numeric >= ${p(a * scale)}`);
-      if (b !== null) parts.push(`(${c})::numeric <= ${p(b * scale)}`);
-      return parts.length ? parts.join(' AND ') : 'true';
-    }
-    case 'date':
-    case 'datetime': {
-      const [lo, hi] = range();
-      for (const d of [lo, hi]) if (d !== null && !DATE.test(d)) throw new BadRequestException(`${def.label}: dates must look like 2026-12-31`);
-      const day = def.type === 'date' ? `(${c})::date` : `((${c})::timestamptz AT TIME ZONE 'Asia/Kolkata')::date`;
-      const parts: string[] = [];
-      if (lo) parts.push(`${day} >= ${p(lo)}::date`);
-      if (hi) parts.push(`${day} <= ${p(hi)}::date`);
-      return parts.length ? parts.join(' AND ') : 'true';
-    }
-    case 'boolean':
-      if (raw !== 'true' && raw !== 'false') throw new BadRequestException(`${def.label}: choose yes or no`);
-      return `COALESCE((${c})::boolean, false) = ${raw}`;
-    case 'list':
-      if (!def.options.some((o) => o.code === raw)) throw new BadRequestException(`${def.label}: choose one of the listed choices`);
-      return `${c} = ${p(raw)}`;
-    case 'multilist':
-      if (!def.options.some((o) => o.code === raw)) throw new BadRequestException(`${def.label}: choose one of the listed choices`);
-      return `l.custom -> '${def.code}' ? ${p(raw)}`;
-    case 'person':
-    case 'record':
-      if (!UUID.test(raw)) throw new BadRequestException(`${def.label}: choose a record`);
-      return `${c} = ${p(raw)}`;
-  }
-}
 
 /** Sortable list columns, by the ids the web list uses. Owner sorts by name. */
 const SORTS: Record<string, string> = {
@@ -170,12 +96,6 @@ export function tabSql(tab: string, me: (v: unknown) => string): string {
     default:
       return 'true';
   }
-}
-
-function text(v: unknown, name: string, max = 200): string | undefined {
-  if (v === undefined || v === null || v === '') return undefined;
-  if (typeof v !== 'string') throw new BadRequestException(`${name} must be text`);
-  return v.trim().slice(0, max) || undefined;
 }
 
 /** Checks every filter value; unknown tabs, counters and sorts are refused, not ignored. */
@@ -263,7 +183,7 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
   }
   for (const [code, raw] of Object.entries(q.custom ?? {})) {
     const def = defs.find((d) => d.code === code);
-    if (def) parts.push(customWhere(def, raw, p));
+    if (def) parts.push(customWhere('l', def, raw, p));
   }
   if (q.excluded === 'only') parts.push('l.excluded_at IS NOT NULL');
   else if (q.excluded === 'hide') parts.push('l.excluded_at IS NULL');
@@ -291,5 +211,5 @@ export function orderSql(q: ReturnType<typeof cleanQuery>, defs: FieldDef[] = []
   // Under the default sort, leads in focus (a new incoming item, a comment from someone else) come first. A sort the person
   // chose is never overridden. id last so paging never repeats or skips a row when values tie.
   const focus = q.sortGiven ? '' : 'l.attention_at DESC NULLS LAST, ';
-  return `${focus}${sortField ? customOrder(sortField) : SORTS[q.sort]} ${dir} NULLS LAST, l.id ${dir}`;
+  return `${focus}${sortField ? customOrder('l', sortField) : SORTS[q.sort]} ${dir} NULLS LAST, l.id ${dir}`;
 }
