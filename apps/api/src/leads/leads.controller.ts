@@ -35,6 +35,13 @@ export class LeadsController {
     });
   }
 
+  /** All six columns of the Activities view in one request (CRM-33). */
+  @Get('columns')
+  async columns(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { take, ...filters } = query;
+    return this.leads.columns({ tenantId: req.tenantId, userId: req.userId }, filters, take ? parseInt(take) || 25 : 25);
+  }
+
   /** Leads on a month calendar by a date field (CRM-33). */
   @Get('calendar')
   async calendar(@NestRequest() req: any, @Query() query: Record<string, string>) {

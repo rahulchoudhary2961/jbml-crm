@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityColumns, BUCKETS, type Bucket, type ColumnData } from '@/components/crm/ActivityColumns';
 import { MonthCalendar, istMonth, monthRange, type CalDay } from '@/components/crm/MonthCalendar';
 import { Modal } from '@/components/ui';
@@ -34,11 +34,14 @@ export function LeadActivityBoard({
 }) {
   const [cols, setCols] = useState<Record<Bucket, Page> | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // How many cards a column has shown, so a refresh (every minute) keeps what "Show more" opened.
+  const shown = useRef(25);
 
   const load = useCallback(async () => {
     try {
-      const pages = await Promise.all(BUCKETS.map((b) => api<Page>(`/leads?${query}&bucket=${b.id}&take=25`)));
-      setCols(Object.fromEntries(BUCKETS.map((b, i) => [b.id, { leads: pages[i].leads, total: pages[i].total }])) as Record<Bucket, Page>);
+      // One request for all six columns.
+      const r = await api<{ columns: Record<Bucket, Page> }>(`/leads/columns?${query}&take=${shown.current}`);
+      setCols(r.columns);
       setError(null);
     } catch (err) {
       setError(err);
@@ -55,6 +58,7 @@ export function LeadActivityBoard({
     try {
       const next = await api<Page>(`/leads?${query}&bucket=${b}&take=25&skip=${have}`);
       setCols((c) => (c ? { ...c, [b]: { total: next.total, leads: [...c[b].leads, ...next.leads] } } : c));
+      shown.current = Math.max(shown.current, have + next.leads.length);
     } catch (err) {
       onNotice('error', err instanceof Error ? err.message : 'Could not load more');
     }

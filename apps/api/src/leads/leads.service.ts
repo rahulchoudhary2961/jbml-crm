@@ -337,6 +337,35 @@ export class LeadsService {
   }
 
   /**
+   * The Activities view (CRM-33) in one query: the first `take` leads of every column and each column's real total, with the list's own
+   * filters. Asking for each column on its own took six full list queries; this takes one.
+   */
+  async columns(ctx: Ctx, raw: Record<string, unknown>, take = 25) {
+    const defs = (await this.cf.defs(ctx.tenantId, 'lead')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanQuery({ ...raw, bucket: undefined }, defs);
+    const n = Math.min(Math.max(Math.floor(take) || 25, 1), 200);
+    const params: unknown[] = [];
+    const where = whereSql(q, params, ctx.userId, undefined, defs);
+    const r = await this.tq(ctx.tenantId).query(
+      `SELECT x.* FROM (
+         SELECT l.id, l.name, l.company_name, l.phone, l.owner_id, l.attention_at, l.todo_deadlines[1] AS next_deadline, ${BUCKET.expr} AS activity_bucket,
+                row_number() OVER (PARTITION BY ${BUCKET.expr} ORDER BY l.todo_deadlines[1] NULLS LAST, l.created_at DESC, l.id) AS rn,
+                count(*) OVER (PARTITION BY ${BUCKET.expr})::int AS bucket_total
+           FROM leads l WHERE ${where}
+       ) x WHERE x.activity_bucket IS NOT NULL AND x.rn <= ${n}
+       ORDER BY x.activity_bucket, x.rn`,
+      params
+    );
+    const columns: Record<string, { total: number; leads: Record<string, unknown>[] }> = Object.fromEntries(['overdue', 'today', 'this_week', 'next_week', 'later', 'none'].map((b) => [b, { total: 0, leads: [] }]));
+    for (const { rn: _rn, bucket_total, ...lead } of r.rows) {
+      const col = columns[lead.activity_bucket as string];
+      col.total = bucket_total as number;
+      col.leads.push(lead);
+    }
+    return { columns };
+  }
+
+  /**
    * The Calendar view (CRM-33): leads placed on a date field (created, next to-do, or a custom date field), by day in India time, with the
    * same filters as the list. Each day carries its total and the first few names; the day's list is the list with that day as the range.
    */

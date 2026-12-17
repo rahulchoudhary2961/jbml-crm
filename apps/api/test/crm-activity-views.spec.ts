@@ -135,6 +135,16 @@ describe('Activities and Calendar views', () => {
     // Every working lead is in exactly one column; the closed one is in none.
     expect(total).toBe((await names(mia, { search: 'Col ', tab: 'in_work' })).length);
     for (const b of BUCKETS) expect(got[b]).not.toContain('Col closed');
+    // The one-request columns give the same cards and totals as asking for each column on its own, and only as many cards as asked.
+    const one = (await as(mia, () => leads.columns(ctx(mia), { search: 'Col ' }, 25))).columns;
+    for (const b of BUCKETS) {
+      expect(one[b].leads.map((l) => l.name as string).sort(), b).toEqual(got[b]);
+      expect(one[b].total, b).toBe(got[b].length);
+    }
+    const one1 = (await as(mia, () => leads.columns(ctx(mia), { search: 'Col ' }, 1))).columns;
+    expect(one1.none.leads).toHaveLength(1);
+    expect(one1.none.total).toBe(2);
+    expect(Object.values((await as(sue, () => leads.columns(ctx(sue), { search: 'Col ' }, 25))).columns).map((c) => c.total)).toEqual([0, 0, 0, 0, 0, 0]);
     // A column lists its earliest deadlines first, and an unknown column is refused.
     expect((await as(mia, () => leads.list(ctx(mia), { bucket: 'next_week', search: 'Col ' }, { take: 50 }))).leads.map((l: { name: string }) => l.name)).toEqual(['Col two', 'Col next_week']);
     await expect(as(mia, () => leads.list(ctx(mia), { bucket: 'someday' }, {}))).rejects.toBeInstanceOf(BadRequestException);
