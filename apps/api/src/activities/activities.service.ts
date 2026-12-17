@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { lockInScope } from '../common/access.js';
@@ -91,6 +91,18 @@ export class ActivitiesService {
     return { ...PARENTS[type as ParentType], type: type as ParentType };
   }
 
+  /**
+   * A record that cannot be locked for editing is one of two things: out of the person's reach (it does not exist, as far
+   * as they can tell) or in reach but not theirs to change (a role that reads everything and edits only its own). The second
+   * deserves a reason.
+   */
+  private async refuse(client: PoolClient, table: string, recordId: string, what: string): Promise<never> {
+    if ((await client.query(`SELECT 1 FROM ${table} WHERE id = $1`, [recordId])).rows.length) {
+      throw new ForbiddenException('You can see this record but not change it, so you cannot add to or change its activities.');
+    }
+    throw new NotFoundException(what);
+  }
+
   private async activeMembers(client: PoolClient, userIds: string[], what: string) {
     if (!userIds.length) return;
     const r = await client.query(`SELECT id FROM tenant_members() WHERE id = ANY($1::uuid[]) AND status = 'active'`, [userIds]);
@@ -162,7 +174,7 @@ export class ActivitiesService {
 
     return this.db.transaction(async (client) => {
       // Adding to a record is changing it: the person must be able to edit it, and not just see it.
-      if ((await lockInScope(client, p.table, [recordId])).length === 0) throw new NotFoundException('Record not found');
+      if ((await lockInScope(client, p.table, [recordId])).length === 0) await this.refuse(client, p.table, recordId, 'Record not found');
       const open = await client.query(`SELECT count(*)::int AS n FROM crm_activities WHERE ${p.col} = $1 AND completed_at IS NULL`, [recordId]);
       if (!log && open.rows[0].n >= MAX_OPEN) {
         throw new HttpException({ statusCode: 402, limit: true, message: `A record can have at most ${MAX_OPEN} open activities. Complete or delete some to add more.` }, HttpStatus.PAYMENT_REQUIRED);
@@ -201,7 +213,7 @@ export class ActivitiesService {
     if (!a) throw new NotFoundException('Activity not found');
     const type = (Object.keys(PARENTS) as ParentType[]).find((t) => a[PARENTS[t].col]) as ParentType;
     const recordId = a[PARENTS[type].col] as string;
-    if ((await lockInScope(client, PARENTS[type].table, [recordId])).length === 0) throw new NotFoundException('Activity not found');
+    if ((await lockInScope(client, PARENTS[type].table, [recordId])).length === 0) await this.refuse(client, PARENTS[type].table, recordId, 'Activity not found');
     return { a, type, recordId };
   }
 

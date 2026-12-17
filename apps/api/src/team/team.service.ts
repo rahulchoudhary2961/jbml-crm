@@ -228,6 +228,8 @@ export class TeamService {
             [userId, body.reassign_to]
           );
           await client.query(`UPDATE leads SET owner_id = $2, updated_at = now() WHERE owner_id = $1`, [userId, body.reassign_to]);
+          // Open calls, meetings and to-dos (CRM-31), including ones on records the leaver did not own.
+          await client.query(`UPDATE crm_activities SET responsible_id = $2, updated_at = now() WHERE responsible_id = $1 AND completed_at IS NULL`, [userId, body.reassign_to]);
           await client.query(
             `UPDATE deals SET owner_id = $2, updated_at = now() WHERE owner_id = $1 AND status = 'open'`,
             [userId, body.reassign_to]

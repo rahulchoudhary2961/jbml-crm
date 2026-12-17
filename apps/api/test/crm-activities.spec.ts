@@ -9,6 +9,7 @@ import { DealsService } from '../src/deals/deals.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { NotificationsService } from '../src/collab/notifications.service.js';
 import { ActivitiesService } from '../src/activities/activities.service.js';
+import { TeamService } from '../src/team/team.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /**
@@ -257,6 +258,70 @@ describe('Activities on CRM records', () => {
     await expect(as(raj, () => act.update(ctx(raj), items[0].id, { subject: 'x' }))).rejects.toThrow(/not edited/);
     await expect(as(raj, () => act.postpone(ctx(raj), items[0].id, { minutes: 60 }))).rejects.toThrow(/no deadline/);
     expect((await as(raj, () => act.complete(ctx(raj), items[0].id))).completed_at).not.toBeNull();
+  });
+
+  it('moves open activities to the new owner when a record changes hands, singly or in bulk, and leaves ones given to others', async () => {
+    const l1 = await lead('Handover one', raj);
+    const l2 = await lead('Handover two', raj);
+    const d = await mkDeal('Handover deal', raj);
+    const mine1 = await create(raj, 'lead', l1, { subject: 'Mine on one' });
+    const given = await create(raj, 'lead', l1, { subject: 'Given to Mia', responsible_id: mia });
+    const finished = await create(raj, 'lead', l1, { subject: 'Done already', kind: 'email', log: true });
+    const mine2 = await create(raj, 'lead', l2, { subject: 'Mine on two' });
+    const dealOne = await create(raj, 'deal', d, { subject: 'On the deal' });
+    await as(raj, () => leads.updateLead(tenant, l1, { owner_id: sue }, raj));
+    await as(raj, () => leads.bulk(tenant, { ids: [l2], action: 'assign', owner_id: sue }, raj));
+    await as(raj, () => deals.updateDeal(ctx(raj), d, { owner_id: sue }));
+    expect((await row(mine1.id)).responsible_id).toBe(sue);
+    expect((await row(mine2.id)).responsible_id).toBe(sue);
+    expect((await row(dealOne.id)).responsible_id).toBe(sue);
+    expect((await row(given.id)).responsible_id).toBe(mia);
+    expect((await row(finished.id)).responsible_id).toBe(raj);
+    // Raj can no longer open what he handed over; Sue, the new owner, can.
+    await expect(as(raj, () => act.list(ctx(raj), 'lead', l1))).rejects.toThrow(/not found/i);
+    // All three, the done one included.
+    expect((await as(sue, () => act.list(ctx(sue), 'lead', l1))).activities).toHaveLength(3);
+  });
+
+  it('hands a leaver\'s open activities on to someone, even on records they do not own', async () => {
+    const theirs = await lead('Owned by Raj', raj);
+    const a = await create(mia, 'lead', theirs, { subject: 'Sue was given this', responsible_id: sue });
+    const team = new TeamService(db, {} as any);
+    await requestWho.run({ tenantId: tenant, userId: ann }, () => team.updateMember(ctx(ann), sue, { status: 'deactivated', reassign_to: mia }));
+    expect((await row(a.id)).responsible_id).toBe(mia);
+    await admin.query(`UPDATE memberships SET status = 'active' WHERE user_id = $1 AND tenant_id = $2`, [sue, tenant]);
+  });
+
+  it('leaves no incoming item for a payment a person records, and sends enquiries on to the company owner when the owner has left', async () => {
+    const q = await as(raj, () => invoices.createInvoice(tenant, { invoice_type: 'quote' } as any, raj));
+    await admin.query(`UPDATE invoices SET invoice_type = 'invoice', total_in_paise = 5000000 WHERE id = $1`, [q.id]);
+    await as(raj, () => invoices.recordPayment(tenant, q.id, { amount_in_paise: 100000, payment_method: 'cash' }));
+    expect((await admin.query(`SELECT count(*)::int AS n FROM crm_activities WHERE invoice_id = $1`, [q.id])).rows[0].n).toBe(0);
+
+    // An enquiry on a deal whose owner has left goes to the company owner.
+    await admin.query(`INSERT INTO crm_settings (tenant_id, repeat_sales) VALUES ($1, false) ON CONFLICT (tenant_id) DO UPDATE SET repeat_sales = false`, [tenant]);
+    const key = `act${stamp}`;
+    await admin.query(`INSERT INTO lead_forms (tenant_id, key, name, created_by) VALUES ($1, $2, 'Contact us', $3)`, [tenant, key, ann]);
+    const client = (await admin.query(`INSERT INTO contacts (tenant_id, first_name, phones, owner_id) VALUES ($1, 'Leaver client', '[{"value":"9822200001","type":"mobile"}]', $2) RETURNING id`, [tenant, sue])).rows[0].id;
+    const dealId = (await admin.query(`INSERT INTO deals (tenant_id, pipeline_id, name, contact_id, owner_id, status) VALUES ($1, $2, 'Leaver deal', $3, $4, 'open') RETURNING id`, [tenant, pipeline, client, sue])).rows[0].id;
+    await admin.query(`UPDATE memberships SET status = 'deactivated' WHERE user_id = $1 AND tenant_id = $2`, [sue, tenant]);
+    const r = await admin.query(`SELECT * FROM public_form_submit($1, 'Leaver client', '', '9822200001', '+919822200001', '', 'Hello')`, [key]);
+    expect(r.rows[0]).toMatchObject({ out_kind: 'deal_enquiry', out_owner_id: ann });
+    expect((await admin.query(`SELECT responsible_id FROM crm_activities WHERE deal_id = $1 AND kind = 'incoming'`, [dealId])).rows).toEqual([{ responsible_id: ann }]);
+    await admin.query(`UPDATE memberships SET status = 'active' WHERE user_id = $1 AND tenant_id = $2`, [sue, tenant]);
+    await admin.query(`UPDATE crm_settings SET repeat_sales = true WHERE tenant_id = $1`, [tenant]);
+  });
+
+  it('tells a person who can see a record but not change it why they cannot add to it', async () => {
+    const employee = (await admin.query(`SELECT id FROM crm_roles WHERE tenant_id = $1 AND name = 'Employee'`, [tenant])).rows[0].id;
+    await admin.query(`UPDATE crm_role_permissions SET level = 'all' WHERE role_id = $1 AND entity = 'lead' AND action = 'read'`, [employee]);
+    const rajs = await lead('Readable not editable', raj);
+    const a = await create(raj, 'lead', rajs, { subject: 'Look but no touch' });
+    // Sue now sees every lead but edits only her own.
+    expect((await as(sue, () => act.list(ctx(sue), 'lead', rajs))).activities).toHaveLength(1);
+    await expect(create(sue, 'lead', rajs)).rejects.toThrow(/can see this record but not change it/);
+    await expect(as(sue, () => act.complete(ctx(sue), a.id))).rejects.toThrow(/can see this record but not change it/);
+    await admin.query(`UPDATE crm_role_permissions SET level = 'own' WHERE role_id = $1 AND entity = 'lead' AND action = 'read'`, [employee]);
   });
 
   it('works on contacts, and refuses bad input and a full record', async () => {
