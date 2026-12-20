@@ -115,8 +115,8 @@ export class ExportsService {
         const r = await this.leads.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.leads as Row[], total: r.total };
       }));
-      header = ['Name', 'Company', 'Title', 'Email', 'Phone', 'City', 'State code', 'Website', 'Source', 'Status', 'GSTIN', 'Expected value (₹)', 'Lost reason', 'Owner', 'Created'];
-      cells = (l) => [l.name, l.company_name, l.title, l.email, l.phone, l.city, l.state_code, l.website, l.source, stages.get(l.status) ?? l.status, l.gstin, rupees(l.expected_value), l.lost_reason, who(l.owner_id), day(l.created_at)];
+      header = ['Name', 'Company', 'Title', 'Email', 'Phone', 'Address', 'City', 'State code', 'Website', 'Source', 'Source description', 'Status', 'GSTIN', 'Expected value (₹)', 'Lost reason', 'Owner', 'Created', 'Added by', 'Changed by', 'UTM source', 'UTM medium', 'UTM campaign', 'UTM content', 'UTM term', 'Notes'];
+      cells = (l) => [l.name, l.company_name, l.title, l.email, l.phone, l.address, l.city, l.state_code, l.website, l.source, l.source_description, stages.get(l.status) ?? l.status, l.gstin, rupees(l.expected_value), l.lost_reason, who(l.owner_id), day(l.created_at), who(l.created_by), who(l.updated_by), l.utm_source, l.utm_medium, l.utm_campaign, l.utm_content, l.utm_term, l.notes];
     } else if (k === 'deals') {
       const stages = new Map<string, string>((await this.db.query(`SELECT id, name FROM pipeline_stages`, [], ctx)).rows.map((r: Row) => [r.id, r.name]));
       ({ rows, total } = await this.pages(async (skip) => {

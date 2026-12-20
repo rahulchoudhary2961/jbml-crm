@@ -8,8 +8,8 @@ export type Entity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | '
 /** What each list may store in a view. Anything else is dropped, so a view can never smuggle data. */
 const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly string[] }> = {
   leads: {
-    filters: ['tab', 'search', 'status', 'source', 'owner', 'from', 'to', 'counter', 'excluded', 'repeat', 'sort', 'dir'],
-    columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created'],
+    filters: ['tab', 'search', 'status', 'source', 'owner', 'from', 'to', 'counter', 'excluded', 'repeat', 'value_min', 'value_max', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'sort', 'dir'],
+    columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign'],
   },
   deals: {
     filters: ['pipeline_id', 'status', 'search', 'owner', 'stage', 'close_from', 'close_to', 'counter', 'repeat'],

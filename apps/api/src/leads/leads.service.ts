@@ -19,19 +19,23 @@ const LEAD_COLUMNS = `id, tenant_id, name, email, phone, source, status, gstin, 
                       company_name, title, website, city, state_code, expected_value,
                       converted_at, converted_contact_id, converted_company_id, converted_deal_id,
                       created_at, updated_at, lost_reason, excluded_at, contact_id, company_id,
-                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom, attention_at`;
+                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom, attention_at,
+                      created_by, updated_by, utm_source, utm_medium, utm_campaign, utm_content, utm_term`;
 /** The names of the lead’s client (CRM-28), for a query over leads aliased l. */
 const CLIENT_SQL = `(SELECT trim(p.first_name || ' ' || COALESCE(p.last_name, '')) FROM contacts p WHERE p.id = l.contact_id) AS client_contact_name,
   (SELECT c.name FROM companies c WHERE c.id = l.company_id) AS client_company_name`;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Plain text fields a lead can carry (EspoCRM's accountName, title, website, address city). */
 const TEXT_FIELDS = ['company_name', 'title', 'website', 'city'] as const;
+/** Where a lead came from, as the five UTM tags of a campaign link. */
+export const UTM_FIELDS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const;
 /** How each edited field is named on the timeline. */
 const FIELD_LABEL: Record<string, string> = {
   name: 'name', email: 'email', phone: 'phone', source: 'source', gstin: 'GSTIN', notes: 'notes',
   company_name: 'company', title: 'designation', website: 'website', city: 'city', state_code: 'state', expected_value: 'expected value',
   contact_id: 'client contact', company_id: 'client company',
   salutation: 'salutation', first_name: 'first name', last_name: 'last name', address: 'address',
+  utm_source: 'UTM source', utm_medium: 'UTM medium', utm_campaign: 'UTM campaign', utm_content: 'UTM content', utm_term: 'UTM term',
   source_description: 'source description', visible_to_all: 'visibility', phones: 'phone numbers', emails: 'emails', custom: 'custom fields',
 };
 /** Fields a merge fills on the kept lead when it has none (CRM-22). */
@@ -72,6 +76,11 @@ type LeadInput = {
   state_code?: string;
   /** Expected deal value in paise. */
   expected_value?: number | null;
+  utm_source?: string | null;
+  utm_medium?: string | null;
+  utm_campaign?: string | null;
+  utm_content?: string | null;
+  utm_term?: string | null;
   /** Full person fields (CRM-28). phone and email stay as the primary entry; phones and emails hold every entry. */
   salutation?: string | null;
   first_name?: string | null;
@@ -203,9 +212,10 @@ export class LeadsService {
       `INSERT INTO leads (tenant_id, name, email, phone, phone_normalized, email_lower,
                           source, gstin, owner_id, assigned_at, notes, status, created_at,
                           company_name, title, website, city, state_code, expected_value, contact_id, company_id,
-                          salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom)
+                          salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom,
+                          utm_source, utm_medium, utm_campaign, utm_content, utm_term, created_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $9::uuid IS NOT NULL THEN now() END, $10, 'new', now(),
-               $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+               $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
        RETURNING ${LEAD_COLUMNS}`,
       [
         tenantId,
@@ -236,6 +246,9 @@ export class LeadsService {
         JSON.stringify(phones),
         JSON.stringify(emails),
         JSON.stringify(customClean.custom),
+        ...UTM_FIELDS.map((k) => cleanText(data[k])),
+        // The insert runs as the system (the lead may go to someone else), so the person is named here, not read from the session.
+        creatorId ?? null,
       ],
       { tenantId }
     );
@@ -587,7 +600,7 @@ export class LeadsService {
   }
 
   async updateLead(tenantId: string, leadId: string, data: Partial<LeadInput & { status: string; lost_reason: string }>, actorId?: string) {
-    const allowed = ['name', 'email', 'phone', 'source', 'status', 'lost_reason', 'gstin', 'owner_id', 'notes', ...TEXT_FIELDS, 'state_code', 'expected_value', 'contact_id', 'company_id', 'salutation', 'first_name', 'last_name', 'address', 'source_description', 'visible_to_all', 'phones', 'emails', 'custom'];
+    const allowed = ['name', 'email', 'phone', 'source', 'status', 'lost_reason', 'gstin', 'owner_id', 'notes', ...TEXT_FIELDS, 'state_code', 'expected_value', 'contact_id', 'company_id', 'salutation', 'first_name', 'last_name', 'address', 'source_description', 'visible_to_all', 'phones', 'emails', 'custom', ...UTM_FIELDS];
     const unknown = Object.keys(data ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     const before = await this.getLead(tenantId, leadId);
@@ -637,6 +650,7 @@ export class LeadsService {
     if (data.notes !== undefined) set('notes = ?', data.notes?.trim() || null);
     for (const k of TEXT_FIELDS) if (data[k] !== undefined) set(`${k} = ?`, cleanText(data[k], k === 'title' || k === 'city' ? 100 : 200));
     if (data.expected_value !== undefined) set('expected_value = ?', cleanExpected(data.expected_value));
+    for (const k of UTM_FIELDS) if (data[k] !== undefined) set(`${k} = ?`, cleanText(data[k]));
     if (data.gstin !== undefined) {
       const g = cleanGstin(data.gstin);
       set('gstin = ?', g);

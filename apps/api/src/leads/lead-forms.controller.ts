@@ -109,7 +109,7 @@ export class PublicFormsController {
   async submit(
     @Req() req: any,
     @Param('key') key: string,
-    @Body() body: { name?: string; email?: string; phone?: string; message?: string; website?: string }
+    @Body() body: { name?: string; email?: string; phone?: string; message?: string; website?: string; utm_source?: string; utm_medium?: string; utm_campaign?: string; utm_content?: string; utm_term?: string }
   ) {
     // "website" is a hidden field people never see; bots fill it in.
     if (body?.website) return { received: true };
@@ -146,6 +146,13 @@ export class PublicFormsController {
       await this.db
         .query(`INSERT INTO lead_activities (tenant_id, lead_id, activity_type, new_value) VALUES ($1, $2, 'created', $3)`, [tenantId, leadId, origin], { tenantId, system: true })
         .catch(() => undefined);
+      // The campaign link's UTM tags (a form page opened from an ad or a mailing) go on the new lead.
+      const utm = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].map((k) => String((body as Record<string, unknown>)?.[k] ?? '').trim().slice(0, 200) || null);
+      if (utm.some(Boolean)) {
+        await this.db
+          .query(`UPDATE leads SET utm_source = $2, utm_medium = $3, utm_campaign = $4, utm_content = $5, utm_term = $6 WHERE id = $1`, [leadId, ...utm], { tenantId, system: true })
+          .catch(() => undefined);
+      }
       // New web leads get an owner straight away (CRM-04).
       await this.rules.assignLead(tenantId, leadId, 'Web form').catch(() => undefined);
       return { received: true };

@@ -24,12 +24,21 @@ import { LayoutFields } from '@/components/crm/LayoutFields';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
+import { LeadMoreFilters, NO_MORE, UtmFields, moreCount, moreFromView, moreParams, type LeadMore } from '@/components/crm/LeadMoreFilters';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
 
 export interface Lead {
   id: string;
   /** Whether this person may change the lead (CRM-34 inline edit): their role allows it and it is not converted. */
   can_edit?: boolean;
+  /** Who added the lead and who last changed its details (empty for a web form or a job), and its campaign tags. */
+  created_by?: string | null;
+  updated_by?: string | null;
+  utm_source?: string | null;
+  utm_medium?: string | null;
+  utm_campaign?: string | null;
+  utm_content?: string | null;
+  utm_term?: string | null;
   name: string;
   email: string | null;
   phone: string | null;
@@ -100,6 +109,11 @@ const LEAD_COLUMNS = [
   { id: 'owner', label: 'Owner' },
   { id: 'value', label: 'Expected value' },
   { id: 'created', label: 'Created' },
+  { id: 'created_by', label: 'Added by' },
+  { id: 'updated_by', label: 'Changed by' },
+  { id: 'utm_source', label: 'UTM source' },
+  { id: 'utm_medium', label: 'UTM medium' },
+  { id: 'utm_campaign', label: 'UTM campaign' },
 ];
 const DEFAULT_COLUMNS = ['phone', 'source', 'status', 'owner', 'created'];
 /** Board cards per column before "show in the list" (keeps a 5,000-lead board fast). */
@@ -181,6 +195,7 @@ function LeadsScreen() {
   const [convertOnOpen, setConvertOnOpen] = useState(false);
   const [excluded, setExcluded] = useState('');
   const [repeat, setRepeat] = useState('');
+  const [more, setMore] = useState<LeadMore>(NO_MORE);
   // Custom fields (ADM-13): their filters, columns and the names of linked records shown in them.
   const customDefs = useCustomFields('lead');
   const cfs = useMemo(() => customDefs ?? [], [customDefs]);
@@ -245,8 +260,8 @@ function LeadsScreen() {
 
   /** The filters as the server wants them (CRM-03). */
   const filterParams = useCallback(
-    () => ({ tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, ...cfFilter }),
-    [tab, q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, cfFilter],
+    () => ({ tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, ...moreParams(more), ...cfFilter }),
+    [tab, q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, more, cfFilter],
   );
 
   const load = useCallback(async () => {
@@ -367,7 +382,7 @@ function LeadsScreen() {
 
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const safePage = Math.min(page, pages - 1);
-  const filtersOn = !!q || status !== 'any' || source !== 'any' || owner !== 'any' || !!from || !!to || !!counter || !!excluded || !!repeat || Object.keys(cfFilter).length > 0;
+  const filtersOn = !!q || status !== 'any' || source !== 'any' || owner !== 'any' || !!from || !!to || !!counter || !!excluded || !!repeat || moreCount(more) > 0 || Object.keys(cfFilter).length > 0;
   const sources = data?.sources ?? [];
   const selectedIds = useMemo(() => [...selected], [selected]);
   const bulkCount = allMatching ? total : selectedIds.length;
@@ -401,6 +416,7 @@ function LeadsScreen() {
     setCounter('');
     setExcluded('');
     setRepeat('');
+    setMore(NO_MORE);
     setCfFilter({});
     setPage(0);
     setSelected(new Set());
@@ -425,6 +441,7 @@ function LeadsScreen() {
     setCounter(COUNTERS.some((c) => c.id === savedCounter) ? (savedCounter as Counter) : '');
     setExcluded(f.excluded ?? '');
     setRepeat(f.repeat ?? '');
+    setMore(moreFromView(f));
     setCfFilter(Object.fromEntries(Object.entries(f).filter(([k, v]) => /^cf_[0-9a-f]{10}$/.test(k) && typeof v === 'string' && v)) as Record<string, string>);
     const s = sorts.includes(f.sort as SortKey) || /^cf_[0-9a-f]{10}$/.test(f.sort ?? '') ? (f.sort as SortKey) : 'created';
     setSort(s);
@@ -589,7 +606,7 @@ function LeadsScreen() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SavedViewsBar
           entity="leads"
-          current={{ filters: { ...cfFilter, tab, search: q, status, source, owner, from, to, counter, sort: sort === 'created' ? '' : sort, dir: sort === 'created' ? (dir === 'desc' ? '' : dir) : dir === 'asc' ? '' : dir }, columns, layout }}
+          current={{ filters: { ...cfFilter, ...moreParams(more), tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort: sort === 'created' ? '' : sort, dir: sort === 'created' ? (dir === 'desc' ? '' : dir) : dir === 'asc' ? '' : dir }, columns, layout }}
           columns={allColumns}
           onApply={applyView}
           onColumns={setColumns}
@@ -695,6 +712,7 @@ function LeadsScreen() {
           <input type="date" className={field} value={to} onChange={(e) => refilter(setTo)(e.target.value)} />
         </label>
         <CustomFilters fields={cfs} value={cfFilter} onChange={refilter(setCfFilter)} />
+        <LeadMoreFilters value={more} onChange={(patch) => { setMore((m) => ({ ...m, ...patch })); setPage(0); setSelected(new Set()); setAllMatching(false); }} people={people} />
         {filtersOn && (
           <Button size="sm" onClick={resetFilters}>
             Clear filters
@@ -1025,6 +1043,11 @@ function LeadsScreen() {
                         </td>
                       )}
                       {columns.includes('created') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDate(l.created_at)}</td>}
+                      {columns.includes('created_by') && <td className="whitespace-nowrap p-3 text-ink-700">{personById(people, l.created_by)?.name ?? '—'}</td>}
+                      {columns.includes('updated_by') && <td className="whitespace-nowrap p-3 text-ink-700">{personById(people, l.updated_by)?.name ?? '—'}</td>}
+                      {columns.includes('utm_source') && <td className="p-3 text-ink-700">{l.utm_source ?? '—'}</td>}
+                      {columns.includes('utm_medium') && <td className="p-3 text-ink-700">{l.utm_medium ?? '—'}</td>}
+                      {columns.includes('utm_campaign') && <td className="p-3 text-ink-700">{l.utm_campaign ?? '—'}</td>}
                       {cfs.filter((c) => columns.includes(c.code)).map((c) => (
                         <td key={c.code} className="p-3 text-ink-700">
                           {(() => {
@@ -1675,6 +1698,11 @@ function NewLeadDialog({ initial, people, onClose, onCreated }: { initial?: Lead
     gstin: initial?.gstin ?? '',
     owner_id: initial?.owner_id ?? '',
     notes: initial?.notes ?? '',
+    utm_source: initial?.utm_source ?? '',
+    utm_medium: initial?.utm_medium ?? '',
+    utm_campaign: initial?.utm_campaign ?? '',
+    utm_content: initial?.utm_content ?? '',
+    utm_term: initial?.utm_term ?? '',
   });
   const [client, setClient] = useState<ClientValue>(clientOf(initial));
   const [error, setError] = useState('');
@@ -1764,6 +1792,7 @@ function NewLeadDialog({ initial, people, onClose, onCreated }: { initial?: Lead
             },
           }}
         />
+        <UtmFields value={form} onChange={(k, v) => setForm({ ...form, [k]: v })} />
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
         <div className="flex justify-end">
           <Button type="submit" variant="primary" disabled={saving}>
@@ -1819,6 +1848,11 @@ function LeadPanel({
     status: lead.status,
     owner_id: lead.owner_id ?? '',
     notes: lead.notes ?? '',
+    utm_source: lead.utm_source ?? '',
+    utm_medium: lead.utm_medium ?? '',
+    utm_campaign: lead.utm_campaign ?? '',
+    utm_content: lead.utm_content ?? '',
+    utm_term: lead.utm_term ?? '',
   });
   const [client, setClient] = useState<ClientValue>(clientOf(lead));
   const [error, setError] = useState('');
@@ -2064,7 +2098,11 @@ function LeadPanel({
             },
           }}
         />
-        <p className="text-sm text-ink-500">Created {formatDate(lead.created_at)}</p>
+        <UtmFields value={form} onChange={(k, v) => setForm({ ...form, [k]: v })} />
+        <p className="text-sm text-ink-500">
+          Added {formatDate(lead.created_at)}{personById(people, lead.created_by) ? ` by ${personById(people, lead.created_by)?.name}` : ''}
+          {personById(people, lead.updated_by) ? `. Last changed by ${personById(people, lead.updated_by)?.name}` : ''}
+        </p>
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
         <div className="flex justify-between">
           <Button

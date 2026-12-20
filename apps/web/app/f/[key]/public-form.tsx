@@ -32,7 +32,8 @@ export function PublicForm({ formKey }: { formKey: string }) {
       const r = await fetch(`/api/public/forms/${encodeURIComponent(formKey)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        // The campaign link's UTM tags travel with the enquiry, so the lead shows where it came from.
+        body: JSON.stringify({ ...form, ...Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].map((k) => [k, new URLSearchParams(window.location.search).get(k)]).filter(([, v]) => v)) }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.message || 'Could not send. Please try again.');

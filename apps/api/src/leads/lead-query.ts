@@ -21,6 +21,18 @@ export type LeadQuery = {
   excluded?: string;
   /** yes: repeat leads, linked to an existing contact or company; no: the others (CRM-30). */
   repeat?: string;
+  /** Expected value range, in paise, both ends included. */
+  value_min?: string;
+  value_max?: string;
+  /** Who added the lead and who last changed its details: a person, none (a web form or a job) or any. */
+  created_by?: string;
+  updated_by?: string;
+  /** The UTM tags, matched whole and without regard to case. */
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  utm_content?: string;
+  utm_term?: string;
   sort?: string;
   /** A column of the Activities view (CRM-33): overdue, today, this_week, next_week, later or none. */
   bucket?: string;
@@ -137,9 +149,31 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   if (excluded && excluded !== 'only' && excluded !== 'hide') throw new BadRequestException('excluded must be only or hide');
   const repeat = text(q?.repeat, 'repeat');
   if (repeat && repeat !== 'yes' && repeat !== 'no') throw new BadRequestException('repeat must be yes or no');
+  const paise = (v: unknown, name: string) => {
+    const t = text(v, name);
+    if (t && !/^[0-9]{1,15}$/.test(t)) throw new BadRequestException(`${name} must be an amount in paise`);
+    return t;
+  };
+  const valueMin = paise(q?.value_min, 'value_min');
+  const valueMax = paise(q?.value_max, 'value_max');
+  if (valueMin && valueMax && BigInt(valueMin) > BigInt(valueMax)) throw new BadRequestException('value_min is more than value_max');
+  const person = (v: unknown, name: string) => {
+    const t = text(v, name);
+    if (t && t !== 'any' && t !== 'none' && !UUID.test(t)) throw new BadRequestException(`${name} must be a person, none or any`);
+    return t;
+  };
   return {
     tab,
     counter,
+    value_min: valueMin,
+    value_max: valueMax,
+    created_by: person(q?.created_by, 'created_by'),
+    updated_by: person(q?.updated_by, 'updated_by'),
+    utm_source: text(q?.utm_source, 'utm_source', 200),
+    utm_medium: text(q?.utm_medium, 'utm_medium', 200),
+    utm_campaign: text(q?.utm_campaign, 'utm_campaign', 200),
+    utm_content: text(q?.utm_content, 'utm_content', 200),
+    utm_term: text(q?.utm_term, 'utm_term', 200),
     bucket,
     cal_field: calField,
     cal_from: calFrom,
@@ -195,6 +229,15 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
   }
   if (q.repeat === 'yes') parts.push('(l.contact_id IS NOT NULL OR l.company_id IS NOT NULL)');
   else if (q.repeat === 'no') parts.push('l.contact_id IS NULL AND l.company_id IS NULL');
+  if (q.value_min) parts.push(`l.expected_value >= ${p(q.value_min)}::bigint`);
+  if (q.value_max) parts.push(`l.expected_value <= ${p(q.value_max)}::bigint`);
+  for (const [col, v] of [['created_by', q.created_by], ['updated_by', q.updated_by]] as const) {
+    if (v === 'none') parts.push(`l.${col} IS NULL`);
+    else if (v && v !== 'any') parts.push(`l.${col} = ${p(v)}`);
+  }
+  for (const col of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const) {
+    if (q[col]) parts.push(`lower(l.${col}) = lower(${p(q[col])})`);
+  }
   if (q.status && q.status !== 'any') parts.push(`l.status = ${p(q.status)}`);
   if (q.source && q.source !== 'any') parts.push(`l.source = ${p(q.source)}`);
   if (q.owner === 'none') parts.push('l.owner_id IS NULL');
