@@ -9,8 +9,8 @@ import { LeadConversionService } from '../src/leads/lead-conversion.service.js';
  * Server-side lead list (CRM-03), timeline (CRM-20), to-do counters (CRM-21), merge (CRM-22)
  * and history moving to the deal (CRM-05). Runs as crm_app so RLS applies.
  */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Lead list, timeline and merge', () => {
   let admin: Pool;

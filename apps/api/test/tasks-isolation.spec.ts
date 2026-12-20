@@ -5,7 +5,7 @@ import { Pool, type PoolClient } from 'pg';
  * Tenant isolation for tasks and projects (TSK-01..05, ARCHITECTURE rule 5).
  * Runs as crm_app (no BYPASSRLS) against the dev database, like isolation.spec.ts.
  */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
 const adminUrl = (() => {
   const u = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
   u.username = 'postgres';

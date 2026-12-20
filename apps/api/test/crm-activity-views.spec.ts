@@ -15,8 +15,8 @@ import { requestWho } from '../src/common/request-context.js';
  * Today and the week boundaries come from the database's clock, in India time, never from JavaScript, so a run near midnight cannot
  * disagree with the server about which column a to-do belongs to.
  */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 const BUCKETS = ['overdue', 'today', 'this_week', 'next_week', 'later', 'none'] as const;
 
 describe('Activities and Calendar views', () => {

@@ -16,8 +16,8 @@ import { requestWho } from '../src/common/request-context.js';
  * Counters and focus (CRM-32), on the real database with row-level security and CRM roles on.
  * Raj and Sue are Employees (own records only); Mia is a Sales manager; Ann owns the company.
  */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;

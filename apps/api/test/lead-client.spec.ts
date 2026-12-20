@@ -7,8 +7,8 @@ import { LeadConversionService } from '../src/leads/lead-conversion.service.js';
 import { ContactsService } from '../src/contacts/contacts.service.js';
 
 /** The client on a lead (CRM-28): an existing contact and/or company, kept inside one company. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Lead client', () => {
   let admin: Pool;

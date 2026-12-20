@@ -5,8 +5,8 @@ import { LeadsService } from '../src/leads/leads.service.js';
 import { LeadStagesService } from '../src/leads/lead-stages.service.js';
 
 /** Configurable lead stages (CRM-24): seeding, editing, required fields, lost reasons and isolation. Runs as crm_app so RLS applies. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Lead stages', () => {
   let admin: Pool;

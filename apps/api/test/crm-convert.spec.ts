@@ -11,8 +11,8 @@ import { CompaniesService } from '../src/contacts/companies.service.js';
  * Lead conversion (CRM-05) and the CRM record links (CRM-06, CRM-08), run as crm_app
  * so RLS applies. Another company must never see or reuse these records.
  */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Lead conversion and CRM links', () => {
   let admin: Pool;

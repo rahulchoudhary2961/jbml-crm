@@ -8,8 +8,8 @@ import { ContactsService } from '../src/contacts/contacts.service.js';
 import { cleanPoints } from '../src/common/contact-points.js';
 
 /** Full person fields (CRM-28): names, several typed phones and emails, address, source description, visibility. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Person fields', () => {
   let admin: Pool;

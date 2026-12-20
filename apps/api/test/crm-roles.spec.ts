@@ -16,8 +16,8 @@ import { LeadConversionService } from '../src/leads/lead-conversion.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /** Roles and permissions for CRM (ADM-05): what a person reaches depends on their roles, in every query. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('CRM roles: leads', () => {
   let admin: Pool;

@@ -19,7 +19,7 @@ describe('Tenant Isolation (RLS)', () => {
   beforeAll(async () => {
     // Connect as crm_app role
     pool = new Pool({
-      connectionString: 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm',
+      connectionString: process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm',
       max: 2,
     });
 

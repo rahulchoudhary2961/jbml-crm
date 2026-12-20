@@ -5,8 +5,8 @@ import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.
 import { FormLayoutsService, FORM_FIELDS } from '../src/form-layouts/form-layouts.service.js';
 
 /** Form layouts (ADM-13): which one applies, what is refused, and that personal layouts stay personal. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Form layouts', () => {
   let admin: Pool;

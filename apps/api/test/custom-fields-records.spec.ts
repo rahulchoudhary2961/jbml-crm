@@ -11,8 +11,8 @@ import { CompaniesService } from '../src/contacts/companies.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 
 /** Custom fields on every kind of record (ADM-13): saved, required at stages, listed, merged, imported, converted. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Custom fields on records', () => {
   let admin: Pool;

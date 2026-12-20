@@ -10,8 +10,8 @@ import { HistoryService } from '../src/history/history.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /** Timelines of contacts, companies and invoices (CRM-34), on the real database with row-level security and CRM roles on. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Record timelines', () => {
   let admin: Pool;

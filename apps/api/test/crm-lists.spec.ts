@@ -7,8 +7,8 @@ import { LeadStagesService } from '../src/leads/lead-stages.service.js';
 import { isAdmin, requireAdmin } from '../src/common/admin.js';
 
 /** Dropdown lists and stage colours (CRM-27): seeding, renames reaching records, swaps, limits and isolation. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Dropdown lists', () => {
   let admin: Pool;

@@ -11,8 +11,8 @@ import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { RecycleBinService } from '../src/recycle-bin/recycle-bin.service.js';
 
 /** The recycle bin (CRM-29): records are kept 30 days with their links and history, hidden everywhere, and can be restored. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Recycle bin', () => {
   let admin: Pool;

@@ -12,8 +12,8 @@ import { requestWho } from '../src/common/request-context.js';
  * Inline edit on the lists (CRM-34): each row says whether the person may change it, by the database's own rule, and a save of one
  * field goes through the record's normal update. Raj reads every contact but changes only his own.
  */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Inline edit', () => {
   let admin: Pool;

@@ -6,8 +6,8 @@ import { CustomFieldsService, requiredLabels } from '../src/custom-fields/custom
 import { CustomVisibilityInterceptor } from '../src/custom-fields/custom-visibility.interceptor.js';
 
 /** Custom fields (ADM-13): defining, checking values for each type, required, restricted and isolated per company. */
-const appUrl = 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
-const adminUrl = 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Custom fields', () => {
   let admin: Pool;
