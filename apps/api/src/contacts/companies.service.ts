@@ -4,10 +4,13 @@ import { cleanPan, cleanStateCode, parseGstin } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
 import { requireCan } from '../common/access.js';
+import { bulkRecords } from '../common/bulk.js';
+import { canSee } from '../custom-fields/custom-fields.service.js';
+import { cleanCompanyQuery, companyOrder, companyWhere } from './contact-query.js';
 
 const COLUMNS = `id, name, gstin, pan, state_code, website, industry, employee_count, phone,
-                 billing_address, shipping_address, company_type, company_size, custom, owner_id, visible_to_all, created_at`;
-const EDITABLE = ['name', 'gstin', 'pan', 'state_code', 'website', 'industry', 'employee_count', 'phone', 'billing_address', 'shipping_address', 'company_type', 'company_size'];
+                 billing_address, shipping_address, company_type, company_size, custom, owner_id, visible_to_all, include_in_export, created_at`;
+const EDITABLE = ['include_in_export', 'name', 'gstin', 'pan', 'state_code', 'website', 'industry', 'employee_count', 'phone', 'billing_address', 'shipping_address', 'company_type', 'company_size'];
 
 type CompanyInput = Partial<{
   name: string;
@@ -23,6 +26,8 @@ type CompanyInput = Partial<{
   /** Values from the company's dropdown lists (CRM-27). */
   company_type: string;
   company_size: string;
+  /** Left out of exports when false (CRM-34). */
+  include_in_export: boolean;
   /** Custom field values by field code (ADM-13). */
   custom: Record<string, unknown>;
 }>;
@@ -48,6 +53,10 @@ function clean(data: CompanyInput, partial: boolean): Record<string, unknown> {
   for (const k of ['website', 'industry', 'phone', 'billing_address', 'shipping_address', 'company_type', 'company_size'] as const) {
     if (data[k] !== undefined) out[k] = String(data[k] ?? '').trim() || null;
   }
+  if (data.include_in_export !== undefined) {
+    if (typeof data.include_in_export !== 'boolean') throw new BadRequestException('Include in export must be yes or no');
+    out.include_in_export = data.include_in_export;
+  }
   if (data.employee_count !== undefined) {
     const n = data.employee_count === null || (data.employee_count as unknown) === '' ? null : Number(data.employee_count);
     if (n !== null && (!Number.isInteger(n) || n < 0)) throw new BadRequestException('Employees must be a whole number');
@@ -62,6 +71,43 @@ export class CompaniesService {
 
   constructor(private db: DatabaseService, cf?: CustomFieldsService) {
     this.cf = cf ?? new CustomFieldsService(db);
+  }
+
+  /** The company list (CRM-34): one filtered, sorted page with the real total, how many companies exist before filters, and their people counts. */
+  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+    const defs = (await this.cf.defs(ctx.tenantId, 'company')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanCompanyQuery(raw, defs);
+    const take = Math.min(Math.max(paging.take ?? 50, 1), 200);
+    const skip = Math.max(paging.skip ?? 0, 0);
+    const params: unknown[] = [];
+    const where = companyWhere(q, params, defs);
+    const from = `companies c LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = c.owner_id`;
+    const cols = COLUMNS.split(',').map((x) => `c.${x.trim()}`).join(', ');
+    const rows = await this.db.query(
+      `SELECT ${cols}, (SELECT count(*)::int FROM contacts p WHERE p.company_id = c.id) AS contact_count, count(*) OVER ()::int AS full_count
+         FROM ${from} WHERE ${where} ORDER BY ${companyOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`,
+      params,
+      ctx
+    );
+    let total: number = rows.rows[0]?.full_count ?? 0;
+    if (rows.rows.length === 0 && skip > 0) {
+      const p2: unknown[] = [];
+      total = (await this.db.query(`SELECT count(*)::int AS n FROM ${from} WHERE ${companyWhere(q, p2, defs)}`, p2, ctx)).rows[0].n;
+    }
+    const all = (await this.db.query(`SELECT count(*)::int AS n FROM companies`, [], ctx)).rows[0].n as number;
+    return { companies: rows.rows.map(({ full_count: _c, ...c }) => c), total, all_count: all };
+  }
+
+  async idsMatching(ctx: { tenantId: string; userId: string }, filter: Record<string, unknown>): Promise<string[]> {
+    const defs = (await this.cf.defs(ctx.tenantId, 'company')).filter((d) => canSee(d, ctx.userId));
+    const params: unknown[] = [];
+    const r = await this.db.query(`SELECT c.id FROM companies c WHERE ${companyWhere(cleanCompanyQuery(filter, defs), params, defs)} LIMIT 5001`, params, ctx);
+    return r.rows.map((x) => x.id as string);
+  }
+
+  /** Hand over or delete the ticked companies, or every one a filter matches. */
+  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null }) {
+    return bulkRecords(this.db, ctx, 'companies', body, (f) => this.idsMatching(ctx, f));
   }
 
   async getCompanies(tenantId: string, { skip = 0, take = 1000 } = {}) {
@@ -114,7 +160,7 @@ export class CompaniesService {
   async getRelated(tenantId: string, companyId: string) {
     const company = await this.getCompany(tenantId, companyId);
     if (!company) return null;
-    const [contacts, deals, invoices] = await Promise.all([
+    const [contacts, deals, invoices, leads, tasks] = await Promise.all([
       this.db.query(
         `SELECT id, first_name, last_name, title, email, COALESCE(phone, phone_normalized) AS phone, is_primary
          FROM contacts WHERE company_id = $1 ORDER BY is_primary DESC, first_name LIMIT 200`,
@@ -136,8 +182,11 @@ export class CompaniesService {
         [companyId],
         { tenantId }
       ),
+      // Leads that name this company as their client, and its open to-dos (the Tasks module's, linked to it).
+      this.db.query(`SELECT id, name, status, created_at FROM leads WHERE company_id = $1 ORDER BY created_at DESC LIMIT 50`, [companyId], { tenantId }),
+      this.db.query(`SELECT id, number, title, status, deadline FROM tasks WHERE related_type = 'company' AND related_id = $1 ORDER BY created_at DESC LIMIT 50`, [companyId], { tenantId }),
     ]);
-    return { company, contacts: contacts.rows, deals: deals.rows, invoices: invoices.rows };
+    return { company, contacts: contacts.rows, deals: deals.rows, invoices: invoices.rows, leads: leads.rows, tasks: tasks.rows };
   }
 
   async getCompany(tenantId: string, companyId: string) {

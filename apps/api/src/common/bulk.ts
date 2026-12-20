@@ -1,0 +1,57 @@
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { lockInScope, withCompanyWide } from './access.js';
+import { UUID } from './list-sql.js';
+import { moveToBin } from './recycle.js';
+import type { DatabaseService } from '../database/database.service.js';
+
+export const MAX_BULK = 5000;
+type Table = 'contacts' | 'companies' | 'invoices';
+const BIN = { contacts: 'contacts', companies: 'companies', invoices: 'invoices' } as const;
+
+/**
+ * Hand over or delete many records at once (CRM-34): the ticked ids, or everything a list's filter matches. Only records the person may
+ * edit are changed; the rest are named and left as they were. A hand-over runs company-wide on exactly the locked ids, because the database
+ * refuses a row the person could no longer see afterwards. A delete moves records to the recycle bin.
+ */
+export async function bulkRecords(
+  db: DatabaseService,
+  ctx: { tenantId: string; userId: string },
+  table: Table,
+  body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null },
+  idsMatching: (filter: Record<string, unknown>) => Promise<string[]>
+) {
+  if (!['assign', 'delete'].includes(body?.action ?? '')) throw new BadRequestException('action must be assign or delete');
+  const ids =
+    body?.filter && typeof body.filter === 'object'
+      ? await idsMatching(body.filter)
+      : Array.isArray(body?.ids)
+        ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))]
+        : [];
+  if (ids.length === 0) throw new BadRequestException('Choose at least one record');
+  if (ids.length > MAX_BULK) throw new BadRequestException(`Choose at most ${MAX_BULK.toLocaleString('en-IN')} records at a time`);
+  const owner = body.owner_id ?? null;
+  if (body.action === 'assign' && owner !== null && !UUID.test(owner)) throw new BadRequestException('owner_id must be a person');
+
+  return db.transaction(async (client) => {
+    if (body.action === 'assign' && owner !== null) {
+      const ok = await client.query(`SELECT 1 FROM tenant_members() WHERE id = $1 AND status = 'active'`, [owner]);
+      if (ok.rows.length === 0) throw new BadRequestException('Hand the records to someone active in the team');
+    }
+    const locked = await lockInScope(client, table, ids);
+    let done: string[];
+    if (body.action === 'assign') {
+      await withCompanyWide(client, () => client.query(`UPDATE ${table} SET owner_id = $2, updated_at = now() WHERE id = ANY($1::uuid[])`, [locked, owner]));
+      done = locked;
+    } else {
+      try {
+        done = await moveToBin(client, BIN[table], locked, ctx.userId);
+      } catch (err) {
+        // The delete guard refuses a record the person's role may not delete: say so, and leave all of them as they were.
+        if (err instanceof Error && /permission to delete/i.test(err.message)) throw new ForbiddenException('You do not have permission to delete one of these records, so none were deleted');
+        throw err;
+      }
+    }
+    const left = new Set(ids.filter((id) => !done.includes(id)));
+    return { updated: done.length, skipped: [...left].map((id) => ({ id, reason: 'You cannot change this one, or it is already gone' })) };
+  }, ctx);
+}

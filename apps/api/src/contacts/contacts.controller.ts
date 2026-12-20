@@ -33,6 +33,19 @@ export class ContactsController {
     });
   }
 
+  /** One filtered, sorted page of people with the real total (CRM-34). */
+  @Get('list')
+  async page(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { skip, take, ...filters } = query;
+    return this.contacts.list({ tenantId: req.tenantId, userId: req.userId }, filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 50 : 50 });
+  }
+
+  /** Hand over or delete the ticked people, or everyone a filter matches (CRM-34). */
+  @Post('bulk')
+  async bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.contacts.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
+  }
+
   @Post('import')
   async importContacts(@NestRequest() req: any, @Body() body: any) {
     return this.contacts.importContacts(req.tenantId, body);

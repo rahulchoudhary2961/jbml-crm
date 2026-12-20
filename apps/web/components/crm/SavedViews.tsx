@@ -5,7 +5,7 @@ import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 
-export type ViewEntity = 'leads' | 'deals';
+export type ViewEntity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices';
 export type ViewLayout = 'list' | 'board' | 'activities' | 'calendar';
 export interface ViewState {
   filters: Record<string, string>;
@@ -43,6 +43,7 @@ export function SavedViewsBar({
   columns,
   onApply,
   onColumns,
+  noColumns,
 }: {
   entity: ViewEntity;
   current: ViewState;
@@ -50,6 +51,8 @@ export function SavedViewsBar({
   /** Called with a view to show, or null for the plain list. */
   onApply: (view: SavedView | null) => void;
   onColumns: (columns: string[]) => void;
+  /** A list with fixed columns has no column picker. */
+  noColumns?: boolean;
 }) {
   const [views, setViews] = useState<SavedView[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -165,7 +168,7 @@ export function SavedViewsBar({
           </Button>
         </>
       )}
-      {current.layout === 'list' && <ColumnPicker columns={columns} chosen={current.columns} onChange={onColumns} />}
+      {current.layout === 'list' && !noColumns && <ColumnPicker columns={columns} chosen={current.columns} onChange={onColumns} />}
       {error && !dialog && (
         <span role="alert" className="text-sm text-danger-text">
           {error}

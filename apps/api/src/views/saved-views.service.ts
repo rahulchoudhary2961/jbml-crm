@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
 type Ctx = { tenantId: string; userId: string };
-export type Entity = 'leads' | 'deals';
+export type Entity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices';
 
 /** What each list may store in a view. Anything else is dropped, so a view can never smuggle data. */
 const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly string[] }> = {
@@ -15,6 +15,22 @@ const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly strin
     filters: ['pipeline_id', 'status', 'search', 'owner', 'stage', 'close_from', 'close_to', 'counter', 'repeat'],
     columns: ['company', 'contact', 'stage', 'value', 'probability', 'owner', 'close', 'source', 'updated'],
   },
+  contacts: {
+    filters: ['search', 'owner', 'company_id', 'source', 'from', 'to', 'sort', 'dir'],
+    columns: ['company', 'title', 'email', 'phone', 'source', 'owner', 'created'],
+  },
+  companies: {
+    filters: ['search', 'owner', 'industry', 'company_type', 'company_size', 'state_code', 'from', 'to', 'sort', 'dir'],
+    columns: ['gstin', 'industry', 'type', 'size', 'state', 'phone', 'people', 'owner', 'created'],
+  },
+  quotes: {
+    filters: ['search', 'status', 'owner', 'from', 'to', 'sort', 'dir'],
+    columns: ['client', 'total', 'status', 'owner', 'created', 'valid_until'],
+  },
+  invoices: {
+    filters: ['search', 'status', 'payment', 'owner', 'from', 'to', 'sort', 'dir'],
+    columns: ['client', 'total', 'status', 'payment', 'owner', 'created', 'due'],
+  },
 };
 const MAX_VIEWS = 50;
 const COLUMNS = 'id, entity, name, filters, columns, layout, is_default, created_at, updated_at';
@@ -25,8 +41,8 @@ function cleanLayout(v: unknown): (typeof LAYOUTS)[number] {
 }
 
 export function cleanEntity(v: unknown): Entity {
-  if (v !== 'leads' && v !== 'deals') throw new BadRequestException('entity must be leads or deals');
-  return v;
+  if (typeof v !== 'string' || !(v in SPEC)) throw new BadRequestException(`entity must be one of: ${Object.keys(SPEC).join(', ')}`);
+  return v as Entity;
 }
 
 /** A custom field (ADM-13) can be a view's filter or column; the code is checked again when the list uses it. */

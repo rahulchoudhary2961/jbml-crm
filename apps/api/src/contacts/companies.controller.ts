@@ -19,6 +19,19 @@ import { found } from '../common/db-helpers.js';
 export class CompaniesController {
   constructor(private companies: CompaniesService) {}
 
+  /** One filtered, sorted page of companies with the real total (CRM-34). */
+  @Get('list')
+  async page(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { skip, take, ...filters } = query;
+    return this.companies.list({ tenantId: req.tenantId, userId: req.userId }, filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 50 : 50 });
+  }
+
+  /** Hand over or delete the ticked companies, or every one a filter matches (CRM-34). */
+  @Post('bulk')
+  async bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.companies.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
+  }
+
   @Get()
   async list(
     @NestRequest() req: any,

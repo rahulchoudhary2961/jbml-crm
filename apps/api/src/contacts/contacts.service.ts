@@ -6,11 +6,14 @@ import { cleanPoints, type Point } from '../common/contact-points.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
 import { requireCan } from '../common/access.js';
+import { bulkRecords } from '../common/bulk.js';
+import { canSee } from '../custom-fields/custom-fields.service.js';
+import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
 
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
                  p.phone_normalized, p.title, p.department, p.billing_address, p.shipping_address, p.is_primary,
                  p.state_code, p.created_at, p.contact_type, p.salutation, p.source, p.source_description, p.visible_to_all,
-                 p.phones, p.emails, p.custom, p.owner_id, c.name AS company_name`;
+                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, c.name AS company_name`;
 
 type ContactInput = {
   company_id?: string | null;
@@ -32,6 +35,8 @@ type ContactInput = {
   source?: string | null;
   source_description?: string | null;
   visible_to_all?: boolean;
+  /** Left out of exports when false (CRM-34). */
+  include_in_export?: boolean;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown> | null;
 };
@@ -119,6 +124,7 @@ export class ContactsService {
     const phones = data.phones !== undefined ? cleanPoints(data.phones, 'phone', true) : cleanPoints(data.phone ? [data.phone] : [], 'phone', true);
     const emails = data.emails !== undefined ? cleanPoints(data.emails, 'email', true) : cleanPoints(data.email ? [data.email] : [], 'email', true);
     if (data.visible_to_all !== undefined && typeof data.visible_to_all !== 'boolean') throw new BadRequestException('Visible to everyone must be yes or no');
+    if (data.include_in_export !== undefined && typeof data.include_in_export !== 'boolean') throw new BadRequestException('Include in export must be yes or no');
     const customClean = await this.cf.clean({ tenantId, userId }, 'contact', data.custom ?? undefined, { enforce: true });
     await assertLinked(this.db, tenantId, 'companies', data.company_id, 'company');
     // A person's state defaults to their company's (it decides CGST/SGST vs IGST on their invoices).
@@ -130,8 +136,8 @@ export class ContactsService {
     const result = await this.db.query(
       `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email, phone_normalized,
                              email_lower, title, department, billing_address, shipping_address, phone, state_code, contact_type, salutation,
-                             phones, emails, source, source_description, visible_to_all, custom)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+                             phones, emails, source, source_description, visible_to_all, custom, include_in_export)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
        RETURNING id`,
       [
         tenantId,
@@ -155,12 +161,44 @@ export class ContactsService {
         data.source_description?.trim().slice(0, 500) || null,
         data.visible_to_all ?? true,
         JSON.stringify(customClean.custom),
+        data.include_in_export ?? true,
       ],
       { tenantId }
     );
     const contact = await this.getContact(tenantId, result.rows[0].id);
     const duplicates = await this.getDuplicates(tenantId, { phones: phones.map((p) => p.value), emails: emails.map((e) => e.value) }, contact.id);
     return { ...contact, duplicates };
+  }
+
+  /** The person list (CRM-34): one filtered, sorted page with the real total and how many people exist before filters. */
+  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+    const defs = (await this.cf.defs(ctx.tenantId, 'contact')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanPeopleQuery(raw, defs);
+    const take = Math.min(Math.max(paging.take ?? 50, 1), 200);
+    const skip = Math.max(paging.skip ?? 0, 0);
+    const params: unknown[] = [];
+    const where = peopleWhere(q, params, defs);
+    const from = `contacts p LEFT JOIN companies c ON c.id = p.company_id LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = p.owner_id`;
+    const rows = await this.db.query(`SELECT ${COLUMNS}, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${peopleOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
+    let total: number = rows.rows[0]?.full_count ?? 0;
+    if (rows.rows.length === 0 && skip > 0) {
+      const p2: unknown[] = [];
+      total = (await this.db.query(`SELECT count(*)::int AS n FROM ${from} WHERE ${peopleWhere(q, p2, defs)}`, p2, ctx)).rows[0].n;
+    }
+    const all = (await this.db.query(`SELECT count(*)::int AS n FROM contacts`, [], ctx)).rows[0].n as number;
+    return { contacts: rows.rows.map(({ full_count: _c, ...p }) => p), total, all_count: all };
+  }
+
+  async idsMatching(ctx: { tenantId: string; userId: string }, filter: Record<string, unknown>): Promise<string[]> {
+    const defs = (await this.cf.defs(ctx.tenantId, 'contact')).filter((d) => canSee(d, ctx.userId));
+    const params: unknown[] = [];
+    const r = await this.db.query(`SELECT p.id FROM contacts p LEFT JOIN companies c ON c.id = p.company_id WHERE ${peopleWhere(cleanPeopleQuery(filter, defs), params, defs)} LIMIT 5001`, params, ctx);
+    return r.rows.map((x) => x.id as string);
+  }
+
+  /** Hand over or delete the ticked people, or everyone a filter matches. */
+  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null }) {
+    return bulkRecords(this.db, ctx, 'contacts', body, (f) => this.idsMatching(ctx, f));
   }
 
   async getContact(tenantId: string, contactId: string) {
@@ -173,7 +211,7 @@ export class ContactsService {
   }
 
   async updateContact(tenantId: string, contactId: string, data: ContactInput, userId?: string) {
-    const { phone, email, state_code, contact_type, salutation, phones, emails, source, source_description, visible_to_all, custom, ...rest } = data ?? {};
+    const { phone, email, state_code, contact_type, salutation, phones, emails, source, source_description, visible_to_all, include_in_export, custom, ...rest } = data ?? {};
     const update = buildUpdate(rest, [
       'company_id', 'first_name', 'last_name', 'title', 'department', 'billing_address', 'shipping_address',
     ]);
@@ -204,6 +242,10 @@ export class ContactsService {
     if (visible_to_all !== undefined) {
       if (typeof visible_to_all !== 'boolean') throw new BadRequestException('Visible to everyone must be yes or no');
       fields.push(`visible_to_all = $${values.push(visible_to_all)}`);
+    }
+    if (include_in_export !== undefined) {
+      if (typeof include_in_export !== 'boolean') throw new BadRequestException('Include in export must be yes or no');
+      fields.push(`include_in_export = $${values.push(include_in_export)}`);
     }
     if (custom !== undefined) {
       const cur = (await this.db.query(`SELECT custom FROM contacts WHERE id = $1`, [contactId], { tenantId })).rows[0];
@@ -248,7 +290,7 @@ export class ContactsService {
   async getRelated(tenantId: string, contactId: string) {
     const contact = await this.getContact(tenantId, contactId);
     if (!contact) return null;
-    const [deals, invoices, tasks, lead] = await Promise.all([
+    const [deals, invoices, tasks, lead, leads] = await Promise.all([
       this.db.query(
         `SELECT d.id, d.name, d.value, d.status, d.expected_close_date, s.name AS stage_name, d.updated_at
          FROM deals d LEFT JOIN pipeline_stages s ON s.id = d.stage_id
@@ -273,8 +315,14 @@ export class ContactsService {
         [contactId],
         { tenantId }
       ),
+      // Leads that name this person as their client (repeat leads, CRM-30), newest first.
+      this.db.query(
+        `SELECT id, name, status, created_at FROM leads WHERE contact_id = $1 ORDER BY created_at DESC LIMIT 50`,
+        [contactId],
+        { tenantId }
+      ),
     ]);
-    return { contact, deals: deals.rows, invoices: invoices.rows, tasks: tasks.rows, from_lead: lead.rows[0] ?? null };
+    return { contact, deals: deals.rows, invoices: invoices.rows, tasks: tasks.rows, from_lead: lead.rows[0] ?? null, leads: leads.rows };
   }
 
   /** Deleting moves a contact to the recycle bin for 30 days (CRM-29). */

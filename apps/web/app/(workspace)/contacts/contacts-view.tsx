@@ -14,7 +14,9 @@ import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/c
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
-import { formatDate } from '@/lib/tasks';
+import { activePeople, formatDate, personById, type Person } from '@/lib/tasks';
+import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
+import { CompanySelect } from '@/components/crm/CompanySelect';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
 
@@ -41,6 +43,9 @@ export interface Contact {
   source?: string | null;
   source_description?: string | null;
   visible_to_all?: boolean;
+  owner_id?: string | null;
+  /** Left out of exports when false (CRM-34). */
+  include_in_export?: boolean;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;
   created_at: string;
@@ -60,6 +65,8 @@ export interface Company {
   contact_count: number;
   company_type?: string | null;
   company_size?: string | null;
+  owner_id?: string | null;
+  include_in_export?: boolean;
   custom?: Record<string, unknown>;
   created_at: string;
 }
@@ -67,23 +74,65 @@ export interface Company {
 const fullName = (c: Contact) => [c.first_name, c.last_name].filter(Boolean).join(' ');
 const initials = (c: Contact) => `${c.first_name[0] ?? ''}${c.last_name?.[0] ?? c.first_name[1] ?? ''}`.toUpperCase();
 
-/** Contacts and companies (CRM-08). */
+const PAGE = 50;
+/** The most records one export takes: a page at a time, up to here. */
+const EXPORT_CAP = 10000;
+type Tab = 'people' | 'companies';
+interface PeoplePage {
+  contacts: Contact[];
+  total: number;
+  /** People that exist before any filter, so "none yet" is told apart from "none match". */
+  all_count: number;
+}
+interface CompanyPage {
+  companies: Company[];
+  total: number;
+  all_count: number;
+}
+
+/** A column heading that sorts the list by it; click again to reverse. */
+function SortHead({ id, label, sort, dir, onSort }: { id: string; label: string; sort: string; dir: 'asc' | 'desc'; onSort: (id: string) => void }) {
+  return (
+    <th className="p-3 text-left" aria-sort={sort === id ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className="font-medium hover:text-ink" onClick={() => onSort(id)}>
+        {label}
+        {sort === id && <span aria-hidden> {dir === 'asc' ? '▲' : '▼'}</span>}
+      </button>
+    </th>
+  );
+}
+
+/** Contacts and companies (CRM-08): filtered, sorted and paged by the server, so both lists stay correct with any number of records (CRM-34). */
 export function ContactsView() {
   const access = useAccess();
   const params = useSearchParams();
-  const [tab, setTab] = useState<'people' | 'companies'>(params.get('company') ? 'companies' : 'people');
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [companies, setCompanies] = useState<Company[]>([]);
+  const [tab, setTab] = useState<Tab>(params.get('company') ? 'companies' : 'people');
+  const [pdata, setPdata] = useState<PeoplePage | null>(null);
+  const [odata, setOdata] = useState<CompanyPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [query, setQuery] = useState('');
-  const [companyFilter, setCompanyFilter] = useState('any');
+  const [owner, setOwner] = useState('any');
+  const [sort, setSort] = useState('name');
+  const [dir, setDir] = useState<'asc' | 'desc'>('asc');
+  const [page, setPage] = useState(0);
+  const [team, setTeam] = useState<Person[]>([]);
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [allMatching, setAllMatching] = useState(false);
+  const [bulk, setBulk] = useState<'assign' | 'delete' | null>(null);
+  const [bulkOwner, setBulkOwner] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [selected, setSelected] = useState<{ type: 'person' | 'company'; id: string } | null>(() => {
     const person = params.get('open');
     const company = params.get('company');
     return person ? { type: 'person', id: person } : company ? { type: 'company', id: company } : null;
   });
+  // The record open in the side panel is fetched on its own: it need not be on the page the list shows.
+  const [detailPerson, setDetailPerson] = useState<Contact | null>(null);
+  const [detailCompany, setDetailCompany] = useState<Company | null>(null);
+  const [colleagues, setColleagues] = useState<Contact[]>([]);
+  const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<{ type: 'person' | 'company'; id?: string; companyId?: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const openPerson = params.get('open');
@@ -99,71 +148,196 @@ export function ContactsView() {
   }, [openPerson, openCompany]);
   const [now] = useState(() => Date.now());
 
+  /** The filters every request carries; the server does the filtering, sorting and paging. */
+  const filterQs = useMemo(() => {
+    const qs = new URLSearchParams();
+    if (query.trim()) qs.set('search', query.trim());
+    if (owner !== 'any') qs.set('owner', owner);
+    if (!(sort === 'name' && dir === 'asc')) {
+      qs.set('sort', sort);
+      qs.set('dir', dir);
+    }
+    return qs.toString();
+  }, [query, owner, sort, dir]);
+
   const load = useCallback(async () => {
     try {
-      const [c, co] = await Promise.all([api<{ contacts: Contact[] }>('/contacts'), api<{ companies: Company[] }>('/companies')]);
-      setContacts(c.contacts);
-      setCompanies(co.companies);
+      // The open tab gets a page; the other only reports how many exist, for the tab's count.
+      const [p, o] = await Promise.all([
+        api<PeoplePage>(`/contacts/list?${tab === 'people' ? filterQs : ''}&take=${tab === 'people' ? PAGE : 1}&skip=${tab === 'people' ? page * PAGE : 0}`),
+        api<CompanyPage>(`/companies/list?${tab === 'companies' ? filterQs : ''}&take=${tab === 'companies' ? PAGE : 1}&skip=${tab === 'companies' ? page * PAGE : 0}`),
+      ]);
+      setPdata(p);
+      setOdata(o);
       setError(null);
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tab, filterQs, page]);
   useEffect(() => {
-    // Loading data from the API when the page opens is what this effect is for.
+    // Loading data from the API when the filters change is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+  useEffect(() => {
+    api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {});
+  }, []);
+  useEffect(() => {
+    // A different filter, page or tab is a different set of records: "all matching" no longer means what it did.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAllMatching(false);
+  }, [filterQs, page, tab]);
 
-  const q = query.trim().toLowerCase();
-  const people = useMemo(
-    () =>
-      contacts.filter(
-        (p) =>
-          (companyFilter === 'any' || (companyFilter === 'none' ? !p.company_id : p.company_id === companyFilter)) &&
-          (!q || `${fullName(p)} ${p.email ?? ''} ${p.phone_normalized ?? ''} ${p.company_name ?? ''} ${p.title ?? ''}`.toLowerCase().includes(q)),
-      ),
-    [contacts, q, companyFilter],
-  );
-  const orgs = useMemo(
-    () => companies.filter((c) => !q || `${c.name} ${c.gstin ?? ''} ${c.industry ?? ''} ${c.phone ?? ''}`.toLowerCase().includes(q)),
-    [companies, q],
-  );
+  // Fetch the open record, and a company's other people, by id.
+  useEffect(() => {
+    if (!selected) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setDetailPerson(null);
+      setDetailCompany(null);
+      setColleagues([]);
+      return;
+    }
+    let live = true;
+    (async () => {
+      try {
+        let company: Company | null = null;
+        let person: Contact | null = null;
+        if (selected.type === 'person') {
+          person = await api<Contact>(`/contacts/${selected.id}`);
+          if (person.company_id) company = await api<Company>(`/companies/${person.company_id}`);
+        } else {
+          company = await api<Company>(`/companies/${selected.id}`);
+        }
+        const mates = company ? (await api<{ contacts: Contact[] }>(`/contacts/list?company_id=${company.id}&take=20`)).contacts.filter((c) => c.id !== person?.id) : [];
+        if (!live) return;
+        setDetailPerson(person);
+        setDetailCompany(company ? { ...company, contact_count: company.contact_count ?? 0 } : null);
+        setColleagues(mates);
+      } catch {
+        if (live) setSelected(null);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [selected, version]);
+
+  const rows = tab === 'people' ? (pdata?.contacts ?? []) : (odata?.companies ?? []);
+  const total = tab === 'people' ? (pdata?.total ?? 0) : (odata?.total ?? 0);
+  const allCount = tab === 'people' ? (pdata?.all_count ?? 0) : (odata?.all_count ?? 0);
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const safePage = Math.min(page, pages - 1);
+  const filtersOn = !!query.trim() || owner !== 'any';
+  const ids = rows.map((r) => r.id);
+  const pageTicked = ids.filter((id) => ticked.has(id));
+  const bulkCount = allMatching ? total : pageTicked.length;
 
   const changed = (msg: string) => {
     setNotice({ ok: true, text: msg });
+    setVersion((v) => v + 1);
     void load();
+  };
+  const switchTab = (t: Tab) => {
+    setTab(t);
+    setSort('name');
+    setDir('asc');
+    setPage(0);
+    setTicked(new Set());
+    setOwner('any');
+    setQuery('');
+  };
+  const sortBy = (key: string) => {
+    if (sort === key) setDir(dir === 'asc' ? 'desc' : 'asc');
+    else {
+      setSort(key);
+      setDir(key === 'created' || key === 'people' ? 'desc' : 'asc');
+    }
+    setPage(0);
+  };
+  const resetFilters = () => {
+    setQuery('');
+    setOwner('any');
+    setPage(0);
+  };
+  const applyView = (v: SavedView | null) => {
+    const f = v?.filters ?? {};
+    setQuery(f.search ?? '');
+    setOwner(f.owner ?? 'any');
+    setSort(f.sort || 'name');
+    setDir(f.dir === 'desc' ? 'desc' : 'asc');
+    setPage(0);
+    setTicked(new Set());
+  };
+
+  const runBulk = async () => {
+    if (!bulk) return;
+    const which = allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked };
+    setBulkBusy(true);
+    try {
+      const r = await api<{ updated: number; skipped: { id: string }[] }>(`/${tab === 'people' ? 'contacts' : 'companies'}/bulk`, {
+        method: 'POST',
+        body: bulk === 'assign' ? { ...which, action: 'assign', owner_id: bulkOwner || null } : { ...which, action: 'delete' },
+      });
+      setNotice({ ok: r.skipped.length === 0, text: `${r.updated} ${bulk === 'delete' ? 'deleted' : 'handed over'}.${r.skipped.length ? ` ${r.skipped.length} left as they were (not yours to change).` : ''}` });
+      setTicked(new Set());
+      setAllMatching(false);
+      setBulk(null);
+      setBulkOwner('');
+      if (selected && bulk === 'delete') setSelected(null);
+      await load();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not update them' });
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const personFields = useCustomFields('contact') ?? [];
   const companyFields = useCustomFields('company') ?? [];
   const exportCsv = async () => {
     const day = new Date(now).toISOString().slice(0, 10);
+    // Everything that matches, a page at a time; records marked "do not include in export" are left out.
+    const path = tab === 'people' ? '/contacts/list' : '/companies/list';
+    const all: (Contact | Company)[] = [];
+    let seen = 0;
+    for (let skip = 0; skip < EXPORT_CAP; skip += 200) {
+      const r = await api<PeoplePage & CompanyPage>(`${path}?${filterQs}&take=200&skip=${skip}`);
+      const batch = (tab === 'people' ? r.contacts : r.companies) as (Contact | Company)[];
+      all.push(...batch);
+      seen += batch.length;
+      if (seen >= r.total || batch.length === 0) break;
+    }
+    const included = all.filter((r) => r.include_in_export !== false);
+    const left = all.length - included.length;
     if (tab === 'people') {
-      const names = await recordNamesFor(personFields, people);
+      const list = included as Contact[];
+      const names = await recordNamesFor(personFields, list);
       downloadText(
         `contacts-${day}.csv`,
         toCsv(
           ['First name', 'Last name', 'Company', 'Title', 'Email', 'Phone', 'Created', ...personFields.map((c) => c.label)],
-          people.map((p) => [p.first_name, p.last_name, p.company_name, p.title, p.email, p.phone_normalized, formatDate(p.created_at), ...exportCustom(personFields, p.custom, { names })]),
+          list.map((p) => [p.first_name, p.last_name, p.company_name, p.title, p.email, p.phone_normalized, formatDate(p.created_at), ...exportCustom(personFields, p.custom, { names })]),
         ),
       );
     } else {
-      const names = await recordNamesFor(companyFields, orgs);
+      const list = included as Company[];
+      const names = await recordNamesFor(companyFields, list);
       downloadText(
         `companies-${day}.csv`,
         toCsv(
           ['Company', 'GSTIN', 'PAN', 'State code', 'Industry', 'Phone', 'Website', 'Billing address', 'People', ...companyFields.map((c) => c.label)],
-          orgs.map((c) => [c.name, c.gstin, c.pan, c.state_code, c.industry, c.phone, c.website, c.billing_address, c.contact_count, ...exportCustom(companyFields, c.custom, { names })]),
+          list.map((c) => [c.name, c.gstin, c.pan, c.state_code, c.industry, c.phone, c.website, c.billing_address, c.contact_count, ...exportCustom(companyFields, c.custom, { names })]),
         ),
       );
     }
+    if (left > 0) setNotice({ ok: true, text: `${left} ${left === 1 ? 'record was' : 'records were'} left out of the file because ${left === 1 ? 'it is' : 'they are'} marked not to be exported.` });
   };
 
-  const selPerson = selected?.type === 'person' ? contacts.find((c) => c.id === selected.id) : undefined;
-  const selCompany = selected?.type === 'company' ? companies.find((c) => c.id === selected.id) : selPerson?.company_id ? companies.find((c) => c.id === selPerson.company_id) : undefined;
+  const selPerson = detailPerson ?? undefined;
+  const selCompany = detailCompany ?? undefined;
+  const ownerName = (id: string | null | undefined) => (id ? (personById(team, id)?.name ?? '—') : '—');
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
@@ -171,13 +345,13 @@ export function ContactsView() {
         <div>
           <h1 className="text-3xl font-semibold">Contacts</h1>
           <p className="text-base text-ink-500">
-            {contacts.length} people · {companies.length} companies
+            {(pdata?.all_count ?? 0).toLocaleString('en-IN')} people · {(odata?.all_count ?? 0).toLocaleString('en-IN')} companies
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
           {can(access, tab === 'people' ? 'contact' : 'company', 'export') && (
-            <Button onClick={() => void exportCsv()} disabled={(tab === 'people' ? people : orgs).length === 0}>
+            <Button onClick={() => void exportCsv()} disabled={total === 0}>
               Export
             </Button>
           )}
@@ -201,29 +375,72 @@ export function ContactsView() {
 
       <Tabs
         tabs={[
-          { id: 'people', label: 'People', count: contacts.length },
-          { id: 'companies', label: 'Companies', count: companies.length },
+          { id: 'people', label: 'People', count: pdata?.all_count ?? 0 },
+          { id: 'companies', label: 'Companies', count: odata?.all_count ?? 0 },
         ]}
         value={tab}
-        onChange={(id) => setTab(id as 'people' | 'companies')}
+        onChange={(id) => switchTab(id as Tab)}
         label="Contact views"
         idPrefix="contacts"
       />
 
       <div className="flex flex-wrap items-center gap-2">
-        <input type="search" aria-label="Search" placeholder={tab === 'people' ? 'Search name, phone, email, company' : 'Search company, GSTIN, industry'} value={query} onChange={(e) => setQuery(e.target.value)} className={cn(fieldBase, 'w-80')} />
-        {tab === 'people' && (
-          <select aria-label="Company" className={cn(fieldBase, 'w-56')} value={companyFilter} onChange={(e) => setCompanyFilter(e.target.value)}>
-            <option value="any">Company: any</option>
-            <option value="none">No company</option>
-            {companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        )}
+        <SavedViewsBar
+          key={tab}
+          entity={tab === 'people' ? 'contacts' : 'companies'}
+          current={{ filters: { search: query, owner, sort: sort === 'name' && dir === 'asc' ? '' : sort, dir: sort === 'name' && dir === 'asc' ? '' : dir }, columns: [], layout: 'list' }}
+          columns={[]}
+          noColumns
+          onApply={applyView}
+          onColumns={() => undefined}
+        />
+        <input type="search" aria-label="Search" placeholder={tab === 'people' ? 'Search name, phone, email, company' : 'Search company, GSTIN, industry'} value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} className={cn(fieldBase, 'w-80')} />
+        <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
+          <option value="any">Owner: anyone</option>
+          <option value="none">No owner</option>
+          {activePeople(team).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        {filtersOn && <Button onClick={resetFilters}>Clear filters</Button>}
       </div>
+
+      {pageTicked.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
+          <span className="px-2">{allMatching ? `All ${total.toLocaleString('en-IN')} matching selected` : `${pageTicked.length} selected`}</span>
+          {!allMatching && total > pageTicked.length && pageTicked.length === rows.length && (
+            <Button size="sm" onClick={() => setAllMatching(true)}>
+              Select all {total.toLocaleString('en-IN')} matching
+            </Button>
+          )}
+          <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
+          <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
+          <Button size="sm" onClick={() => { setTicked(new Set()); setAllMatching(false); }}>Clear selection</Button>
+          {bulk && (
+            <span className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-1 text-ink">
+              {bulk === 'assign' && (
+                <select aria-label="Hand over to" className={cn(fieldBase, 'h-8')} value={bulkOwner} onChange={(e) => setBulkOwner(e.target.value)}>
+                  <option value="">Nobody (no owner)</option>
+                  {activePeople(team).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {bulk === 'delete' && <span className="px-1 text-danger-text">Delete {bulkCount.toLocaleString('en-IN')}? They move to the recycle bin for 30 days.</span>}
+              <Button size="sm" variant={bulk === 'delete' ? 'danger' : 'primary'} loading={bulkBusy} onClick={() => void runBulk()}>
+                {bulk === 'delete' ? 'Delete' : 'Apply'}
+              </Button>
+              <Button size="sm" onClick={() => setBulk(null)}>
+                Cancel
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">
@@ -231,7 +448,7 @@ export function ContactsView() {
         </div>
       ) : error ? (
         <ErrorState error={error} what="contacts" onRetry={() => void load()} />
-      ) : (tab === 'people' ? contacts : companies).length === 0 ? (
+      ) : allCount === 0 ? (
         <StateBox
           title={tab === 'people' ? 'No contacts yet' : 'No companies yet'}
           action={
@@ -245,75 +462,107 @@ export function ContactsView() {
         >
           Contacts also appear here when you convert a lead.
         </StateBox>
-      ) : (tab === 'people' ? people : orgs).length === 0 ? (
-        <StateBox title="Nothing matches" action={<Button onClick={() => { setQuery(''); setCompanyFilter('any'); }}>Clear search</Button>}>
+      ) : total === 0 ? (
+        <StateBox title="Nothing matches" action={<Button onClick={resetFilters}>Clear filters</Button>}>
           Try a different search.
         </StateBox>
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-          <div className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-line bg-surface">
-            {tab === 'people' ? (
+          <div className="min-w-0 flex-1">
+            <div className="overflow-x-auto rounded-lg border border-line bg-surface">
               <table className="w-full text-sm">
                 <thead className="bg-surface-subtle text-ink-500">
                   <tr>
-                    <th className="p-3 text-left">Name</th>
-                    <th className="p-3 text-left">Company</th>
-                    <th className="p-3 text-left">Phone</th>
-                    <th className="p-3 text-left">Email</th>
-                    <th className="p-3 text-left">Title</th>
+                    <th className="w-8 p-3">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all on this page"
+                        checked={rows.length > 0 && pageTicked.length === rows.length}
+                        onChange={(e) => setTicked(e.target.checked ? new Set(ids) : new Set())}
+                      />
+                    </th>
+                    {tab === 'people' ? (
+                      <>
+                        <SortHead id="name" label="Name" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="company" label="Company" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="phone" label="Phone" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="email" label="Email" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="title" label="Title" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
+                      </>
+                    ) : (
+                      <>
+                        <SortHead id="name" label="Company" sort={sort} dir={dir} onSort={sortBy} />
+                        <th className="p-3 text-left">GSTIN</th>
+                        <SortHead id="industry" label="Industry" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="phone" label="Phone" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="people" label="People" sort={sort} dir={dir} onSort={sortBy} />
+                        <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {people.map((p) => (
-                    <tr key={p.id} className={cn('hover:bg-surface-subtle', selected?.id === p.id && 'bg-surface-subtle')}>
-                      <td className="whitespace-nowrap p-3">
-                        <button type="button" className="flex items-center gap-2 text-left" onClick={() => setSelected({ type: 'person', id: p.id })}>
-                          <Avatar size="sm" initials={initials(p)} tone="info" />
-                          <span className="font-medium text-ink hover:underline">{fullName(p)}</span>
-                        </button>
-                      </td>
-                      <td className="p-3 text-ink-700">{p.company_name ?? '—'}</td>
-                      <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ?? '—'}</td>
-                      <td className="p-3 text-ink-700">{p.email ?? '—'}</td>
-                      <td className="p-3 text-ink-700">{p.title ?? '—'}</td>
-                    </tr>
-                  ))}
+                  {tab === 'people'
+                    ? (pdata?.contacts ?? []).map((p) => (
+                        <tr key={p.id} className={cn('hover:bg-surface-subtle', selected?.id === p.id && 'bg-surface-subtle')}>
+                          <td className="p-3">
+                            <input type="checkbox" aria-label={`Select ${fullName(p)}`} checked={ticked.has(p.id)} onChange={(e) => setTicked((s) => { const n = new Set(s); if (e.target.checked) n.add(p.id); else n.delete(p.id); return n; })} />
+                          </td>
+                          <td className="whitespace-nowrap p-3">
+                            <button type="button" className="flex items-center gap-2 text-left" onClick={() => setSelected({ type: 'person', id: p.id })}>
+                              <Avatar size="sm" initials={initials(p)} tone="info" />
+                              <span className="font-medium text-ink hover:underline">{fullName(p)}</span>
+                            </button>
+                          </td>
+                          <td className="p-3 text-ink-700">{p.company_name ?? '—'}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ?? '—'}</td>
+                          <td className="p-3 text-ink-700">{p.email ?? '—'}</td>
+                          <td className="p-3 text-ink-700">{p.title ?? '—'}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">{ownerName(p.owner_id)}</td>
+                        </tr>
+                      ))
+                    : (odata?.companies ?? []).map((c) => (
+                        <tr key={c.id} className={cn('hover:bg-surface-subtle', selected?.id === c.id && 'bg-surface-subtle')}>
+                          <td className="p-3">
+                            <input type="checkbox" aria-label={`Select ${c.name}`} checked={ticked.has(c.id)} onChange={(e) => setTicked((s) => { const n = new Set(s); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n; })} />
+                          </td>
+                          <td className="p-3">
+                            <button type="button" className="font-medium text-ink hover:underline" onClick={() => setSelected({ type: 'company', id: c.id })}>
+                              {c.name}
+                            </button>
+                          </td>
+                          <td className="whitespace-nowrap p-3 font-mono text-xs text-ink-700">{c.gstin ?? '—'}</td>
+                          <td className="p-3 text-ink-700">{c.industry ?? '—'}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">{c.phone ?? '—'}</td>
+                          <td className="p-3 text-ink-700">{c.contact_count}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">{ownerName(c.owner_id)}</td>
+                        </tr>
+                      ))}
                 </tbody>
               </table>
-            ) : (
-              <table className="w-full text-sm">
-                <thead className="bg-surface-subtle text-ink-500">
-                  <tr>
-                    <th className="p-3 text-left">Company</th>
-                    <th className="p-3 text-left">GSTIN</th>
-                    <th className="p-3 text-left">Industry</th>
-                    <th className="p-3 text-left">Phone</th>
-                    <th className="p-3 text-left">People</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {orgs.map((c) => (
-                    <tr key={c.id} className={cn('hover:bg-surface-subtle', selected?.id === c.id && 'bg-surface-subtle')}>
-                      <td className="p-3">
-                        <button type="button" className="font-medium text-ink hover:underline" onClick={() => setSelected({ type: 'company', id: c.id })}>
-                          {c.name}
-                        </button>
-                      </td>
-                      <td className="whitespace-nowrap p-3 font-mono text-xs text-ink-700">{c.gstin ?? '—'}</td>
-                      <td className="p-3 text-ink-700">{c.industry ?? '—'}</td>
-                      <td className="whitespace-nowrap p-3 text-ink-700">{c.phone ?? '—'}</td>
-                      <td className="p-3 text-ink-700">{c.contact_count}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            </div>
+            {pages > 1 && (
+              <div className="mt-2 flex items-center justify-between text-sm">
+                <p className="text-ink-500">
+                  {safePage * PAGE + 1}–{Math.min((safePage + 1) * PAGE, total)} of {total.toLocaleString('en-IN')}
+                </p>
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
+                    Previous
+                  </Button>
+                  <Button size="sm" disabled={safePage >= pages - 1} onClick={() => setPage(safePage + 1)}>
+                    Next
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
-          {selected && (
+          {selected && (selPerson || selCompany) && (
             <DetailPanel
               person={selPerson}
               company={selCompany}
-              colleagues={contacts.filter((c) => selCompany && c.company_id === selCompany.id && c.id !== selPerson?.id)}
+              colleagues={colleagues}
               onEdit={(type, id) => setEditing({ type, id })}
               onAddPerson={(companyId) => setEditing({ type: 'person', companyId })}
               onSelect={(type, id) => setSelected({ type, id })}
@@ -330,9 +579,8 @@ export function ContactsView() {
 
       {editing?.type === 'person' && (
         <ContactForm
-          contact={contacts.find((c) => c.id === editing.id)}
+          contact={editing.id ? (selPerson?.id === editing.id ? selPerson : undefined) : undefined}
           companyId={editing.companyId}
-          companies={companies}
           onClose={() => setEditing(null)}
           onSaved={(c, isNew) => {
             setEditing(null);
@@ -343,11 +591,11 @@ export function ContactsView() {
       )}
       {editing?.type === 'company' && (
         <CompanyForm
-          company={companies.find((c) => c.id === editing.id)}
+          company={editing.id ? (selCompany?.id === editing.id ? selCompany : undefined) : undefined}
           onClose={() => setEditing(null)}
           onSaved={(c, isNew) => {
             setEditing(null);
-            setTab('companies');
+            switchTab('companies');
             setSelected({ type: 'company', id: c.id });
             changed(isNew ? `${c.name} added.` : 'Company saved.');
           }}
@@ -528,13 +776,11 @@ function Item({ label, value, mono }: { label: string; value: string; mono?: boo
 function ContactForm({
   contact,
   companyId,
-  companies,
   onClose,
   onSaved,
 }: {
   contact?: Contact;
   companyId?: string;
-  companies: Company[];
   onClose: () => void;
   onSaved: (c: Contact, isNew: boolean) => void;
 }) {
@@ -542,6 +788,7 @@ function ContactForm({
     first_name: contact?.first_name ?? '',
     last_name: contact?.last_name ?? '',
     company_id: contact?.company_id ?? companyId ?? '',
+    include_in_export: contact?.include_in_export ?? true,
     title: contact?.title ?? '',
     phones: pointsOf(contact?.phones, contact?.phone ?? contact?.phone_normalized) as Point[],
     emails: pointsOf(contact?.emails, contact?.email) as Point[],
@@ -554,6 +801,12 @@ function ContactForm({
     contact_type: contact?.contact_type ?? '',
     salutation: contact?.salutation ?? '',
   });
+  // The company shown in the field: the contact's own, or the one a "new person" started from.
+  const [company, setCompany] = useState<{ id: string; name: string } | null>(contact?.company_id ? { id: contact.company_id, name: contact.company_name ?? 'Company' } : null);
+  useEffect(() => {
+    if (!companyId || contact) return;
+    api<Company>(`/companies/${companyId}`).then((c) => setCompany({ id: c.id, name: c.name })).catch(() => undefined);
+  }, [companyId, contact]);
   const [error, setError] = useState('');
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   // One save at a time: a double click must not create two records.
@@ -596,16 +849,11 @@ function ContactForm({
               last_name: { node: <Labeled label="Last name"><input className={fieldClass} value={f.last_name} onChange={set('last_name')} /></Labeled> },
               company_id: {
                 node: (
-                  <Labeled label="Company">
-                    <select className={fieldClass} value={f.company_id} onChange={set('company_id')}>
-                      <option value="">No company</option>
-                      {companies.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </Labeled>
+                  // Not a <label>: a click inside a label is passed to its first button, which is the chip's remove button once a company is chosen.
+                  <div role="group" aria-label="Company" className="flex flex-col gap-1">
+                    <span className="text-sm font-medium text-ink-700">Company</span>
+                    <CompanySelect value={company} onChange={(c) => { setCompany(c); setF((cur) => ({ ...cur, company_id: c?.id ?? '' })); }} />
+                  </div>
                 ),
               },
               title: { node: <Labeled label="Job title"><input className={fieldClass} value={f.title} onChange={set('title')} /></Labeled> },
@@ -627,6 +875,10 @@ function ContactForm({
             }}
           />
         </div>
+        <label className="flex items-center gap-2 text-base md:col-span-2">
+          <input type="checkbox" checked={f.include_in_export} onChange={(e) => setF({ ...f, include_in_export: e.target.checked })} />
+          Include in exports
+        </label>
         {dups && dups.length > 0 && (
           <DuplicateWarning what="person" items={dups.map((d) => ({ id: d.id, label: fullName(d), detail: [d.phone ?? d.phone_normalized, d.email, d.company_name].filter(Boolean).join(' · '), href: `/contacts?open=${d.id}` }))} />
         )}
@@ -654,6 +906,7 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
     employee_count: company?.employee_count?.toString() ?? '',
     billing_address: company?.billing_address ?? '',
     shipping_address: company?.shipping_address ?? '',
+    include_in_export: company?.include_in_export ?? true,
     custom: (company?.custom ?? {}) as Record<string, unknown>,
   });
   const [error, setError] = useState('');
@@ -703,6 +956,10 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
             }}
           />
         </div>
+        <label className="flex items-center gap-2 text-base md:col-span-2">
+          <input type="checkbox" checked={f.include_in_export} onChange={(e) => setF({ ...f, include_in_export: e.target.checked })} />
+          Include in exports
+        </label>
         {dups && dups.length > 0 && (
           <DuplicateWarning what="company" items={dups.map((d) => ({ id: d.id, label: d.name, detail: d.gstin ?? '', href: `/contacts?company=${d.id}` }))} />
         )}
@@ -756,12 +1013,15 @@ interface RelatedData {
   invoices: RelatedInvoice[];
   tasks?: { id: string; number: number; title: string; status: string }[];
   from_lead?: { id: string; name: string; source: string | null; converted_at: string | null } | null;
+  /** Leads naming this record as their client (repeat leads), and a company's people. Only what the person may see. */
+  leads?: { id: string; name: string; status: string }[];
+  contacts?: { id: string; first_name: string; last_name: string | null; title: string | null }[];
 }
 
 const inr = (paise: number | null) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format((paise ?? 0) / 100);
 
-/** Deals, quotes, invoices and tasks linked to a person or company, and the lead it came from. */
+/** The Dependencies panel: everything linked to a person or company: deals, quotes, invoices, leads, tasks, a company's people, and the lead it came from. */
 function Related({ kind, id }: { kind: 'contacts' | 'companies'; id: string }) {
   const [data, setData] = useState<RelatedData | null>(null);
   const [failed, setFailed] = useState(false);
@@ -811,6 +1071,20 @@ function Related({ kind, id }: { kind: 'contacts' | 'companies'; id: string }) {
           </ul>
         )}
       </div>
+      {data.leads && data.leads.length > 0 && (
+        <div>
+          <p className="mb-1 font-semibold">Leads <span className="font-normal text-ink-500">· {data.leads.length}</span></p>
+          <ul className="flex flex-col gap-1">
+            {data.leads.slice(0, 8).map((l) => (
+              <li key={l.id}>
+                <Link className="text-primary hover:underline" href={`/leads?open=${l.id}`}>
+                  {l.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {data.tasks && data.tasks.length > 0 && (
         <div>
           <p className="mb-1 font-semibold">Tasks</p>
