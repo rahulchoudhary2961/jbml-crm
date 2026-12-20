@@ -9,5 +9,6 @@ import { AuthModule } from '../auth/auth.module.js';
   imports: [DatabaseModule, AuthModule, NotificationsModule],
   controllers: [DealsController],
   providers: [DealsService],
+  exports: [DealsService],
 })
 export class DealsModule {}

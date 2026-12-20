@@ -10,7 +10,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { parseRupees, rupees } from '@/lib/deals';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
-import { downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
+import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
 import { activePeople, formatDate, formatDateTime, personById, type Person } from '@/lib/tasks';
 import { ErrorState, NewTaskDialog, PersonAvatar, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
@@ -22,7 +22,7 @@ import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { CustomFilters } from '@/components/crm/CustomFilters';
-import { exportCustom, formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
+import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
 
 export interface Lead {
@@ -222,7 +222,6 @@ function LeadsScreen() {
   const [newOpen, setNewOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [formsOpen, setFormsOpen] = useState(false);
-  const [now] = useState(() => Date.now());
   const latest = useRef(0);
   const known = useRef(0);
   const channel = useRef<BroadcastChannel | null>(null);
@@ -511,25 +510,10 @@ function LeadsScreen() {
   /** Exports every lead matching the filters (up to 5,000), not just the page on screen. */
   const exportCsv = async () => {
     try {
-      const rows: Lead[] = [];
-      for (let skip = 0; skip < 5000; skip += 200) {
-        const qs = new URLSearchParams();
-        for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all') qs.set(k, v);
-        qs.set('take', '200');
-        qs.set('skip', String(skip));
-        const d = await api<ListResponse>(`/leads?${qs}`);
-        rows.push(...d.leads);
-        if (rows.length >= d.total || d.leads.length === 0) break;
-      }
-      // Every custom field goes in too, after the standard columns.
-      const names = await recordNamesFor(cfs, rows);
-      downloadText(
-        `leads-${new Date(now).toISOString().slice(0, 10)}.csv`,
-        toCsv(
-          ['Name', 'Company', 'Email', 'Phone', 'Source', 'Status', 'GSTIN', 'Owner', 'Created', ...cfs.map((c) => c.label)],
-          rows.map((l) => [l.name, l.company_name, l.email, l.phone, l.source, stageName(l.status), l.gstin, personById(people, l.owner_id)?.name ?? '', formatDate(l.created_at), ...exportCustom(cfs, l.custom, { people, names })]),
-        ),
-      );
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all') qs.set(k, v);
+      const note = await downloadExport('leads', String(qs));
+      if (note) setNotice({ tone: 'ok', text: note });
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Could not export the leads' });
     }

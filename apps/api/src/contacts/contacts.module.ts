@@ -10,5 +10,6 @@ import { AuthModule } from '../auth/auth.module.js';
   imports: [DatabaseModule, AuthModule],
   controllers: [ContactsController, CompaniesController],
   providers: [ContactsService, CompaniesService],
+  exports: [ContactsService, CompaniesService],
 })
 export class ContactsModule {}

@@ -7,14 +7,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { DealActivityBoard, DealCalendar } from './deal-views';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
-import { exportCustom, formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
+import { formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, personById, type Person } from '@/lib/tasks';
-import { downloadText, toCsv } from '@/lib/csv';
+import { downloadExport } from '@/lib/csv';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
 import type { Contact } from '../contacts/contacts-view';
@@ -37,7 +37,6 @@ const DEAL_COLUMNS = [
 ];
 const DEFAULT_COLUMNS = ['company', 'stage', 'value', 'owner', 'close'];
 /** The most deals one export takes: a page at a time, up to here. */
-const EXPORT_CAP = 10000;
 const PAGE = 50;
 
 /** Deals: pipeline board and list with filters, saved views and bulk actions (CRM-03, CRM-06). */
@@ -271,25 +270,13 @@ export function DealsView() {
   };
 
   const exportCsv = async () => {
-    // Everything that matches, not just the page on screen: fetched a page at a time.
-    const all: Deal[] = [];
-    for (let skip = 0; skip < EXPORT_CAP; skip += 200) {
-      const r = await api<DealList>(`/deals?${filterQs}&take=200&skip=${skip}`);
-      all.push(...r.deals);
-      if (all.length >= r.total) break;
+    // The server makes the file: this list's filters, only what you may see.
+    try {
+      const note = await downloadExport('deals', filterQs);
+      if (note) setNotice({ ok: true, text: note });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not export the deals' });
     }
-    const names = await recordNamesFor(cfs, all);
-    downloadText(
-      `deals-${new Date().toISOString().slice(0, 10)}.csv`,
-      toCsv(
-        ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', ...cfs.map((c) => c.label)],
-        all.map((d) => [
-          d.name, d.company_name, d.contact_name, stageName(d.stage_id), ((d.value ?? 0) / 100).toFixed(2), d.win_probability,
-          personById(people, d.owner_id)?.name ?? '', formatDay(d.expected_close_date), d.source, d.status,
-          ...exportCustom(cfs, d.custom, { people, names }),
-        ]),
-      ),
-    );
   };
 
   /** "Show more" in one board column: the next deals of that stage, in the order the board uses. */

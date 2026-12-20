@@ -8,7 +8,7 @@ import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
 import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { downloadText, toCsv, waNumber } from '@/lib/csv';
+import { downloadExport, waNumber } from '@/lib/csv';
 import { formatDay, parseRupees, rupees } from '@/lib/deals';
 import { formatCompactINR } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type Invoice, type InvoiceSummary } from '@/lib/invoices';
@@ -31,7 +31,6 @@ type Tab = 'invoice' | 'quote';
 
 const PAGE = 50;
 /** The most documents one export takes: a page at a time, up to here. */
-const EXPORT_CAP = 10000;
 interface InvoicePage {
   invoices: InvoiceSummary[];
   total: number;
@@ -215,20 +214,13 @@ export function InvoicesView() {
   };
 
   const exportCsv = async () => {
-    // Everything that matches, a page at a time.
-    const all: InvoiceSummary[] = [];
-    for (let skip = 0; skip < EXPORT_CAP; skip += 200) {
-      const r = await api<InvoicePage>(`/invoices/list?${filterQs}&take=200&skip=${skip}`);
-      all.push(...r.invoices);
-      if (all.length >= r.total || r.invoices.length === 0) break;
+    // The server makes the file: this list's filters, only what you may see.
+    try {
+      const note = await downloadExport(tab === 'quote' ? 'quotes' : 'invoices', filterQs);
+      if (note) setNotice({ ok: true, text: note });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not export' });
     }
-    downloadText(
-      `${tab}s-${todayIST}.csv`,
-      toCsv(
-        ['Number', 'Date', 'Customer', 'Taxable value', 'GST', 'Total', 'Paid', 'Status', 'Payment'],
-        all.map((i) => [i.invoice_number, i.invoice_date, i.bill_to_name, (i.subtotal_in_paise / 100).toFixed(2), (i.total_tax_in_paise / 100).toFixed(2), (i.total_in_paise / 100).toFixed(2), (i.paid_amount_in_paise / 100).toFixed(2), STATUS_LABEL[i.status] ?? i.status, i.payment_status]),
-      ),
-    );
   };
 
   return (

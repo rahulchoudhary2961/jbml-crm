@@ -16,6 +16,7 @@ import { NotificationsModule } from '../collab/notifications.module.js';
 @Module({
   imports: [DatabaseModule, AuthModule, InvoicesModule, AssignmentRulesModule, NotificationsModule, TasksModule],
   providers: [LeadsService, LeadConversionService, LeadStagesService, LeadTasksService],
+  exports: [LeadsService],
   controllers: [LeadsController, LeadStagesController, LeadFormsController, PublicFormsController],
 })
 export class LeadsModule {}

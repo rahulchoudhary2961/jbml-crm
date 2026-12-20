@@ -9,12 +9,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
-import { exportCustom, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
 import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
+import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
 import { activePeople, formatDate, personById, type Person } from '@/lib/tasks';
 import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { CompanySelect } from '@/components/crm/CompanySelect';
@@ -77,7 +76,6 @@ const initials = (c: Contact) => `${c.first_name[0] ?? ''}${c.last_name?.[0] ?? 
 
 const PAGE = 50;
 /** The most records one export takes: a page at a time, up to here. */
-const EXPORT_CAP = 10000;
 type Tab = 'people' | 'companies';
 interface PeoplePage {
   contacts: Contact[];
@@ -147,7 +145,6 @@ export function ContactsView() {
       setSelected({ type: 'company', id: openCompany });
     }
   }, [openPerson, openCompany]);
-  const [now] = useState(() => Date.now());
 
   /** The filters every request carries; the server does the filtering, sorting and paging. */
   const filterQs = useMemo(() => {
@@ -295,45 +292,14 @@ export function ContactsView() {
     }
   };
 
-  const personFields = useCustomFields('contact') ?? [];
-  const companyFields = useCustomFields('company') ?? [];
   const exportCsv = async () => {
-    const day = new Date(now).toISOString().slice(0, 10);
-    // Everything that matches, a page at a time; records marked "do not include in export" are left out.
-    const path = tab === 'people' ? '/contacts/list' : '/companies/list';
-    const all: (Contact | Company)[] = [];
-    let seen = 0;
-    for (let skip = 0; skip < EXPORT_CAP; skip += 200) {
-      const r = await api<PeoplePage & CompanyPage>(`${path}?${filterQs}&take=200&skip=${skip}`);
-      const batch = (tab === 'people' ? r.contacts : r.companies) as (Contact | Company)[];
-      all.push(...batch);
-      seen += batch.length;
-      if (seen >= r.total || batch.length === 0) break;
+    // The server makes the file: this list's filters, only what you may see, records marked "do not include in export" left out.
+    try {
+      const note = await downloadExport(tab === 'people' ? 'contacts' : 'companies', filterQs);
+      if (note) setNotice({ ok: true, text: note });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not export' });
     }
-    const included = all.filter((r) => r.include_in_export !== false);
-    const left = all.length - included.length;
-    if (tab === 'people') {
-      const list = included as Contact[];
-      const names = await recordNamesFor(personFields, list);
-      downloadText(
-        `contacts-${day}.csv`,
-        toCsv(
-          ['First name', 'Last name', 'Company', 'Title', 'Email', 'Phone', 'Created', ...personFields.map((c) => c.label)],
-          list.map((p) => [p.first_name, p.last_name, p.company_name, p.title, p.email, p.phone_normalized, formatDate(p.created_at), ...exportCustom(personFields, p.custom, { names })]),
-        ),
-      );
-    } else {
-      const list = included as Company[];
-      const names = await recordNamesFor(companyFields, list);
-      downloadText(
-        `companies-${day}.csv`,
-        toCsv(
-          ['Company', 'GSTIN', 'PAN', 'State code', 'Industry', 'Phone', 'Website', 'Billing address', 'People', ...companyFields.map((c) => c.label)],
-          list.map((c) => [c.name, c.gstin, c.pan, c.state_code, c.industry, c.phone, c.website, c.billing_address, c.contact_count, ...exportCustom(companyFields, c.custom, { names })]),
-        ),
-      );
-    }
-    if (left > 0) setNotice({ ok: true, text: `${left} ${left === 1 ? 'record was' : 'records were'} left out of the file because ${left === 1 ? 'it is' : 'they are'} marked not to be exported.` });
   };
 
   const selPerson = detailPerson ?? undefined;
