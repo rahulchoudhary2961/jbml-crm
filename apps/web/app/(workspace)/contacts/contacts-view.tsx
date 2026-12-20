@@ -19,6 +19,7 @@ import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { CompanySelect } from '@/components/crm/CompanySelect';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
+import { InlineCell } from '@/components/crm/InlineCell';
 
 export interface Contact {
   id: string;
@@ -49,6 +50,8 @@ export interface Contact {
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;
   created_at: string;
+  /** Whether this person may change the record (CRM-34 inline edit), by the database's own rule. */
+  can_edit?: boolean;
 }
 export interface Company {
   id: string;
@@ -69,6 +72,7 @@ export interface Company {
   include_in_export?: boolean;
   custom?: Record<string, unknown>;
   created_at: string;
+  can_edit?: boolean;
 }
 
 const fullName = (c: Contact) => [c.first_name, c.last_name].filter(Boolean).join(' ');
@@ -104,6 +108,8 @@ function SortHead({ id, label, sort, dir, onSort }: { id: string; label: string;
 /** Contacts and companies (CRM-08): filtered, sorted and paged by the server, so both lists stay correct with any number of records (CRM-34). */
 export function ContactsView() {
   const access = useAccess();
+  const canEditPeople = can(access, 'contact', 'edit');
+  const canEditCompanies = can(access, 'company', 'edit');
   const params = useSearchParams();
   const [tab, setTab] = useState<Tab>(params.get('company') ? 'companies' : 'people');
   const [pdata, setPdata] = useState<PeoplePage | null>(null);
@@ -305,6 +311,24 @@ export function ContactsView() {
   const selPerson = detailPerson ?? undefined;
   const selCompany = detailCompany ?? undefined;
   const ownerName = (id: string | null | undefined) => (id ? (personById(team, id)?.name ?? '—') : '—');
+  const ownerOptions = activePeople(team).map((p) => ({ value: p.id, label: p.name }));
+
+  /** Inline edit (CRM-34): one field through the record's own update, then that row is patched in place. */
+  const savePerson = async (id: string, body: Record<string, unknown>) => {
+    const next = await api<Contact>(`/contacts/${id}`, { method: 'PUT', body });
+    setPdata((d) => (d ? { ...d, contacts: d.contacts.map((c) => (c.id === id ? { ...c, ...next, can_edit: c.can_edit } : c)) } : d));
+  };
+  const saveCompany = async (id: string, body: Record<string, unknown>) => {
+    const next = await api<Company>(`/companies/${id}`, { method: 'PUT', body });
+    setOdata((d) => (d ? { ...d, companies: d.companies.map((c) => (c.id === id ? { ...c, ...next, contact_count: c.contact_count, can_edit: c.can_edit } : c)) } : d));
+  };
+  /** Handing one record over goes through the same check as handing many (bulk assign). */
+  const handOver = async (kind: 'contacts' | 'companies', id: string, owner: string | number | null) => {
+    const r = await api<{ updated: number }>(`/${kind}/bulk`, { method: 'POST', body: { ids: [id], action: 'assign', owner_id: owner } });
+    if (r.updated === 0) throw new Error('Your role does not let you hand this over');
+    if (kind === 'contacts') setPdata((d) => (d ? { ...d, contacts: d.contacts.map((c) => (c.id === id ? { ...c, owner_id: (owner as string) ?? null } : c)) } : d));
+    else setOdata((d) => (d ? { ...d, companies: d.companies.map((c) => (c.id === id ? { ...c, owner_id: (owner as string) ?? null } : c)) } : d));
+  };
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
@@ -485,8 +509,12 @@ export function ContactsView() {
                           <td className="p-3 text-ink-700">{p.company_name ?? '—'}</td>
                           <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ?? '—'}</td>
                           <td className="p-3 text-ink-700">{p.email ?? '—'}</td>
-                          <td className="p-3 text-ink-700">{p.title ?? '—'}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">{ownerName(p.owner_id)}</td>
+                          <td className="p-3 text-ink-700">
+                            <InlineCell label="Title" display={p.title ?? '—'} raw={p.title} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => savePerson(p.id, { title: v })} />
+                          </td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">
+                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerName(p.owner_id)} raw={p.owner_id} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => handOver('contacts', p.id, v)} />
+                          </td>
                         </tr>
                       ))
                     : (odata?.companies ?? []).map((c) => (
@@ -499,11 +527,19 @@ export function ContactsView() {
                               {c.name}
                             </button>
                           </td>
-                          <td className="whitespace-nowrap p-3 font-mono text-xs text-ink-700">{c.gstin ?? '—'}</td>
-                          <td className="p-3 text-ink-700">{c.industry ?? '—'}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">{c.phone ?? '—'}</td>
+                          <td className="whitespace-nowrap p-3 font-mono text-xs text-ink-700">
+                            <InlineCell label="GSTIN" display={c.gstin ?? '—'} raw={c.gstin} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { gstin: v })} />
+                          </td>
+                          <td className="p-3 text-ink-700">
+                            <InlineCell label="Industry" display={c.industry ?? '—'} raw={c.industry} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { industry: v })} />
+                          </td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">
+                            <InlineCell label="Phone" kind="tel" display={c.phone ?? '—'} raw={c.phone} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { phone: v })} />
+                          </td>
                           <td className="p-3 text-ink-700">{c.contact_count}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">{ownerName(c.owner_id)}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">
+                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerName(c.owner_id)} raw={c.owner_id} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => handOver('companies', c.id, v)} />
+                          </td>
                         </tr>
                       ))}
                 </tbody>

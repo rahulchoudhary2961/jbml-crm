@@ -15,6 +15,7 @@ import { api } from '@/lib/api';
 import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { downloadExport } from '@/lib/csv';
+import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
 import type { Contact } from '../contacts/contacts-view';
@@ -73,6 +74,12 @@ export function DealsView() {
   const [pipelineId, setPipelineId] = useState('');
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
   const [listData, setListData] = useState<DealList | null>(null);
+  const canEditDeals = can(access, 'deal', 'edit');
+  /** Inline edit (CRM-34): one field through the deal's own update, then that row is patched in place. Stage and status stay on the board and the deal page, which handle required fields and the won/lost reason. */
+  const saveDeal = async (id: string, body: Record<string, unknown>) => {
+    const next = await api<Deal>(`/deals/${id}`, { method: 'PUT', body });
+    setListData((d) => (d ? { ...d, deals: d.deals.map((x) => (x.id === id ? { ...x, ...next, can_edit: x.can_edit } : x)) } : d));
+  };
   const [boardData, setBoardData] = useState<Record<string, StageData> | null>(null);
   const [allMatching, setAllMatching] = useState(false);
   // How many cards each board column asks for; a refresh keeps what "Show more" opened.
@@ -605,26 +612,52 @@ export function DealsView() {
                       {columns.includes('company') && <td className="p-3 text-ink-700">{d.company_name ?? '—'}</td>}
                       {columns.includes('contact') && <td className="p-3 text-ink-700">{d.contact_name ?? '—'}</td>}
                       {columns.includes('stage') && <td className="whitespace-nowrap p-3 text-ink-700">{stageName(d.stage_id)}</td>}
-                      {columns.includes('value') && <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(d.value)}</td>}
-                      {columns.includes('probability') && <td className="p-3 text-right text-ink-700">{d.win_probability}%</td>}
-                      {columns.includes('owner') && (
-                        <td className="whitespace-nowrap p-3">
-                          {o ? (
-                            <span className="flex items-center gap-2">
-                              <PersonAvatar person={o} />
-                              {o.name}
-                            </span>
-                          ) : (
-                            <span className="text-ink-500">No owner</span>
-                          )}
+                      {columns.includes('value') && (
+                        <td className="whitespace-nowrap p-3 text-right font-medium">
+                          <InlineCell label="Value" kind="money" display={rupees(d.value)} raw={d.value} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { value: v ?? 0 })} />
                         </td>
                       )}
-                      {columns.includes('close') && <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(d.expected_close_date)}</td>}
+                      {columns.includes('probability') && (
+                        <td className="p-3 text-right text-ink-700">
+                          <InlineCell label="Win probability" kind="number" display={`${d.win_probability}%`} raw={d.win_probability} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { win_probability: v ?? 0 })} />
+                        </td>
+                      )}
+                      {columns.includes('owner') && (
+                        <td className="whitespace-nowrap p-3">
+                          <InlineCell
+                            label="Owner"
+                            kind="select"
+                            options={activePeople(people).map((p) => ({ value: p.id, label: p.name }))}
+                            raw={d.owner_id}
+                            canEdit={!!d.can_edit && canEditDeals}
+                            onSave={(v) => saveDeal(d.id, { owner_id: v })}
+                            display={
+                              o ? (
+                                <span className="flex items-center gap-2">
+                                  <PersonAvatar person={o} />
+                                  {o.name}
+                                </span>
+                              ) : (
+                                <span className="text-ink-500">No owner</span>
+                              )
+                            }
+                          />
+                        </td>
+                      )}
+                      {columns.includes('close') && (
+                        <td className="whitespace-nowrap p-3 text-ink-700">
+                          <InlineCell label="Expected close" kind="date" display={formatDay(d.expected_close_date)} raw={d.expected_close_date} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { expected_close_date: v })} />
+                        </td>
+                      )}
                       {columns.includes('source') && <td className="p-3 text-ink-700">{d.source ?? '—'}</td>}
                       {columns.includes('updated') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDay(d.updated_at)}</td>}
                       {cfs.filter((c) => columns.includes(c.code)).map((c) => (
                         <td key={c.code} className="p-3 text-ink-700">
-                          {formatCustomValue(c, d.custom?.[c.code], { people, names: cfNames }) || '—'}
+                          {(() => {
+                            const shown = formatCustomValue(c, d.custom?.[c.code], { people, names: cfNames }) || '—';
+                            const edit = customInline(c, d.custom?.[c.code]);
+                            return edit ? <InlineCell label={c.label} kind={edit.kind} options={edit.options} raw={edit.raw} display={shown} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { custom: { [c.code]: edit.send(v) } })} /> : shown;
+                          })()}
                         </td>
                       ))}
                     </tr>

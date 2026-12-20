@@ -22,6 +22,8 @@ export interface Payment {
 }
 export interface InvoiceSummary {
   id: string;
+  /** Whether this person may change it from the list (CRM-34): their role allows it, and it is not cancelled or paid into. */
+  can_edit?: boolean;
   invoice_number: string;
   invoice_date: string;
   due_date: string | null;

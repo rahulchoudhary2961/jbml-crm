@@ -5,7 +5,7 @@ import { bucketSql, counterSql } from '../common/counters.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, companyWide, hasRight, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, companyWide, hasRight, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
 import { UUID } from '../common/list-sql.js';
 import { cleanDealQuery, dealCalendarDay, dealOrder, dealWhere, DEAL_COUNTER_SQL, DEAL_COUNTERS } from './deal-query.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
@@ -250,7 +250,7 @@ export class DealsService {
     const params: unknown[] = [];
     const where = dealWhere(q, params, defs);
     const rows = await this.db.query(
-      `SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS}, count(*) OVER ()::int AS full_count FROM ${DealsService.FROM}
+      `SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS}, ${canEditSql('deals', 'd')} AS can_edit, count(*) OVER ()::int AS full_count FROM ${DealsService.FROM}
         WHERE ${where} ORDER BY ${dealOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`,
       params,
       ctx
@@ -499,7 +499,7 @@ export class DealsService {
     return this.db
       .transaction(async (client) => {
         const cur = (await client.query(`SELECT * FROM deals WHERE id = $1 FOR UPDATE`, [dealId])).rows[0];
-        if (!cur) throw new NotFoundException('Deal not found');
+        if (!cur) await refuseEdit(client, 'deals', dealId, 'deal');
         const next: Record<string, unknown> = {};
         if (data.name !== undefined) next.name = cleanName(data.name, 'Deal name');
         if (data.description !== undefined) next.description = data.description?.trim() || null;

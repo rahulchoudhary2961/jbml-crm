@@ -18,6 +18,7 @@ import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { ContactSelect } from '@/components/crm/ContactSelect';
+import { InlineCell } from '@/components/crm/InlineCell';
 
 interface Product {
   id: string;
@@ -154,6 +155,18 @@ export function InvoicesView() {
   const bulkCount = allMatching ? total : pageTicked.length;
   const filtersOn = !!query.trim() || status !== 'any' || owner !== 'any';
   const ownerName = (id: string | null | undefined) => (id ? (personById(team, id)?.name ?? '—') : '—');
+  const canEditList = can(access, tab === 'quote' ? 'quote' : 'invoice', 'edit');
+  /** Inline edit (CRM-34): the due date through the invoice's own update; the owner through the same check as handing many over. */
+  const patchRow = (id: string, part: Partial<InvoiceSummary>) => setData((d) => (d ? { ...d, invoices: d.invoices.map((x) => (x.id === id ? { ...x, ...part } : x)) } : d));
+  const saveDue = async (id: string, due: string | number | null) => {
+    await api(`/invoices/${id}`, { method: 'PUT', body: { due_date: due } });
+    patchRow(id, { due_date: (due as string) ?? null });
+  };
+  const handOver = async (id: string, owner: string | number | null) => {
+    const r = await api<{ updated: number }>('/invoices/bulk', { method: 'POST', body: { ids: [id], action: 'assign', owner_id: owner } });
+    if (r.updated === 0) throw new Error('Your role does not let you hand this over');
+    patchRow(id, { owner_id: (owner as string) ?? null });
+  };
 
   const sortBy = (key: string) => {
     if (sort === key) setDir(dir === 'asc' ? 'desc' : 'asc');
@@ -344,7 +357,11 @@ export function InvoicesView() {
                       <td className="p-3"><button type="button" className="font-medium text-ink hover:underline" onClick={() => setOpenId(i.id)}>{i.invoice_number}</button></td>
                       <td className="p-3 text-ink-700">{i.bill_to_name ?? '—'}</td>
                       <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(i.invoice_date)}</td>
-                      {tab === 'invoice' && <td className={cn('whitespace-nowrap p-3', overdue ? 'font-medium text-danger-text' : 'text-ink-700')}>{formatDay(i.due_date)}</td>}
+                      {tab === 'invoice' && (
+                        <td className={cn('whitespace-nowrap p-3', overdue ? 'font-medium text-danger-text' : 'text-ink-700')}>
+                          <InlineCell label="Due date" kind="date" display={formatDay(i.due_date)} raw={i.due_date} canEdit={!!i.can_edit && canEditList} onSave={(v) => saveDue(i.id, v)} />
+                        </td>
+                      )}
                       <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(i.total_in_paise)}</td>
                       <td className="p-3">
                         <span className="flex flex-wrap gap-1">
@@ -352,7 +369,9 @@ export function InvoicesView() {
                           {i.invoice_type === 'invoice' && i.payment_status === 'partial' && <StatusChip tone="warning">Part paid</StatusChip>}
                         </span>
                       </td>
-                      <td className="whitespace-nowrap p-3 text-ink-700">{ownerName(i.owner_id)}</td>
+                      <td className="whitespace-nowrap p-3 text-ink-700">
+                        <InlineCell label="Owner" kind="select" options={activePeople(team).map((p) => ({ value: p.id, label: p.name }))} display={ownerName(i.owner_id)} raw={i.owner_id} canEdit={!!i.can_edit && canEditList} onSave={(v) => handOver(i.id, v)} />
+                      </td>
                     </tr>
                   );
                 })}

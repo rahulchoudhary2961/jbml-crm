@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { DatabaseService } from '../database/database.service.js';
 import { requestWho } from './request-context.js';
 
@@ -89,4 +89,28 @@ export async function lockInScope(client: { query: (sql: string, params?: unknow
   if (ids.length === 0) return [];
   const r = await client.query(`SELECT id FROM ${table} WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [ids]);
   return r.rows.map((x) => x.id as string);
+}
+
+type EditTable = 'leads' | 'deals' | 'contacts' | 'companies' | 'invoices';
+const EDIT_ENTITY: Record<Exclude<EditTable, 'invoices'>, Entity> = { leads: 'lead', deals: 'deal', contacts: 'contact', companies: 'company' };
+
+/**
+ * Whether the person may change this row, as an SQL expression: the same rule as the database's own edit policy (035_crm_roles),
+ * so a list can show which cells are editable (CRM-34 inline edit) and the database agrees with it.
+ */
+export function canEditSql(table: EditTable, alias: string): string {
+  const lvl =
+    table === 'invoices'
+      ? `(CASE WHEN ${alias}.invoice_type = 'quote' THEN (SELECT crm_level('quote', 'edit')) ELSE (SELECT crm_level('invoice', 'edit')) END)`
+      : `(SELECT crm_level('${EDIT_ENTITY[table]}', 'edit'))`;
+  return `(CASE ${lvl} WHEN 'all' THEN true WHEN 'shared' THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN 'own' THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
+}
+
+/**
+ * Explains why a change found no row: the record is out of the person's reach ("not found"), or they can see it but their role
+ * does not let them change it (403 with a reason), which an inline edit shows next to the cell.
+ */
+export async function refuseEdit(q: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, table: EditTable, id: string, what: string): Promise<never> {
+  if ((await q.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).rows.length) throw new ForbiddenException(`You can see this ${what} but your role does not let you change it.`);
+  throw new NotFoundException(`${what[0].toUpperCase()}${what.slice(1)} not found`);
 }

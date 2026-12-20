@@ -109,7 +109,7 @@ describe('CRM roles: leads', () => {
     expect(hers).toBe(1);
     const sueLead = (await as(sue, () => leads.list(ctx(sue), {}, { take: 10 }))).leads[0];
     // Raj cannot edit or delete Sue's lead.
-    expect(await as(raj, () => leads.updateLead(tenant, sueLead.id, { notes: 'mine now' }, raj))).toBeNull();
+    await expect(as(raj, () => leads.updateLead(tenant, sueLead.id, { notes: 'mine now' }, raj))).rejects.toThrow(/not found/);
     expect(await as(raj, () => leads.deleteLead(tenant, sueLead.id, raj))).toBe(false);
     expect(await names(sue)).toEqual(['Sue Lead']);
     // Raj can edit his own, and hand it to someone else.
@@ -132,7 +132,8 @@ describe('CRM roles: leads', () => {
     await admin.query(`INSERT INTO crm_role_members (tenant_id, role_id, user_id) VALUES ($1, $2, $3), ($1, $4, $3)`, [tenant, reader, sue, await role('Employee')]);
     expect(await names(sue)).toEqual(['Raj Lead', 'Sue Lead', 'Unowned Lead']);
     const rajLead = (await as(sue, () => leads.list(ctx(sue), { search: 'Raj' }, { take: 10 }))).leads[0];
-    expect(await as(sue, () => leads.updateLead(tenant, rajLead.id, { notes: 'sneaky' }, sue))).toBeNull();
+    // She can see it, so she is told why she cannot change it (CRM-34 inline edit shows this next to the cell).
+    await expect(as(sue, () => leads.updateLead(tenant, rajLead.id, { notes: 'sneaky' }, sue))).rejects.toThrow(/role does not let you change it/);
     await admin.query(`DELETE FROM crm_role_members WHERE tenant_id = $1 AND user_id = $2`, [tenant, sue]);
     await admin.query(`DELETE FROM crm_roles WHERE id = $1`, [reader]);
   });
@@ -270,7 +271,7 @@ describe('CRM roles: leads', () => {
     expect(await names(raj)).not.toContain('Hand A');
     expect(await names(sue)).toContain('Hand A');
     // Raj cannot take Sue's lead, whatever he asks for.
-    expect(await as(raj, () => leads.updateLead(tenant, hers.id, { owner_id: raj }, raj))).toBeNull();
+    await expect(as(raj, () => leads.updateLead(tenant, hers.id, { owner_id: raj }, raj))).rejects.toThrow(/not found/);
     expect((await as(mia, () => leads.getLead(tenant, hers.id)))?.owner_id).toBe(sue);
     // The same in bulk: a mix of his and hers, only his moves.
     const bulk = await as(raj, () => leads.bulk(tenant, { ids: [mineB.id, hers.id], action: 'assign', owner_id: sue }, raj));

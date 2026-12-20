@@ -5,7 +5,7 @@ import { cleanStateCode } from '../common/gst.js';
 import { cleanPoints, type Point } from '../common/contact-points.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
-import { requireCan } from '../common/access.js';
+import { canEditSql, refuseEdit, requireCan } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
@@ -180,7 +180,7 @@ export class ContactsService {
     const params: unknown[] = [];
     const where = peopleWhere(q, params, defs);
     const from = `contacts p LEFT JOIN companies c ON c.id = p.company_id LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = p.owner_id`;
-    const rows = await this.db.query(`SELECT ${COLUMNS}, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${peopleOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
+    const rows = await this.db.query(`SELECT ${COLUMNS}, ${canEditSql('contacts', 'p')} AS can_edit, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${peopleOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
     let total: number = rows.rows[0]?.full_count ?? 0;
     if (rows.rows.length === 0 && skip > 0) {
       const p2: unknown[] = [];
@@ -263,7 +263,8 @@ export class ContactsService {
       values,
       { tenantId }
     );
-    return result.rows[0] ? this.getContact(tenantId, contactId) : null;
+    if (!result.rows[0]) await refuseEdit({ query: (sql: string, p?: unknown[]) => this.db.query(sql, p as any[], { tenantId }) }, 'contacts', contactId, 'contact');
+    return this.getContact(tenantId, contactId);
   }
 
   /** People already in the CRM with the same phone or email (checked on save, as for leads in CRM-01). */

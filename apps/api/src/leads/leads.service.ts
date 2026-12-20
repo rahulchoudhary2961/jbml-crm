@@ -7,7 +7,7 @@ import { cleanStateCode } from '../common/gst.js';
 import { cleanPoints, mergePoints, type Point } from '../common/contact-points.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
-import { asSystem, lockInScope, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, lockInScope, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 
@@ -249,7 +249,11 @@ export class LeadsService {
         lead = (await this.getLead(tenantId, lead.id)) ?? lead;
       } else if (creatorId) {
         // No rule fits: a lead someone adds by hand is theirs.
-        lead = (await this.updateLead(tenantId, lead.id, { owner_id: creatorId }, creatorId)) ?? lead;
+        // A role that edits only its own leads cannot take an unowned one: the lead then stays unowned, as before.
+        lead = (await this.updateLead(tenantId, lead.id, { owner_id: creatorId }, creatorId).catch((err: unknown) => {
+          if (err instanceof ForbiddenException || err instanceof NotFoundException) return null;
+          throw err;
+        })) ?? lead;
       }
     }
 
@@ -284,6 +288,7 @@ export class LeadsService {
               (cardinality(l.todo_deadlines) + l.todo_undated) AS open_tasks,
               (SELECT count(*)::int FROM unnest(l.todo_deadlines) AS d WHERE d < now()) AS overdue_tasks,
               ${DUPLICATE_SQL} AS is_duplicate,
+              (${canEditSql('leads', 'l')} AND l.converted_at IS NULL) AS can_edit,
               count(*) OVER ()::int AS full_count
        FROM leads l
        LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = l.owner_id
@@ -680,7 +685,7 @@ export class LeadsService {
     // The lead is locked under the person's own scope (they must see it and be allowed to edit it); the change itself then
     // runs company-wide, since giving the lead to a colleague takes it out of the person's reach.
     const changed = await this.db.transaction(async (client) => {
-      if ((await lockInScope(client, 'leads', [leadId])).length === 0) return false;
+      if ((await lockInScope(client, 'leads', [leadId])).length === 0) await refuseEdit(client, 'leads', leadId, 'lead');
       await withCompanyWide(client, () => client.query(`UPDATE leads SET ${fields.join(', ')}, updated_at = now() WHERE id = $1`, values));
       return true;
     }, { tenantId });

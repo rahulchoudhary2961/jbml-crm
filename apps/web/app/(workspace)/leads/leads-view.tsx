@@ -23,10 +23,13 @@ import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
+import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
 
 export interface Lead {
   id: string;
+  /** Whether this person may change the lead (CRM-34 inline edit): their role allows it and it is not converted. */
+  can_edit?: boolean;
   name: string;
   email: string | null;
   phone: string | null;
@@ -168,6 +171,7 @@ export function LeadsView() {
 /** The list itself. The server filters, sorts and pages. */
 function LeadsScreen() {
   const access = useAccess();
+  const canEditLeads = can(access, 'lead', 'edit');
   const params = useSearchParams();
   const { stages, manual, name: stageName, tone: stageTone } = useStages();
   const [moveDialog, setMoveDialog] = useState<{ lead: Lead; stage: LeadStage } | null>(null);
@@ -184,6 +188,11 @@ function LeadsScreen() {
   const [cfFilter, setCfFilter] = useState<Record<string, string>>({});
   const [cfNames, setCfNames] = useState<Record<string, string>>({});
   const [data, setData] = useState<ListResponse | null>(null);
+  /** Inline edit (CRM-34): one field through the lead's own update, then that row is patched in place. The stage keeps its own bar. */
+  const saveLead = async (id: string, body: Record<string, unknown>) => {
+    const next = await api<Lead>(`/leads/${id}`, { method: 'PUT', body });
+    setData((d) => (d ? { ...d, leads: d.leads.map((x) => (x.id === id ? { ...x, ...next, can_edit: x.can_edit } : x)) } : d));
+  };
   const [people, setPeople] = useState<Person[]>([]);
   const [me, setMe] = useState('');
   const [loading, setLoading] = useState(true);
@@ -972,8 +981,16 @@ function LeadsScreen() {
                       </td>
                       {columns.includes('phone') && <td className="whitespace-nowrap p-3 text-ink-700">{l.phone ?? '—'}</td>}
                       {columns.includes('email') && <td className="p-3 text-ink-700">{l.email ?? '—'}</td>}
-                      {columns.includes('company') && <td className="p-3 text-ink-700">{l.company_name ?? '—'}</td>}
-                      {columns.includes('city') && <td className="p-3 text-ink-700">{l.city ?? '—'}</td>}
+                      {columns.includes('company') && (
+                        <td className="p-3 text-ink-700">
+                          <InlineCell label="Company" display={l.company_name ?? '—'} raw={l.company_name} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { company_name: v })} />
+                        </td>
+                      )}
+                      {columns.includes('city') && (
+                        <td className="p-3 text-ink-700">
+                          <InlineCell label="City" display={l.city ?? '—'} raw={l.city} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { city: v })} />
+                        </td>
+                      )}
                       {columns.includes('source') && <td className="p-3 text-ink-700">{l.source ?? '—'}</td>}
                       {columns.includes('status') && (
                         <td className="p-3">
@@ -982,21 +999,39 @@ function LeadsScreen() {
                       )}
                       {columns.includes('owner') && (
                         <td className="whitespace-nowrap p-3">
-                          {o ? (
-                            <span className="flex items-center gap-2">
-                              <PersonAvatar person={o} />
-                              {o.name}
-                            </span>
-                          ) : (
-                            <span className="text-ink-500">Unassigned</span>
-                          )}
+                          <InlineCell
+                            label="Owner"
+                            kind="select"
+                            options={activePeople(people).map((p) => ({ value: p.id, label: p.name }))}
+                            raw={l.owner_id}
+                            canEdit={!!l.can_edit && canEditLeads}
+                            onSave={(v) => saveLead(l.id, { owner_id: v })}
+                            display={
+                              o ? (
+                                <span className="flex items-center gap-2">
+                                  <PersonAvatar person={o} />
+                                  {o.name}
+                                </span>
+                              ) : (
+                                <span className="text-ink-500">Unassigned</span>
+                              )
+                            }
+                          />
                         </td>
                       )}
-                      {columns.includes('value') && <td className="whitespace-nowrap p-3 text-right text-ink-700">{l.expected_value ? rupees(l.expected_value) : '—'}</td>}
+                      {columns.includes('value') && (
+                        <td className="whitespace-nowrap p-3 text-right text-ink-700">
+                          <InlineCell label="Expected value" kind="money" display={l.expected_value ? rupees(l.expected_value) : '—'} raw={l.expected_value} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { expected_value: v })} />
+                        </td>
+                      )}
                       {columns.includes('created') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDate(l.created_at)}</td>}
                       {cfs.filter((c) => columns.includes(c.code)).map((c) => (
                         <td key={c.code} className="p-3 text-ink-700">
-                          {formatCustomValue(c, l.custom?.[c.code], { people, names: cfNames }) || '—'}
+                          {(() => {
+                            const shown = formatCustomValue(c, l.custom?.[c.code], { people, names: cfNames }) || '—';
+                            const edit = customInline(c, l.custom?.[c.code]);
+                            return edit ? <InlineCell label={c.label} kind={edit.kind} options={edit.options} raw={edit.raw} display={shown} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { custom: { [c.code]: edit.send(v) } })} /> : shown;
+                          })()}
                         </td>
                       ))}
                       <td className="p-1">

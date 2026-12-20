@@ -50,6 +50,8 @@ export interface Deal {
   attention_at?: string | null;
   /** CRM-33: the earliest deadline among the deal's open to-dos, and its Activities column (null for a deal no longer open). */
   next_deadline?: string | null;
+  /** Whether this person may change the deal (CRM-34 inline edit), by the database's own rule. */
+  can_edit?: boolean;
   deadline_bucket?: string | null;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;

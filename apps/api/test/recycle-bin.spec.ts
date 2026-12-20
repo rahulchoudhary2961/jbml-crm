@@ -70,7 +70,7 @@ describe('Recycle bin', () => {
     expect((await leads.getDuplicates(tenantA, '9700000002')).map((d: { id: string }) => d.id)).toEqual([twin.id]);
     expect((await leads.list(A(), { tab: 'duplicates', search: 'Bin ' }, {})).total).toBe(0);
     expect(await leads.deleteLead(tenantA, lead.id, ann)).toBe(false);
-    expect(await leads.updateLead(tenantA, lead.id, { notes: 'x' }, ann)).toBeNull();
+    await expect(leads.updateLead(tenantA, lead.id, { notes: 'x' }, ann)).rejects.toThrow(/not found/);
     // In the bin, with who and how long is left.
     const item = (await inBin()).find((i) => i.id === lead.id)!;
     expect(item).toMatchObject({ type: 'lead', name: 'Bin Lead', days_left: 30 });

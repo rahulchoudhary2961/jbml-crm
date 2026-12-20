@@ -4,7 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { GST_STATES } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
@@ -108,7 +108,7 @@ export class InvoicesService {
     const params: unknown[] = [];
     const where = invoiceWhere(q, params, defs);
     const from = `invoices i LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = i.owner_id`;
-    const rows = await this.db.query(`SELECT ${LIST_COLUMNS}, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${invoiceOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
+    const rows = await this.db.query(`SELECT ${LIST_COLUMNS}, (${canEditSql('invoices', 'i')} AND i.status <> 'cancelled' AND NOT (i.invoice_type = 'invoice' AND i.paid_amount_in_paise > 0)) AS can_edit, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${invoiceOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
     let total: number = rows.rows[0]?.full_count ?? 0;
     if (rows.rows.length === 0 && skip > 0) {
       const p2: unknown[] = [];
@@ -234,7 +234,7 @@ export class InvoicesService {
 
   private async editable(client: PoolClient, invoiceId: string) {
     const inv = (await client.query(`SELECT id, status, invoice_type, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId])).rows[0];
-    if (!inv) throw new NotFoundException('Invoice not found');
+    if (!inv) await refuseEdit(client, 'invoices', invoiceId, 'invoice');
     if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled');
     if (inv.invoice_type === 'invoice' && Number(inv.paid_amount_in_paise) > 0) {
       throw new BadRequestException('An invoice with payments cannot be changed');

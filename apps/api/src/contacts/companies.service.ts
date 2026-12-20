@@ -3,7 +3,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { cleanPan, cleanStateCode, parseGstin } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
-import { requireCan } from '../common/access.js';
+import { canEditSql, refuseEdit, requireCan } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { cleanCompanyQuery, companyOrder, companyWhere } from './contact-query.js';
@@ -85,7 +85,7 @@ export class CompaniesService {
     const from = `companies c LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = c.owner_id`;
     const cols = COLUMNS.split(',').map((x) => `c.${x.trim()}`).join(', ');
     const rows = await this.db.query(
-      `SELECT ${cols}, (SELECT count(*)::int FROM contacts p WHERE p.company_id = c.id) AS contact_count, count(*) OVER ()::int AS full_count
+      `SELECT ${cols}, (SELECT count(*)::int FROM contacts p WHERE p.company_id = c.id) AS contact_count, ${canEditSql('companies', 'c')} AS can_edit, count(*) OVER ()::int AS full_count
          FROM ${from} WHERE ${where} ORDER BY ${companyOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`,
       params,
       ctx
@@ -211,7 +211,8 @@ export class CompaniesService {
       [companyId, ...keys.map((k) => fields[k])],
       { tenantId }
     );
-    return result.rows[0] || null;
+    if (!result.rows[0]) await refuseEdit({ query: (sql: string, p?: unknown[]) => this.db.query(sql, p as any[], { tenantId }) }, 'companies', companyId, 'company');
+    return result.rows[0];
   }
 
   /** Deleting moves a company to the recycle bin for 30 days (CRM-29). */
