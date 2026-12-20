@@ -9,6 +9,19 @@ import { found } from '../common/db-helpers.js';
 export class InvoicesController {
   constructor(private invoices: InvoicesService) {}
 
+  /** One filtered, sorted page of quotes or invoices with the real total and the money figures (CRM-34). */
+  @Get('list')
+  async page(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { skip, take, ...filters } = query;
+    return this.invoices.list({ tenantId: req.tenantId, userId: req.userId }, filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 50 : 50 });
+  }
+
+  /** Hand over many, or delete quotes (CRM-34). */
+  @Post('bulk')
+  async bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.invoices.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
+  }
+
   @Get()
   async list(
     @NestRequest() req: any,

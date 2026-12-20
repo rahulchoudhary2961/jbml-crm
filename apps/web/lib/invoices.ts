@@ -36,6 +36,7 @@ export interface InvoiceSummary {
   contact_id: string | null;
   deal_id: string | null;
   last_paid_at: string | null;
+  owner_id?: string | null;
   created_at: string;
 }
 export interface Invoice extends InvoiceSummary {

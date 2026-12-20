@@ -245,9 +245,10 @@ Built so far:
 - **Export** of deals fetches every page that matches (up to 10,000) and writes the file in the browser. Server-side export for every list is a later slice.
 - **Contacts and companies, server-side:** two list endpoints filter, sort and page in the database (search by name, email, phone digits in any format, company, title, GSTIN, industry; owner, company, source, created range in India days, company type, size and state; sort by any column, the people count, or a custom field). The screen pages 50 at a time with sortable headings, an owner filter, saved views, a side panel that fetches the open record by id (so a record on page 40 opens from a link), and bulk "hand over" and "delete" that can apply to everything a filter matches (up to 5,000). A role may change only the records it may edit; the rest are named and left. Each person and company has an "Include in exports" flag, and the export leaves flagged ones out and says how many. The company field of the contact form is a typeahead, not a list of every company.
 - **Dependencies:** the side panel of a person or company lists linked deals, quotes and invoices, leads that name them as their client, tasks, a company's people, and the lead it came from, hiding what the person may not see.
-- **Saved views** now exist for contacts, companies, quotes and invoices (the last two get their screens in the next slice).
+- **Saved views** now exist for contacts, companies, quotes and invoices.
+- **Quotes and invoices:** `GET /invoices/list` filters, sorts and pages in the database and returns the money tiles (outstanding, overdue, paid this month, billed) for everything that matches; `POST /invoices/bulk` hands over or deletes by ids or by filter (only quotes can be deleted; invoices are skipped and counted). Overdue is judged on the India date. The customer field of the editor is a typeahead (`ContactSelect`), not a list of the first 1,000 contacts. The deal form and deal page still use the capped `/contacts` and `/companies` dropdowns.
 
-Still to do in CRM-34: quotes and invoices (server-side lists), timelines for contacts, companies, quotes and invoices, server-side export, inline edit, and the lead leftovers (value, created-by and modified-by filters, UTM fields).
+Still to do in CRM-34: timelines for contacts, companies, quotes and invoices, server-side export, inline edit, and the lead leftovers (value, created-by and modified-by filters, UTM fields).
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 

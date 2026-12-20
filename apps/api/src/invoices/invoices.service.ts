@@ -5,12 +5,15 @@ import { GST_STATES } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, requireCan, withCompanyWide } from '../common/access.js';
+import { bulkRecords } from '../common/bulk.js';
+import { canSee } from '../custom-fields/custom-fields.service.js';
+import { cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
 
 export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue', 'cancelled'] as const;
 
 const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
   i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
-  i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom,
+  i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom, i.owner_id,
   (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at`;
 
 function cleanDate(v: unknown, what: string): string | null {
@@ -89,6 +92,60 @@ export class InvoicesService {
       igst = gstAmountInPaise;
     }
     return { cgst, sgst, igst };
+  }
+
+  /**
+   * The quote or invoice list (CRM-34): one filtered, sorted page with the real total, how many exist before filters, and, for invoices,
+   * the money figures above the list (outstanding, overdue, paid this month, billed), which cover every invoice the person may see.
+   */
+  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+    const typeText = typeof raw?.type === 'string' ? raw.type : 'invoice';
+    const defs = (await this.cf.defs(ctx.tenantId, typeText === 'quote' ? 'quote' : 'invoice')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanInvoiceQuery(raw, defs);
+    const take = Math.min(Math.max(paging.take ?? 50, 1), 200);
+    const skip = Math.max(paging.skip ?? 0, 0);
+    const params: unknown[] = [];
+    const where = invoiceWhere(q, params, defs);
+    const from = `invoices i LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = i.owner_id`;
+    const rows = await this.db.query(`SELECT ${LIST_COLUMNS}, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${invoiceOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
+    let total: number = rows.rows[0]?.full_count ?? 0;
+    if (rows.rows.length === 0 && skip > 0) {
+      const p2: unknown[] = [];
+      total = (await this.db.query(`SELECT count(*)::int AS n FROM ${from} WHERE ${invoiceWhere(q, p2, defs)}`, p2, ctx)).rows[0].n;
+    }
+    const all = (await this.db.query(`SELECT count(*)::int AS n FROM invoices WHERE invoice_type = $1`, [q.type], ctx)).rows[0].n as number;
+    let stats: Record<string, number> | null = null;
+    if (q.type === 'invoice') {
+      stats = (
+        await this.db.query(
+          `SELECT COALESCE(sum(i.total_in_paise - i.paid_amount_in_paise) FILTER (WHERE i.payment_status <> 'paid' AND i.total_in_paise > i.paid_amount_in_paise), 0)::bigint AS outstanding,
+                  (count(*) FILTER (WHERE i.payment_status <> 'paid' AND i.total_in_paise > i.paid_amount_in_paise))::int AS outstanding_count,
+                  COALESCE(sum(i.total_in_paise - i.paid_amount_in_paise) FILTER (WHERE i.payment_status <> 'paid' AND i.total_in_paise > i.paid_amount_in_paise AND i.due_date < (now() AT TIME ZONE 'Asia/Kolkata')::date), 0)::bigint AS overdue,
+                  (count(*) FILTER (WHERE i.payment_status <> 'paid' AND i.total_in_paise > i.paid_amount_in_paise AND i.due_date < (now() AT TIME ZONE 'Asia/Kolkata')::date))::int AS overdue_count,
+                  COALESCE(sum(i.total_in_paise) FILTER (WHERE i.payment_status = 'paid' AND date_trunc('month', lp.last_paid AT TIME ZONE 'Asia/Kolkata') = date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')), 0)::bigint AS paid_month,
+                  (count(*) FILTER (WHERE i.payment_status = 'paid' AND date_trunc('month', lp.last_paid AT TIME ZONE 'Asia/Kolkata') = date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')))::int AS paid_month_count,
+                  COALESCE(sum(i.total_in_paise), 0)::bigint AS billed, count(*)::int AS billed_count
+             FROM invoices i LEFT JOIN LATERAL (SELECT MAX(p.paid_at) AS last_paid FROM invoice_payments p WHERE p.invoice_id = i.id AND i.payment_status = 'paid') lp ON true
+            WHERE i.invoice_type = 'invoice' AND i.status <> 'cancelled'`,
+          [],
+          ctx
+        )
+      ).rows[0];
+    }
+    return { invoices: rows.rows.map(({ full_count: _c, ...i }) => i), total, all_count: all, stats };
+  }
+
+  async idsMatching(ctx: { tenantId: string; userId: string }, filter: Record<string, unknown>): Promise<string[]> {
+    const typeText = typeof filter?.type === 'string' ? filter.type : 'invoice';
+    const defs = (await this.cf.defs(ctx.tenantId, typeText === 'quote' ? 'quote' : 'invoice')).filter((d) => canSee(d, ctx.userId));
+    const params: unknown[] = [];
+    const r = await this.db.query(`SELECT i.id FROM invoices i WHERE ${invoiceWhere(cleanInvoiceQuery(filter, defs), params, defs)} LIMIT 5001`, params, ctx);
+    return r.rows.map((x) => x.id as string);
+  }
+
+  /** Hand over many quotes or invoices, or delete quotes (an invoice is cancelled, never deleted). */
+  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null }) {
+    return bulkRecords(this.db, ctx, 'invoices', body, (f) => this.idsMatching(ctx, f), "AND invoice_type = 'quote'");
   }
 
   async getInvoices(

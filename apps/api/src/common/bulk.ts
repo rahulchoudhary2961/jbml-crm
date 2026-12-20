@@ -18,7 +18,9 @@ export async function bulkRecords(
   ctx: { tenantId: string; userId: string },
   table: Table,
   body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null },
-  idsMatching: (filter: Record<string, unknown>) => Promise<string[]>
+  idsMatching: (filter: Record<string, unknown>) => Promise<string[]>,
+  /** Extra SQL a delete must satisfy, for records only some of which can be deleted (an invoice is cancelled, not deleted). */
+  deleteWhere = ''
 ) {
   if (!['assign', 'delete'].includes(body?.action ?? '')) throw new BadRequestException('action must be assign or delete');
   const ids =
@@ -44,7 +46,7 @@ export async function bulkRecords(
       done = locked;
     } else {
       try {
-        done = await moveToBin(client, BIN[table], locked, ctx.userId);
+        done = await moveToBin(client, BIN[table], locked, ctx.userId, deleteWhere);
       } catch (err) {
         // The delete guard refuses a record the person's role may not delete: say so, and leave all of them as they were.
         if (err instanceof Error && /permission to delete/i.test(err.message)) throw new ForbiddenException('You do not have permission to delete one of these records, so none were deleted');

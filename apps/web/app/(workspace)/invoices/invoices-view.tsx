@@ -12,8 +12,10 @@ import { downloadText, toCsv, waNumber } from '@/lib/csv';
 import { formatDay, parseRupees, rupees } from '@/lib/deals';
 import { formatCompactINR } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type Invoice, type InvoiceSummary } from '@/lib/invoices';
+import { activePeople, personById, type Person } from '@/lib/tasks';
+import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
-import type { Contact } from '../contacts/contacts-view';
+import { ContactSelect } from '@/components/crm/ContactSelect';
 
 interface Product {
   id: string;
@@ -25,38 +27,93 @@ interface Product {
 }
 type Tab = 'invoice' | 'quote';
 
-/** GST quotes and invoices (CRM-09, CRM-11). */
+const PAGE = 50;
+/** The most documents one export takes: a page at a time, up to here. */
+const EXPORT_CAP = 10000;
+interface InvoicePage {
+  invoices: InvoiceSummary[];
+  total: number;
+  /** Documents of this kind before any filter, so "none yet" is told apart from "none match". */
+  all_count: number;
+  /** The money figures over every invoice the person may see (invoices only). */
+  stats: { outstanding: number; outstanding_count: number; overdue: number; overdue_count: number; paid_month: number; paid_month_count: number; billed: number; billed_count: number } | null;
+}
+
+/** A column heading that sorts the list by it; click again to reverse. */
+function SortHead({ id, label, sort, dir, onSort, right }: { id: string; label: string; sort: string; dir: 'asc' | 'desc'; onSort: (id: string) => void; right?: boolean }) {
+  return (
+    <th className={cn('p-3', right ? 'text-right' : 'text-left')} aria-sort={sort === id ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className="font-medium hover:text-ink" onClick={() => onSort(id)}>
+        {label}
+        {sort === id && <span aria-hidden> {dir === 'asc' ? '▲' : '▼'}</span>}
+      </button>
+    </th>
+  );
+}
+
+/** GST quotes and invoices (CRM-09, CRM-11): filtered, sorted and paged by the server, so the lists stay correct with any number of documents (CRM-34). */
 export function InvoicesView() {
   const access = useAccess();
   const router = useRouter();
   const params = useSearchParams();
   const [tab, setTab] = useState<Tab>(params.get('new') === 'quote' ? 'quote' : 'invoice');
-  const [list, setList] = useState<InvoiceSummary[]>([]);
+  const [data, setData] = useState<InvoicePage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [openId, setOpenId] = useState<string | null>(params.get('open'));
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('any');
+  const [owner, setOwner] = useState('any');
+  const [sort, setSort] = useState('date');
+  const [dir, setDir] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(0);
+  const [team, setTeam] = useState<Person[]>([]);
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [allMatching, setAllMatching] = useState(false);
+  const [bulk, setBulk] = useState<'assign' | 'delete' | null>(null);
+  const [bulkOwner, setBulkOwner] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [todayIST] = useState(() => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10));
   const created = useRef(false);
   const creating = useRef(false);
 
+  /** The filters every request carries; the server does the filtering, sorting and paging. */
+  const filterQs = useMemo(() => {
+    const qs = new URLSearchParams({ type: tab });
+    if (query.trim()) qs.set('search', query.trim());
+    if (status !== 'any') qs.set('status', status);
+    if (owner !== 'any') qs.set('owner', owner);
+    if (!(sort === 'date' && dir === 'desc')) {
+      qs.set('sort', sort);
+      qs.set('dir', dir);
+    }
+    return qs.toString();
+  }, [tab, query, status, owner, sort, dir]);
+
   const load = useCallback(async () => {
     try {
-      setList((await api<{ invoices: InvoiceSummary[] }>(`/invoices?type=${tab}`)).invoices);
+      setData(await api<InvoicePage>(`/invoices/list?${filterQs}&take=${PAGE}&skip=${page * PAGE}`));
       setError(null);
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, [tab]);
+  }, [filterQs, page]);
   useEffect(() => {
     // Loading data from the API when the page opens is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+  useEffect(() => {
+    api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {});
+  }, []);
+  useEffect(() => {
+    // A different filter, page or kind is a different set of documents: "all matching" no longer means what it did.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAllMatching(false);
+  }, [filterQs, page]);
 
   const create = useCallback(
     async (type: Tab, link: { contact_id?: string; deal_id?: string } = {}) => {
@@ -86,46 +143,91 @@ export function InvoicesView() {
     void create(kind, { contact_id: params.get('contact') ?? undefined, deal_id: params.get('deal') ?? undefined }).then(() => router.replace('/invoices'));
   }, [params, create, router]);
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return list.filter((i) => {
-      const overdue = i.invoice_type === 'invoice' && i.payment_status !== 'paid' && i.status !== 'cancelled' && !!i.due_date && i.due_date < todayIST;
-      if (status === 'overdue' ? !overdue : status === 'unpaid' ? i.payment_status === 'paid' || i.status === 'cancelled' : status !== 'any' && i.status !== status) return false;
-      return !q || `${i.invoice_number} ${i.bill_to_name ?? ''}`.toLowerCase().includes(q);
-    });
-  }, [list, query, status, todayIST]);
+  const rows = data?.invoices ?? [];
+  const total = data?.total ?? 0;
+  const stats = data?.stats ?? null;
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const safePage = Math.min(page, pages - 1);
+  const ids = rows.map((r) => r.id);
+  const pageTicked = ids.filter((id) => ticked.has(id));
+  const bulkCount = allMatching ? total : pageTicked.length;
+  const filtersOn = !!query.trim() || status !== 'any' || owner !== 'any';
+  const ownerName = (id: string | null | undefined) => (id ? (personById(team, id)?.name ?? '—') : '—');
 
-  const stats = useMemo(() => {
-    const month = todayIST.slice(0, 7);
-    const s = { out: 0, outN: 0, over: 0, overN: 0, paid: 0, paidN: 0, billed: 0 };
-    for (const i of list) {
-      if (i.invoice_type !== 'invoice' || i.status === 'cancelled') continue;
-      s.billed += i.total_in_paise;
-      const due = i.total_in_paise - i.paid_amount_in_paise;
-      if (i.payment_status !== 'paid' && due > 0) {
-        s.out += due;
-        s.outN++;
-        if (i.due_date && i.due_date < todayIST) {
-          s.over += due;
-          s.overN++;
-        }
-      }
-      if (i.payment_status === 'paid' && i.last_paid_at && new Date(new Date(i.last_paid_at).getTime() + 330 * 60000).toISOString().startsWith(month)) {
-        s.paid += i.total_in_paise;
-        s.paidN++;
-      }
+  const sortBy = (key: string) => {
+    if (sort === key) setDir(dir === 'asc' ? 'desc' : 'asc');
+    else {
+      setSort(key);
+      setDir(['date', 'total', 'created', 'due'].includes(key) ? 'desc' : 'asc');
     }
-    return s;
-  }, [list, todayIST]);
+    setPage(0);
+  };
+  const resetFilters = () => {
+    setQuery('');
+    setStatus('any');
+    setOwner('any');
+    setPage(0);
+  };
+  const switchTab = (t: Tab) => {
+    setTab(t);
+    setStatus('any');
+    setSort('date');
+    setDir('desc');
+    setPage(0);
+    setTicked(new Set());
+  };
+  const applyView = (v: SavedView | null) => {
+    const f = v?.filters ?? {};
+    setQuery(f.search ?? '');
+    setStatus(f.status ?? 'any');
+    setOwner(f.owner ?? 'any');
+    setSort(f.sort || 'date');
+    setDir(f.dir === 'asc' ? 'asc' : f.sort && f.dir !== 'desc' ? 'asc' : 'desc');
+    setPage(0);
+    setTicked(new Set());
+  };
 
-  const exportCsv = () =>
+  const runBulk = async () => {
+    if (!bulk) return;
+    const which = allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked };
+    setBulkBusy(true);
+    try {
+      const r = await api<{ updated: number; skipped: { id: string }[] }>('/invoices/bulk', {
+        method: 'POST',
+        body: bulk === 'assign' ? { ...which, action: 'assign', owner_id: bulkOwner || null } : { ...which, action: 'delete' },
+      });
+      setNotice({
+        ok: r.skipped.length === 0,
+        text: `${r.updated} ${bulk === 'delete' ? 'deleted' : 'handed over'}.${r.skipped.length ? ` ${r.skipped.length} left as they were${bulk === 'delete' && tab === 'invoice' ? ' (an invoice is cancelled, not deleted)' : ''}.` : ''}`,
+      });
+      setTicked(new Set());
+      setAllMatching(false);
+      setBulk(null);
+      setBulkOwner('');
+      await load();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not update them' });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const exportCsv = async () => {
+    // Everything that matches, a page at a time.
+    const all: InvoiceSummary[] = [];
+    for (let skip = 0; skip < EXPORT_CAP; skip += 200) {
+      const r = await api<InvoicePage>(`/invoices/list?${filterQs}&take=200&skip=${skip}`);
+      all.push(...r.invoices);
+      if (all.length >= r.total || r.invoices.length === 0) break;
+    }
     downloadText(
       `${tab}s-${todayIST}.csv`,
       toCsv(
         ['Number', 'Date', 'Customer', 'Taxable value', 'GST', 'Total', 'Paid', 'Status', 'Payment'],
-        shown.map((i) => [i.invoice_number, i.invoice_date, i.bill_to_name, (i.subtotal_in_paise / 100).toFixed(2), (i.total_tax_in_paise / 100).toFixed(2), (i.total_in_paise / 100).toFixed(2), (i.paid_amount_in_paise / 100).toFixed(2), STATUS_LABEL[i.status] ?? i.status, i.payment_status]),
+        all.map((i) => [i.invoice_number, i.invoice_date, i.bill_to_name, (i.subtotal_in_paise / 100).toFixed(2), (i.total_tax_in_paise / 100).toFixed(2), (i.total_in_paise / 100).toFixed(2), (i.paid_amount_in_paise / 100).toFixed(2), STATUS_LABEL[i.status] ?? i.status, i.payment_status]),
       ),
     );
+  };
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
@@ -135,7 +237,7 @@ export function InvoicesView() {
           <p className="text-base text-ink-500">GST quotes and invoices with WhatsApp, email and UPI payment links</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {can(access, tab === 'quote' ? 'quote' : 'invoice', 'export') && <Button onClick={exportCsv} disabled={shown.length === 0}>Export</Button>}
+          {can(access, tab === 'quote' ? 'quote' : 'invoice', 'export') && <Button onClick={() => void exportCsv()} disabled={total === 0}>Export</Button>}
           {can(access, 'quote', 'add') && <Button onClick={() => void create('quote')}>New quote</Button>}
           {can(access, 'invoice', 'add') && <Button variant="primary" onClick={() => void create('invoice')}>New invoice</Button>}
         </div>
@@ -148,73 +250,131 @@ export function InvoicesView() {
         </p>
       )}
 
-      {tab === 'invoice' && (
+      {tab === 'invoice' && stats && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <KpiTile label="Outstanding" value={formatCompactINR(stats.out / 100)} delta={`${stats.outN} invoices`} />
-          <KpiTile label="Overdue" value={formatCompactINR(stats.over / 100)} delta={`${stats.overN} invoices`} sentiment="negative" />
-          <KpiTile label="Paid this month" value={formatCompactINR(stats.paid / 100)} delta={`${stats.paidN} invoices`} />
-          <KpiTile label="Total billed" value={formatCompactINR(stats.billed / 100)} delta={`${list.filter((i) => i.status !== 'cancelled').length} invoices`} />
+          <KpiTile label="Outstanding" value={formatCompactINR(stats.outstanding / 100)} delta={`${stats.outstanding_count} invoices`} />
+          <KpiTile label="Overdue" value={formatCompactINR(stats.overdue / 100)} delta={`${stats.overdue_count} invoices`} sentiment="negative" />
+          <KpiTile label="Paid this month" value={formatCompactINR(stats.paid_month / 100)} delta={`${stats.paid_month_count} invoices`} />
+          <KpiTile label="Total billed" value={formatCompactINR(stats.billed / 100)} delta={`${stats.billed_count} invoices`} />
         </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs tabs={[{ id: 'invoice', label: 'Invoices' }, { id: 'quote', label: 'Quotes' }]} value={tab} onChange={(t) => { setTab(t as Tab); setStatus('any'); }} label="Document type" idPrefix="inv" />
-        <div className="flex gap-2">
-          <input type="search" aria-label="Search" placeholder="Search number or customer" className={cn(fieldBase, 'w-64')} value={query} onChange={(e) => setQuery(e.target.value)} />
-          <select aria-label="Status" className={cn(fieldBase, 'w-44')} value={status} onChange={(e) => setStatus(e.target.value)}>
+        <Tabs tabs={[{ id: 'invoice', label: 'Invoices' }, { id: 'quote', label: 'Quotes' }]} value={tab} onChange={(t) => switchTab(t as Tab)} label="Document type" idPrefix="inv" />
+        <div className="flex flex-wrap items-center gap-2">
+          <SavedViewsBar
+            key={tab}
+            entity={tab === 'quote' ? 'quotes' : 'invoices'}
+            current={{ filters: { search: query, status, owner, sort: sort === 'date' && dir === 'desc' ? '' : sort, dir: sort === 'date' && dir === 'desc' ? '' : dir }, columns: [], layout: 'list' }}
+            columns={[]}
+            noColumns
+            onApply={applyView}
+            onColumns={() => undefined}
+          />
+          <input type="search" aria-label="Search" placeholder="Search number or customer" className={cn(fieldBase, 'w-64')} value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
+          <select aria-label="Status" className={cn(fieldBase, 'w-44')} value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
             <option value="any">Status: any</option>
             {tab === 'invoice' && <option value="unpaid">Not paid</option>}
             {tab === 'invoice' && <option value="overdue">Overdue</option>}
             {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
+          <select aria-label="Owner" className={cn(fieldBase, 'w-44')} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
+            <option value="any">Owner: anyone</option>
+            <option value="none">No owner</option>
+            {activePeople(team).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
         </div>
       </div>
+
+      {pageTicked.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
+          <span className="px-2">{allMatching ? `All ${total.toLocaleString('en-IN')} matching selected` : `${pageTicked.length} selected`}</span>
+          {!allMatching && total > pageTicked.length && pageTicked.length === rows.length && (
+            <Button size="sm" onClick={() => setAllMatching(true)}>Select all {total.toLocaleString('en-IN')} matching</Button>
+          )}
+          <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
+          {tab === 'quote' && <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>}
+          <Button size="sm" onClick={() => { setTicked(new Set()); setAllMatching(false); }}>Clear selection</Button>
+          {bulk && (
+            <span className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-1 text-ink">
+              {bulk === 'assign' && (
+                <select aria-label="Hand over to" className={cn(fieldBase, 'h-8')} value={bulkOwner} onChange={(e) => setBulkOwner(e.target.value)}>
+                  <option value="">Nobody (no owner)</option>
+                  {activePeople(team).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              )}
+              {bulk === 'delete' && <span className="px-1 text-danger-text">Delete {bulkCount.toLocaleString('en-IN')}? They move to the recycle bin for 30 days.</span>}
+              <Button size="sm" variant={bulk === 'delete' ? 'danger' : 'primary'} loading={bulkBusy} onClick={() => void runBulk()}>{bulk === 'delete' ? 'Delete' : 'Apply'}</Button>
+              <Button size="sm" onClick={() => setBulk(null)}>Cancel</Button>
+            </span>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>
       ) : error ? (
         <ErrorState error={error} what={tab === 'quote' ? 'quotes' : 'invoices'} onRetry={() => void load()} />
-      ) : list.length === 0 ? (
+      ) : (data?.all_count ?? 0) === 0 ? (
         <StateBox title={tab === 'quote' ? 'No quotes yet' : 'No invoices yet'} action={<Button variant="primary" onClick={() => void create(tab)}>{tab === 'quote' ? 'New quote' : 'New invoice'}</Button>}>
           Set your GSTIN and state in Settings → Company profile so GST splits correctly.
         </StateBox>
-      ) : shown.length === 0 ? (
-        <StateBox title="Nothing matches" action={<Button onClick={() => { setQuery(''); setStatus('any'); }}>Clear filters</Button>} />
+      ) : total === 0 ? (
+        <StateBox title="Nothing matches" action={filtersOn ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
+          Try another search or filter.
+        </StateBox>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-          <table className="w-full text-sm">
-            <thead className="bg-surface-subtle text-ink-500">
-              <tr>
-                <th className="p-3 text-left">Number</th>
-                <th className="p-3 text-left">Customer</th>
-                <th className="p-3 text-left">Date</th>
-                {tab === 'invoice' && <th className="p-3 text-left">Due</th>}
-                <th className="p-3 text-right">Amount</th>
-                <th className="p-3 text-left">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {shown.map((i) => {
-                const overdue = i.invoice_type === 'invoice' && i.payment_status !== 'paid' && i.status !== 'cancelled' && !!i.due_date && i.due_date < todayIST;
-                return (
-                  <tr key={i.id} className={cn('hover:bg-surface-subtle', openId === i.id && 'bg-surface-subtle')}>
-                    <td className="p-3"><button type="button" className="font-medium text-ink hover:underline" onClick={() => setOpenId(i.id)}>{i.invoice_number}</button></td>
-                    <td className="p-3 text-ink-700">{i.bill_to_name ?? '—'}</td>
-                    <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(i.invoice_date)}</td>
-                    {tab === 'invoice' && <td className={cn('whitespace-nowrap p-3', overdue ? 'font-medium text-danger-text' : 'text-ink-700')}>{formatDay(i.due_date)}</td>}
-                    <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(i.total_in_paise)}</td>
-                    <td className="p-3">
-                      <span className="flex flex-wrap gap-1">
-                        <StatusChip tone={overdue ? 'danger' : STATUS_TONE[i.status] ?? 'neutral'}>{overdue ? 'Overdue' : STATUS_LABEL[i.status] ?? i.status}</StatusChip>
-                        {i.invoice_type === 'invoice' && i.payment_status === 'partial' && <StatusChip tone="warning">Part paid</StatusChip>}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+            <table className="w-full text-sm">
+              <thead className="bg-surface-subtle text-ink-500">
+                <tr>
+                  <th className="w-8 p-3">
+                    <input type="checkbox" aria-label="Select all on this page" checked={rows.length > 0 && pageTicked.length === rows.length} onChange={(e) => setTicked(e.target.checked ? new Set(ids) : new Set())} />
+                  </th>
+                  <SortHead id="number" label="Number" sort={sort} dir={dir} onSort={sortBy} />
+                  <SortHead id="customer" label="Customer" sort={sort} dir={dir} onSort={sortBy} />
+                  <SortHead id="date" label="Date" sort={sort} dir={dir} onSort={sortBy} />
+                  {tab === 'invoice' && <SortHead id="due" label="Due" sort={sort} dir={dir} onSort={sortBy} />}
+                  <SortHead id="total" label="Amount" sort={sort} dir={dir} onSort={sortBy} right />
+                  <SortHead id="status" label="Status" sort={sort} dir={dir} onSort={sortBy} />
+                  <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {rows.map((i) => {
+                  const overdue = i.invoice_type === 'invoice' && i.payment_status !== 'paid' && i.status !== 'cancelled' && !!i.due_date && i.due_date < todayIST;
+                  return (
+                    <tr key={i.id} className={cn('hover:bg-surface-subtle', openId === i.id && 'bg-surface-subtle')}>
+                      <td className="p-3"><input type="checkbox" aria-label={`Select ${i.invoice_number}`} checked={ticked.has(i.id)} onChange={(e) => setTicked((s) => { const n = new Set(s); if (e.target.checked) n.add(i.id); else n.delete(i.id); return n; })} /></td>
+                      <td className="p-3"><button type="button" className="font-medium text-ink hover:underline" onClick={() => setOpenId(i.id)}>{i.invoice_number}</button></td>
+                      <td className="p-3 text-ink-700">{i.bill_to_name ?? '—'}</td>
+                      <td className="whitespace-nowrap p-3 text-ink-700">{formatDay(i.invoice_date)}</td>
+                      {tab === 'invoice' && <td className={cn('whitespace-nowrap p-3', overdue ? 'font-medium text-danger-text' : 'text-ink-700')}>{formatDay(i.due_date)}</td>}
+                      <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(i.total_in_paise)}</td>
+                      <td className="p-3">
+                        <span className="flex flex-wrap gap-1">
+                          <StatusChip tone={overdue ? 'danger' : STATUS_TONE[i.status] ?? 'neutral'}>{overdue ? 'Overdue' : STATUS_LABEL[i.status] ?? i.status}</StatusChip>
+                          {i.invoice_type === 'invoice' && i.payment_status === 'partial' && <StatusChip tone="warning">Part paid</StatusChip>}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap p-3 text-ink-700">{ownerName(i.owner_id)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {pages > 1 && (
+            <div className="flex items-center justify-between text-sm">
+              <p className="text-ink-500">{safePage * PAGE + 1}–{Math.min((safePage + 1) * PAGE, total)} of {total.toLocaleString('en-IN')}</p>
+              <div className="flex gap-2">
+                <Button size="sm" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>Previous</Button>
+                <Button size="sm" disabled={safePage >= pages - 1} onClick={() => setPage(safePage + 1)}>Next</Button>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {openId && (
@@ -265,7 +425,6 @@ function InvoiceCustomFields({ inv, locked, run }: { inv: Invoice; locked: boole
 function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: (msg?: string, newId?: string) => void }) {
   const [inv, setInv] = useState<Invoice | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
-  const [contacts, setContacts] = useState<Contact[]>([]);
   const [states, setStates] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
@@ -284,7 +443,6 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
     api<{ products: Product[] }>('/products').then((d) => setProducts(d.products)).catch(() => {});
-    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
     api<{ states: Record<string, string> }>('/company').then((d) => setStates(d.states)).catch(() => {});
   }, [load]);
 
@@ -385,12 +543,14 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       )}
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <Labeled label="Customer" className="md:col-span-2">
-          <select className={fieldClass} disabled={locked} value={inv.contact_id ?? ''} onChange={(e) => void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { contact_id: e.target.value || null } }))}>
-            <option value="">Choose a contact…</option>
-            {contacts.map((c) => <option key={c.id} value={c.id}>{[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}</option>)}
-          </select>
-        </Labeled>
+        <div role="group" aria-label="Customer" className="flex flex-col gap-1 md:col-span-2">
+          <span className="text-sm font-medium text-ink-700">Customer</span>
+          <ContactSelect
+            disabled={locked}
+            value={inv.contact_id ? { id: inv.contact_id, name: inv.bill_to_name ?? 'Contact' } : null}
+            onChange={(c) => void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { contact_id: c?.id ?? null } }))}
+          />
+        </div>
         <Labeled label="Place of supply">
           <select className={fieldClass} disabled={locked} value={inv.place_of_supply ?? ''} onChange={(e) => void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { place_of_supply: e.target.value || null } }))}>
             <option value="">Not set</option>
