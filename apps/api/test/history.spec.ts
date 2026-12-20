@@ -105,7 +105,7 @@ describe('Record timelines', () => {
     await expect(as(mia, () => history.list(ctx(mia), 'contact', c.id))).rejects.toThrow(/not found/i);
     await as(mia, () => bin.restore({ tenantId: tenant, userId: mia }, false, [{ type: 'contact', id: c.id }]));
     const l = await lines(mia, 'contact', c.id);
-    expect(l.map((x: any) => x.kind).sort()).toEqual(['created', 'note', 'restored']);
+    expect(l.map((x: any) => x.kind).sort()).toEqual(['created', 'deleted', 'note', 'restored']);
   });
 
   it('tracks companies and invoices: status, payments and the customer', async () => {
@@ -123,5 +123,15 @@ describe('Record timelines', () => {
     expect(l.find((x: any) => x.kind === 'status_change' && x.field === 'Payment')).toBeTruthy();
     // Activities scheduled on the record leave a line too.
     await expect(as(sue, () => history.list(ctx(sue), 'invoice', inv.id))).rejects.toThrow(/not found/i);
+  });
+
+  it("names a contact's company only for people who can see it", async () => {
+    const theirs = (await admin.query(`INSERT INTO companies (tenant_id, name, owner_id) VALUES ($1, 'Sue Private Co', $2) RETURNING id`, [tenant, sue])).rows[0].id;
+    const c = await as(raj, () => contacts.createContact(tenant, { first_name: 'Hist', last_name: 'Linked' } as any, raj));
+    await admin.query(`UPDATE contacts SET company_id = $2 WHERE id = $1`, [c.id, theirs]);
+    const forRaj = (await lines(raj, 'contact', c.id)).find((x: any) => x.field === 'Company');
+    expect(forRaj.new_value).toBe('a company you cannot see');
+    const forMia = (await lines(mia, 'contact', c.id)).find((x: any) => x.field === 'Company');
+    expect(forMia.new_value).toBe('Sue Private Co');
   });
 });

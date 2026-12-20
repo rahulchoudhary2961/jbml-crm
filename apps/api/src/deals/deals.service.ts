@@ -241,10 +241,11 @@ export class DealsService {
   private static readonly FROM = `${DEAL_FROM} LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = d.owner_id`;
 
   /** One filtered, sorted page of deals with the counts the chips and the footer show. */
-  async list(ctx: Ctx, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+  async list(ctx: Ctx, raw: Record<string, unknown>, paging: { skip?: number; take?: number ; max?: number } = {}) {
     const defs = await this.defsFor(ctx);
     const q = cleanDealQuery(raw, defs);
-    const take = Math.min(Math.max(paging.take ?? 25, 1), 200);
+    // Pages of up to 200 for the screen; the export (CRM-34) asks for bigger ones so a long file takes few queries.
+    const take = Math.min(Math.max(paging.take ?? 25, 1), paging.max ?? 200);
     const skip = Math.max(paging.skip ?? 0, 0);
     const params: unknown[] = [];
     const where = dealWhere(q, params, defs);

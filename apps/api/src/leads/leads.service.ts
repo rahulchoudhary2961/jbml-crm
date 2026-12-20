@@ -266,11 +266,12 @@ export class LeadsService {
    * number is what the list shows when you click it. Bitrix24 sends one page at a time
    * the same way (crm-modules.md §3.2).
    */
-  async list(ctx: Ctx, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+  async list(ctx: Ctx, raw: Record<string, unknown>, paging: { skip?: number; take?: number ; max?: number } = {}) {
     // Custom fields this person can see can be filtered and sorted by; hidden ones cannot be probed (ADM-13).
     const defs = (await this.cf.defs(ctx.tenantId, 'lead')).filter((d) => canSee(d, ctx.userId));
     const q = cleanQuery(raw, defs);
-    const take = Math.min(Math.max(paging.take ?? 25, 1), 200);
+    // Pages of up to 200 for the screen; the export (CRM-34) asks for bigger ones so a long file takes few queries.
+    const take = Math.min(Math.max(paging.take ?? 25, 1), paging.max ?? 200);
     const skip = Math.max(paging.skip ?? 0, 0);
     const t = this.tq(ctx.tenantId);
 

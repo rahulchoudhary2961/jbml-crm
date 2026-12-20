@@ -677,7 +677,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         <textarea className="min-h-12 rounded-md border border-line bg-surface px-3 py-2 text-base" disabled={locked} defaultValue={inv.terms_conditions ?? ''} key={`t-${inv.terms_conditions}`} onBlur={(e) => (e.target.value || null) !== inv.terms_conditions && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { terms_conditions: e.target.value } }))} />
       </Labeled>
 
-      <Activities type="invoice" id={inv.id} canEdit={!locked} />
+      <Activities type="invoice" id={inv.id} canEdit={!locked && can(access, isQuote ? 'quote' : 'invoice', 'edit')} />
       <RecordTimeline type="invoice" id={inv.id} canEdit={can(access, isQuote ? 'quote' : 'invoice', 'edit')} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}`} />
 
       {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}

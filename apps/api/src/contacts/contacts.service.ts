@@ -171,10 +171,11 @@ export class ContactsService {
   }
 
   /** The person list (CRM-34): one filtered, sorted page with the real total and how many people exist before filters. */
-  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number ; max?: number } = {}) {
     const defs = (await this.cf.defs(ctx.tenantId, 'contact')).filter((d) => canSee(d, ctx.userId));
     const q = cleanPeopleQuery(raw, defs);
-    const take = Math.min(Math.max(paging.take ?? 50, 1), 200);
+    // Pages of up to 200 for the screen; the export (CRM-34) asks for bigger ones so a long file takes few queries.
+    const take = Math.min(Math.max(paging.take ?? 50, 1), paging.max ?? 200);
     const skip = Math.max(paging.skip ?? 0, 0);
     const params: unknown[] = [];
     const where = peopleWhere(q, params, defs);

@@ -13,7 +13,7 @@ type Ctx = { tenantId: string; userId: string };
 type Row = Record<string, any>;
 /** Rows in one file. A bigger list is cut here and the file says so, so a long export never ties the server up. */
 export const EXPORT_CAP = 20_000;
-const PAGE = 200;
+const PAGE = 2000;
 export const EXPORT_KINDS = ['leads', 'deals', 'contacts', 'companies', 'quotes', 'invoices'] as const;
 type Kind = (typeof EXPORT_KINDS)[number];
 
@@ -112,7 +112,7 @@ export class ExportsService {
     if (k === 'leads') {
       const stages = new Map<string, string>((await this.db.query(`SELECT code, name FROM lead_stages`, [], ctx)).rows.map((r: Row) => [r.code, r.name]));
       ({ rows, total } = await this.pages(async (skip) => {
-        const r = await this.leads.list(ctx, f, { skip, take: PAGE });
+        const r = await this.leads.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.leads as Row[], total: r.total };
       }));
       header = ['Name', 'Company', 'Title', 'Email', 'Phone', 'City', 'State code', 'Website', 'Source', 'Status', 'GSTIN', 'Expected value (₹)', 'Lost reason', 'Owner', 'Created'];
@@ -120,28 +120,28 @@ export class ExportsService {
     } else if (k === 'deals') {
       const stages = new Map<string, string>((await this.db.query(`SELECT id, name FROM pipeline_stages`, [], ctx)).rows.map((r: Row) => [r.id, r.name]));
       ({ rows, total } = await this.pages(async (skip) => {
-        const r = await this.deals.list(ctx, f, { skip, take: PAGE });
+        const r = await this.deals.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.deals as Row[], total: r.total };
       }));
       header = ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', 'Lost reason', 'Created'];
       cells = (d) => [d.name, d.company_name, d.contact_name, stages.get(d.stage_id) ?? '', rupees(d.value), d.win_probability, who(d.owner_id), day(d.expected_close_date), d.source, d.status, d.lost_reason, day(d.created_at)];
     } else if (k === 'contacts') {
       ({ rows, total } = await this.pages(async (skip) => {
-        const r = await this.contacts.list(ctx, f, { skip, take: PAGE });
+        const r = await this.contacts.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.contacts as Row[], total: r.total };
       }));
       header = ['First name', 'Last name', 'Company', 'Title', 'Department', 'Email', 'Phone', 'Source', 'Owner', 'Created'];
       cells = (p) => [p.first_name, p.last_name, p.company_name, p.title, p.department, p.email, p.phone_normalized ?? p.phone, p.source, who(p.owner_id), day(p.created_at)];
     } else if (k === 'companies') {
       ({ rows, total } = await this.pages(async (skip) => {
-        const r = await this.companies.list(ctx, f, { skip, take: PAGE });
+        const r = await this.companies.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.companies as Row[], total: r.total };
       }));
       header = ['Company', 'GSTIN', 'PAN', 'State code', 'Industry', 'Type', 'Size', 'Phone', 'Website', 'Billing address', 'People', 'Owner', 'Created'];
       cells = (c) => [c.name, c.gstin, c.pan, c.state_code, c.industry, c.company_type, c.company_size, c.phone, c.website, address(c.billing_address), c.contact_count, who(c.owner_id), day(c.created_at)];
     } else {
       ({ rows, total } = await this.pages(async (skip) => {
-        const r = await this.invoices.list(ctx, { ...f, type: k === 'quotes' ? 'quote' : 'invoice' }, { skip, take: PAGE });
+        const r = await this.invoices.list(ctx, { ...f, type: k === 'quotes' ? 'quote' : 'invoice' }, { skip, take: PAGE, max: PAGE });
         return { rows: r.invoices as Row[], total: r.total };
       }));
       header = ['Number', 'Date', 'Due date', 'Customer', 'Taxable value (₹)', 'GST (₹)', 'Total (₹)', 'Paid (₹)', 'Status', 'Payment', 'Owner'];

@@ -74,10 +74,11 @@ export class CompaniesService {
   }
 
   /** The company list (CRM-34): one filtered, sorted page with the real total, how many companies exist before filters, and their people counts. */
-  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number ; max?: number } = {}) {
     const defs = (await this.cf.defs(ctx.tenantId, 'company')).filter((d) => canSee(d, ctx.userId));
     const q = cleanCompanyQuery(raw, defs);
-    const take = Math.min(Math.max(paging.take ?? 50, 1), 200);
+    // Pages of up to 200 for the screen; the export (CRM-34) asks for bigger ones so a long file takes few queries.
+    const take = Math.min(Math.max(paging.take ?? 50, 1), paging.max ?? 200);
     const skip = Math.max(paging.skip ?? 0, 0);
     const params: unknown[] = [];
     const where = companyWhere(q, params, defs);

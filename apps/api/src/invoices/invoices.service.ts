@@ -98,11 +98,12 @@ export class InvoicesService {
    * The quote or invoice list (CRM-34): one filtered, sorted page with the real total, how many exist before filters, and, for invoices,
    * the money figures above the list (outstanding, overdue, paid this month, billed), which cover every invoice the person may see.
    */
-  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number } = {}) {
+  async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number ; max?: number } = {}) {
     const typeText = typeof raw?.type === 'string' ? raw.type : 'invoice';
     const defs = (await this.cf.defs(ctx.tenantId, typeText === 'quote' ? 'quote' : 'invoice')).filter((d) => canSee(d, ctx.userId));
     const q = cleanInvoiceQuery(raw, defs);
-    const take = Math.min(Math.max(paging.take ?? 50, 1), 200);
+    // Pages of up to 200 for the screen; the export (CRM-34) asks for bigger ones so a long file takes few queries.
+    const take = Math.min(Math.max(paging.take ?? 50, 1), paging.max ?? 200);
     const skip = Math.max(paging.skip ?? 0, 0);
     const params: unknown[] = [];
     const where = invoiceWhere(q, params, defs);

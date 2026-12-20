@@ -14,6 +14,11 @@ export type HistoryParent = keyof typeof HISTORY_PARENTS;
 export const LOGGED = ['note', 'call', 'meeting', 'email', 'whatsapp'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE = 50;
+/** A contact's company is stored as its id and named here, under the reader's own reach: a company they cannot see is not named. */
+const LINKED = (col: string) =>
+  `CASE WHEN h.field = 'Company' AND h.${col} ~ '^[0-9a-f-]{36}$'
+        THEN COALESCE((SELECT c.name FROM companies c WHERE c.id = h.${col}::uuid), 'a company you cannot see')
+        ELSE h.${col} END`;
 
 /**
  * The timeline of a contact, company, quote or invoice (CRM-34): what changed and who did it, notes, and logged calls,
@@ -42,7 +47,7 @@ export class HistoryService {
     return this.db.transaction(async (client) => {
       if ((await client.query(`SELECT 1 FROM ${p.table} WHERE id = $1`, [recordId])).rows.length === 0) throw new NotFoundException('Record not found');
       const r = await client.query(
-        `SELECT h.id, h.kind, h.field, h.old_value, h.new_value, h.body, h.user_id, COALESCE(u.full_name, u.email) AS user_name,
+        `SELECT h.id, h.kind, h.field, ${LINKED('old_value')} AS old_value, ${LINKED('new_value')} AS new_value, h.body, h.user_id, COALESCE(u.full_name, u.email) AS user_name,
                 to_char(h.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at, h.created_at,
                 (SELECT COALESCE(o.full_name, o.email) FROM tenant_members() o WHERE h.kind = 'owner_change' AND o.id::text = h.old_value) AS old_owner,
                 (SELECT COALESCE(o.full_name, o.email) FROM tenant_members() o WHERE h.kind = 'owner_change' AND o.id::text = h.new_value) AS new_owner

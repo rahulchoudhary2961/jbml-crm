@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { LeadsService } from '../src/leads/leads.service.js';
+import { LeadStagesService } from '../src/leads/lead-stages.service.js';
+import { DealsService } from '../src/deals/deals.service.js';
 import { Pool } from 'pg';
 import { DatabaseService } from '../src/database/database.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
@@ -38,7 +41,8 @@ describe('Server-side export', () => {
     await db.onModuleInit();
     const cf = new CustomFieldsService(db);
     invoices = new InvoicesService(db, cf);
-    exp = new ExportsService(db, cf, null as never, null as never, new ContactsService(db, cf), new CompaniesService(db, cf), invoices);
+    const leads = new LeadsService(db, { assignLead: vi.fn().mockResolvedValue({}), assignUnowned: vi.fn() } as any, { notify: vi.fn() } as any, new LeadStagesService(db), cf);
+    exp = new ExportsService(db, cf, leads, new DealsService(db, { notify: vi.fn() } as any, cf), new ContactsService(db, cf), new CompaniesService(db, cf), invoices);
   });
   afterAll(async () => {
     await admin.query('DELETE FROM tenants WHERE id = $1', [tenant]);
@@ -99,5 +103,22 @@ describe('Server-side export', () => {
     expect(csvCell('-12.50')).toBe('-12.50');
     expect(csvCell('@cmd')).toBe("'@cmd");
     expect((await file(mia, 'quotes')).csv).not.toContain('1234.56');
+  });
+
+  it('exports leads and deals with stage names, rupees and the owner', async () => {
+    await admin.query(`INSERT INTO leads (tenant_id, name, phone, source, status, owner_id, expected_value) VALUES ($1, 'Asha Rao', '+919811100001', 'Web', 'new', $2, 16788000)`, [tenant, mia]);
+    const l = await file(mia, 'leads', { search: 'Asha' });
+    expect(l.rows).toBe(1);
+    const row = l.csv.split('\r\n')[1];
+    expect(row).toContain('Asha Rao');
+    expect(row).toContain('167880.00');
+    expect(row).not.toContain(',new,');
+    await expect(file(raj, 'leads')).rejects.toThrow(/permission to export/);
+    const pipeline = (await admin.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, 'Sales', true) RETURNING id`, [tenant])).rows[0].id;
+    const stage = (await admin.query(`INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields) VALUES ($1, 'Talking', 1, 30, '[]') RETURNING id`, [pipeline])).rows[0].id;
+    const pipe = { pipeline, stage, name: 'Talking' };
+    await admin.query(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, value, owner_id) VALUES ($1, 'Steel order', $2, $3, 16788000, $4)`, [tenant, pipe.pipeline, pipe.stage, mia]);
+    const d = await file(mia, 'deals');
+    expect(d.csv).toContain(`Steel order,,,${pipe.name},167880.00`);
   });
 });

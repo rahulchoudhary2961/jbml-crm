@@ -32,6 +32,8 @@ export function describeLine(l: Line): string {
   switch (l.kind) {
     case 'created':
       return l.new_value ? `Created (source: ${l.new_value})` : 'Created';
+    case 'deleted':
+      return 'Moved to the recycle bin';
     case 'restored':
       return 'Restored from the recycle bin';
     case 'owner_change':
