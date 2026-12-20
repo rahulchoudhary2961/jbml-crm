@@ -178,6 +178,14 @@ describe('Contact and company lists', () => {
     void ForbiddenException;
   });
 
+  it('limits the client picker to what the person may see', async () => {
+    await person('Pickable', 'Mine', raj);
+    await person('Pickable', 'Hers', sue);
+    const names = async (u: string) => (await as(u, () => contacts.searchClients(tenant, 'Pickable'))).contacts.map((c: { last_name: string }) => c.last_name).sort();
+    expect(await names(raj)).toEqual(['Mine']);
+    expect(await names(mia)).toEqual(['Hers', 'Mine']);
+  });
+
   it('keeps saved views for contacts and companies', async () => {
     const v = await views.create(ctx(mia), { entity: 'contacts', name: 'Referrals', filters: { source: 'Referral', sort: 'name', owner: 'any', evil: 'x' }, columns: ['company', 'email', 'nonsense'], layout: 'list' });
     expect(v).toMatchObject({ entity: 'contacts', filters: { source: 'Referral', sort: 'name', owner: 'any' }, columns: ['company', 'email'] });

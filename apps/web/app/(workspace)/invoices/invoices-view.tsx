@@ -13,6 +13,8 @@ import { formatDay, parseRupees, rupees } from '@/lib/deals';
 import { formatCompactINR } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type Invoice, type InvoiceSummary } from '@/lib/invoices';
 import { activePeople, personById, type Person } from '@/lib/tasks';
+import { RecordTimeline } from '@/components/crm/RecordTimeline';
+import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { ContactSelect } from '@/components/crm/ContactSelect';
@@ -423,6 +425,7 @@ function InvoiceCustomFields({ inv, locked, run }: { inv: Invoice; locked: boole
 }
 
 function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: (msg?: string, newId?: string) => void }) {
+  const access = useAccess();
   const [inv, setInv] = useState<Invoice | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [states, setStates] = useState<Record<string, string>>({});
@@ -681,6 +684,9 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       <Labeled label="Terms">
         <textarea className="min-h-12 rounded-md border border-line bg-surface px-3 py-2 text-base" disabled={locked} defaultValue={inv.terms_conditions ?? ''} key={`t-${inv.terms_conditions}`} onBlur={(e) => (e.target.value || null) !== inv.terms_conditions && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { terms_conditions: e.target.value } }))} />
       </Labeled>
+
+      <Activities type="invoice" id={inv.id} canEdit={!locked} />
+      <RecordTimeline type="invoice" id={inv.id} canEdit={can(access, isQuote ? 'quote' : 'invoice', 'edit')} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}`} />
 
       {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
       <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3">

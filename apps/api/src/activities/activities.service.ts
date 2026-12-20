@@ -109,9 +109,12 @@ export class ActivitiesService {
     if (r.rows.length !== userIds.length) throw new BadRequestException(`${what} must be active people in your company`);
   }
 
-  /** Writes a line on the record's own timeline (leads and deals have one; other records show their activity list). */
+  /** Writes a line on the record's own timeline. */
   private async history(client: PoolClient, ctx: Ctx, type: ParentType, id: string, body: string) {
-    if (type !== 'lead' && type !== 'deal') return;
+    if (type !== 'lead' && type !== 'deal') {
+      await client.query(`INSERT INTO crm_history (tenant_id, ${PARENTS[type].col}, kind, body, user_id) VALUES ($1, $2, 'activity', $3, $4)`, [ctx.tenantId, id, body.slice(0, 1000), ctx.userId]);
+      return;
+    }
     const sql =
       type === 'lead'
         ? `INSERT INTO lead_activities (tenant_id, lead_id, activity_type, body, user_id) VALUES ($1, $2, 'activity', $3, $4)`

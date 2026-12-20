@@ -248,7 +248,10 @@ Built so far:
 - **Saved views** now exist for contacts, companies, quotes and invoices.
 - **Quotes and invoices:** `GET /invoices/list` filters, sorts and pages in the database and returns the money tiles (outstanding, overdue, paid this month, billed) for everything that matches; `POST /invoices/bulk` hands over or deletes by ids or by filter (only quotes can be deleted; invoices are skipped and counted). Overdue is judged on the India date. The customer field of the editor is a typeahead (`ContactSelect`), not a list of the first 1,000 contacts. The deal form and deal page still use the capped `/contacts` and `/companies` dropdowns.
 
-Still to do in CRM-34: timelines for contacts, companies, quotes and invoices, server-side export, inline edit, and the lead leftovers (value, created-by and modified-by filters, UTM fields).
+- **Timelines** for contacts, companies, quotes and invoices (migration 048, `crm_history`). One table with a foreign key per parent (exactly one set); a line is visible exactly when its parent is, because the parent's own policies apply inside a restrictive policy. Changes are written by triggers, so bulk assign, hand-over, import and the services all leave lines with the right actor (`crm_uid()`): created, owner changes, field-by-field edits, invoice status and payment status, each payment, restored from the bin. Notes and logged calls, meetings, emails and WhatsApp messages are added through `POST /history/:type/:id` (needs the right to change the record); `GET` pages by a (time, id) cursor, fifty at a time. Scheduled activities leave a line too. History cannot be edited or deleted by the app (SELECT and INSERT only); the recycle bin soft-deletes, so history survives delete and restore. Contacts and companies have no merge yet, so there is no "merged from" line. Shown in the side panel of a person or company and in the quote and invoice editor (which now also lists its activities).
+- The client picker (`/contacts/clients`) was checked: an Employee with "own" access gets only their own contacts.
+
+Still to do in CRM-34: server-side export, inline edit, and the lead leftovers (value, created-by and modified-by filters, UTM fields).
 
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 
