@@ -7,17 +7,31 @@ import {
   Post,
   Put,
   Query,
+  ForbiddenException,
   UseGuards,
   Request as NestRequest,
 } from '@nestjs/common';
 import { ProductsService } from './products.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
+import { hasRight } from '../common/access.js';
+import { DatabaseService } from '../database/database.service.js';
 
 @Controller('products')
 @UseGuards(AuthGuard)
 export class ProductsController {
-  constructor(private products: ProductsService) {}
+  constructor(private products: ProductsService, private db: DatabaseService) {}
+
+  /** The purchase price goes only to people with that right (CRM-09). */
+  private async seesCostFor(req: any, body: any) {
+    const ok = await this.seesCost(req);
+    if (!ok && body?.purchase_price_in_paise !== undefined) throw new ForbiddenException('You do not have permission to set the purchase price');
+    return ok;
+  }
+
+  private seesCost(req: any) {
+    return hasRight(this.db, { tenantId: req.tenantId, userId: req.userId }, 'purchase_price');
+  }
 
   @Get()
   async list(
@@ -28,17 +42,17 @@ export class ProductsController {
     return this.products.getProducts(req.tenantId, {
       skip: skip ? parseInt(skip) : 0,
       take: take ? parseInt(take) || 1000 : 1000,
-    });
+    }, await this.seesCost(req));
   }
 
   @Post()
   async create(@NestRequest() req: any, @Body() body: any) {
-    return this.products.createProduct(req.tenantId, body);
+    return this.products.createProduct(req.tenantId, body, await this.seesCostFor(req, body));
   }
 
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
-    return found(await this.products.getProduct(req.tenantId, id), 'Product');
+    return found(await this.products.getProduct(req.tenantId, id, await this.seesCost(req)), 'Product');
   }
 
   @Put(':id')
@@ -47,7 +61,7 @@ export class ProductsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
-    return found(await this.products.updateProduct(req.tenantId, id, body), 'Product');
+    return found(await this.products.updateProduct(req.tenantId, id, body, await this.seesCostFor(req, body)), 'Product');
   }
 
   @Delete(':id')

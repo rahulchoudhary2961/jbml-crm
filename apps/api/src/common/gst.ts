@@ -39,3 +39,50 @@ export function cleanStateCode(value: unknown): string | null {
   if (!GST_STATES[s]) throw new BadRequestException('Choose a valid state');
   return s;
 }
+
+/** The GST rates a line may have (CRM-09). */
+export const GST_SLABS = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+
+/**
+ * The GST on an amount, split the way an invoice shows it: same state (or unknown) is CGST plus SGST, another state is IGST.
+ * One rule for quotes, invoices and the products on deals and leads, so their totals agree to the paisa.
+ */
+export function gstSplit(netInPaise: number, gstRate: number, placeOfSupply?: string | null, tenantState?: string | null) {
+  const gstAmountInPaise = Math.round((netInPaise * gstRate) / 100);
+  let cgst = 0,
+    sgst = 0,
+    igst = 0;
+  if (!placeOfSupply || !tenantState || placeOfSupply === tenantState) {
+    cgst = Math.round(gstAmountInPaise / 2);
+    sgst = gstAmountInPaise - cgst;
+  } else {
+    igst = gstAmountInPaise;
+  }
+  return { cgst, sgst, igst };
+}
+
+/**
+ * One line's amounts in paise. gross = round(quantity x price); the discount is a percent of the gross, rounded; net is what is left;
+ * tax is the rate on the net, rounded. Tax is added, never included in the price.
+ */
+export function lineAmounts(line: { quantity: number; unit_price_in_paise: number; discount_percent?: number; tax_rate?: number }) {
+  const gross = Math.round(Number(line.quantity) * Number(line.unit_price_in_paise));
+  const discount = Math.round((gross * Number(line.discount_percent ?? 0)) / 100);
+  const net = gross - discount;
+  const tax = Math.round((net * Number(line.tax_rate ?? 0)) / 100);
+  return { gross, discount, net, tax, total: net + tax };
+}
+
+/** A document's totals from its lines' (net, rate), with the tax split by place of supply. */
+export function documentTotals(lines: { net: number; tax_rate: number }[], placeOfSupply?: string | null, tenantState?: string | null) {
+  let subtotal = 0, cgst = 0, sgst = 0, igst = 0;
+  for (const l of lines) {
+    subtotal += l.net;
+    const t = gstSplit(l.net, l.tax_rate, placeOfSupply, tenantState);
+    cgst += t.cgst;
+    sgst += t.sgst;
+    igst += t.igst;
+  }
+  const tax = cgst + sgst + igst;
+  return { subtotal, cgst, sgst, igst, tax, total: subtotal + tax };
+}

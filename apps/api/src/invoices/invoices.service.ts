@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
-import { GST_STATES } from '../common/gst.js';
+import { GST_STATES, documentTotals, gstSplit, lineAmounts } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
@@ -88,18 +88,7 @@ export class InvoicesService {
   }
 
   calculateGST(subtotalInPaise: number, gstRate: number, placeOfSupply: string, tenantState?: string) {
-    const gstAmountInPaise = Math.round((subtotalInPaise * gstRate) / 100);
-    let cgst = 0,
-      sgst = 0,
-      igst = 0;
-    // Same state (or unknown) -> CGST + SGST; another state -> IGST.
-    if (!placeOfSupply || !tenantState || placeOfSupply === tenantState) {
-      cgst = Math.round(gstAmountInPaise / 2);
-      sgst = gstAmountInPaise - cgst;
-    } else {
-      igst = gstAmountInPaise;
-    }
-    return { cgst, sgst, igst };
+    return gstSplit(subtotalInPaise, gstRate, placeOfSupply, tenantState);
   }
 
   /**
@@ -357,16 +346,28 @@ export class InvoicesService {
 
   /**
    * A document made from a deal carries the deal's content (CRM-39) and shows on the deal's timeline as "Quote Q/... created".
-   * Deals hold no product lines yet, so the deal's name becomes one line with its value; when deals get products, this is where they are copied.
+   * The deal's product lines are copied (CRM-09); a deal with none gives one line, its name and value.
    */
   private async fromDeal(client: PoolClient, tenantId: string, id: string, data: NewInvoice, number: string, userId?: string) {
     if (data.from_deal !== false) {
-      const deal = (await client.query(`SELECT name, value FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
-      await client.query(
-        `INSERT INTO invoice_line_items (invoice_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, position)
-         VALUES ($1, $2, 1, $3, 18, $3, 0)`,
-        [id, String(deal.name as string).slice(0, 255), Number(deal.value ?? 0)]
+      // Every product line of the deal comes across with its quantity, price, discount, tax and unit (CRM-09).
+      const carried = await client.query(
+        `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate, discount_percent,
+                                         discount_in_paise, line_total_in_paise, hsn_sac_code, unit, position)
+         SELECT $2, product_id, left(name, 255), quantity, unit_price_in_paise, tax_rate, discount_percent, discount_in_paise,
+                line_total_in_paise, hsn_sac_code, unit, position
+           FROM record_products WHERE deal_id = $1 ORDER BY position, created_at`,
+        [data.deal_id, id]
       );
+      // A deal with no lines still gives one: its name and value.
+      if (!carried.rowCount) {
+        const deal = (await client.query(`SELECT name, value FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
+        await client.query(
+          `INSERT INTO invoice_line_items (invoice_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, position)
+           VALUES ($1, $2, 1, $3, 18, $3, 0)`,
+          [id, String(deal.name as string).slice(0, 255), Number(deal.value ?? 0)]
+        );
+      }
       await this.recalculate(client, tenantId, id);
     }
     await client.query(
@@ -467,9 +468,10 @@ export class InvoicesService {
       if (!Number.isInteger(p) || p < 0) throw new BadRequestException('Price must be a whole number of paise');
       if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(g)) throw new BadRequestException('GST rate must be a valid slab');
       await client.query(
-        `UPDATE invoice_line_items SET description = $3, quantity = $4, unit_price_in_paise = $5, gst_rate = $6, line_total_in_paise = $7
+        `UPDATE invoice_line_items SET description = $3, quantity = $4, unit_price_in_paise = $5, gst_rate = $6, line_total_in_paise = $7, discount_in_paise = $8
          WHERE id = $1 AND invoice_id = $2`,
-        [itemId, invoiceId, data.description?.trim() || item.description, q, p, g, Math.round(q * p)]
+        // A line that came from a deal keeps its discount percent.
+        (() => { const a = lineAmounts({ quantity: q, unit_price_in_paise: p, discount_percent: Number(item.discount_percent) }); return [itemId, invoiceId, data.description?.trim() || item.description, q, p, g, a.net, a.discount]; })()
       );
       await this.recalculate(client, tenantId, invoiceId);
     }, { tenantId });
@@ -488,7 +490,7 @@ export class InvoicesService {
 
   async getLineItems(tenantId: string, invoiceId: string) {
     const result = await this.db.query(
-      `SELECT id, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit
+      `SELECT id, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit, discount_percent, discount_in_paise
        FROM invoice_line_items WHERE invoice_id = $1 AND EXISTS (SELECT 1 FROM invoices WHERE id = $1) ORDER BY position, created_at`,
       [invoiceId],
       { tenantId }
@@ -500,15 +502,8 @@ export class InvoicesService {
     const items = (await client.query(`SELECT line_total_in_paise, gst_rate FROM invoice_line_items WHERE invoice_id = $1`, [invoiceId])).rows;
     const place = (await client.query(`SELECT place_of_supply FROM invoices WHERE id = $1`, [invoiceId])).rows[0]?.place_of_supply;
     const tenantState = (await client.query(`SELECT state FROM tenants WHERE id = $1`, [tenantId])).rows[0]?.state;
-    let subtotal = 0, cgst = 0, sgst = 0, igst = 0;
-    for (const item of items) {
-      subtotal += Number(item.line_total_in_paise);
-      const t = this.calculateGST(Number(item.line_total_in_paise), Number(item.gst_rate), place, tenantState);
-      cgst += t.cgst;
-      sgst += t.sgst;
-      igst += t.igst;
-    }
-    const tax = cgst + sgst + igst;
+    // The same function the products on deals and leads use, so the totals agree to the paisa.
+    const { subtotal, cgst, sgst, igst, tax } = documentTotals(items.map((i) => ({ net: Number(i.line_total_in_paise), tax_rate: Number(i.gst_rate) })), place, tenantState);
     await client.query(
       `UPDATE invoices SET subtotal_in_paise = $1, cgst_amount_in_paise = $2, sgst_amount_in_paise = $3,
               igst_amount_in_paise = $4, total_tax_in_paise = $5, total_in_paise = $6,
@@ -599,8 +594,8 @@ export class InvoicesService {
       }, userId);
       await client.query(
         `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
-                                         line_total_in_paise, hsn_sac_code, unit, position)
-         SELECT $2, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit, position
+                                         line_total_in_paise, hsn_sac_code, unit, position, discount_percent, discount_in_paise)
+         SELECT $2, product_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit, position, discount_percent, discount_in_paise
          FROM invoice_line_items WHERE invoice_id = $1`,
         [quoteId, id]
       );
