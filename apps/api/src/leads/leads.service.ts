@@ -851,6 +851,21 @@ export class LeadsService {
           [ids, on, tenantId, on ? 'Marked do not contact' : 'Allowed to be contacted again', actorId ?? null],
           { tenantId }
         );
+        // The exceptions list (CRM-35): a number or email of a lead that asked not to be contacted must not open a new lead or deal
+        // by itself either. Allowing contact again takes those entries off (only the ones this lead's marking added).
+        const touched = result.rows.map((r: { id: string }) => r.id);
+        if (touched.length && on) {
+          await this.db.query(
+            `INSERT INTO crm_exceptions (tenant_id, kind, value, key, comment, lead_id, created_by)
+             SELECT k.tenant_id, k.kind, k.key, k.key, 'Marked do not contact on a lead', k.lead_id, $2
+               FROM lead_point_keys k WHERE k.lead_id = ANY($1::uuid[]) AND k.kind IN ('phone', 'email')
+             ON CONFLICT (tenant_id, kind, key) DO NOTHING`,
+            [touched, actorId ?? null],
+            { tenantId, system: true }
+          );
+        } else if (touched.length) {
+          await this.db.query(`DELETE FROM crm_exceptions WHERE lead_id = ANY($1::uuid[])`, [touched], { tenantId, system: true });
+        }
         break;
       }
       case 'observers': {

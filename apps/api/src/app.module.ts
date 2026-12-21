@@ -13,6 +13,7 @@ import { FormLayoutsModule } from './form-layouts/form-layouts.module.js';
 import { RecycleBinModule } from './recycle-bin/recycle-bin.module.js';
 import { ActivitiesModule } from './activities/activities.module.js';
 import { ExportsModule } from './exports/exports.module.js';
+import { ExceptionsModule } from './exceptions/exceptions.module.js';
 import { HistoryModule } from './history/history.module.js';
 import { DealsModule } from './deals/deals.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
@@ -48,6 +49,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ActivitiesModule,
     HistoryModule,
     ExportsModule,
+    ExceptionsModule,
     DealsModule,
     ContactsModule,
     ProductsModule,

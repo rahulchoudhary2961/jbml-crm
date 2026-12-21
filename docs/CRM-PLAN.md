@@ -260,6 +260,12 @@ Built so far:
 
 CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved views, inline edit and export on all six lists, Dependencies tabs, the "include in export" flag, and the lead leftovers.
 
+### CRM-35: what is built
+- **Exceptions list** (migration 051, Settings → Exceptions). Phone numbers and emails, one per line with an optional "| comment", added in any format (98765 43210, +91 98765-43210 and 09876543210 are one number; emails ignore case). Lines that are neither a valid Indian mobile number nor an email come back with the reason and do not stop the rest; ones already listed are counted, not added twice. The list is searchable, comments can be edited in place, entries are removed one by one or in bulk, and it is paged. Changing it needs the "manage exclusions and exceptions" right (Administrators and the owner have it; any role can be given it, and it applies at once).
+- **What it blocks:** `crm_exception_blocked(tenant, phone, email)` and `ExceptionsService.isBlocked()` answer for the channels that open a NEW lead or deal from a stranger, email and telephony in phase 9. Web forms and chats do not ask it, and a reply on an existing email thread is still logged, as in Bitrix24. No channel exists yet, so nothing is blocked today; the test shows a listed address and number answering "blocked" in any spelling.
+- **Do not contact:** marking leads "do not contact" adds their phone numbers and emails to the list (remembering which lead did), and allowing contact again takes off only the entries that marking added, so a number someone listed by hand stays. Leads already marked were added by the migration.
+
+
 ### Phase 4. Quotes, invoices, products and documents (6.5 wk)
 
 | ID | What | Pri | Wk | Done when |
