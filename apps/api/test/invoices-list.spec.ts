@@ -110,7 +110,8 @@ describe('Quote and invoice lists', () => {
     expect(total).toBe(60);
     expect(new Set(seen).size).toBe(60);
     expect((await as(mia, () => invoices.list(ctx(mia), { type: 'invoice', search: 'Bulk ' }, { skip: 900, take: 25 }))).total).toBe(60);
-  });
+    // Sixty numbered invoices are made one at a time (the number series is locked), so this one is given more time on a busy machine.
+  }, 120_000);
 
   it('hands over many, deletes only quotes (an invoice is cancelled, never deleted), and keeps saved views', async () => {
     const q1 = await make(mia, 'quote', { name: 'Bulkq 1' });
