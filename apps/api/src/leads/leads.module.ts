@@ -8,7 +8,7 @@ import { TasksModule } from '../tasks/tasks.module.js';
 import { LeadStagesService } from './lead-stages.service.js';
 import { LeadStagesController } from './lead-stages.controller.js';
 import { LeadsController } from './leads.controller.js';
-import { LeadFormsController, PublicFormsController } from './lead-forms.controller.js';
+import { LeadFormsController } from './lead-forms.controller.js';
 import { InvoicesModule } from '../invoices/invoices.module.js';
 import { AssignmentRulesModule } from '../assignment-rules/assignment-rules.module.js';
 import { NotificationsModule } from '../collab/notifications.module.js';
@@ -17,6 +17,6 @@ import { NotificationsModule } from '../collab/notifications.module.js';
   imports: [DatabaseModule, AuthModule, InvoicesModule, AssignmentRulesModule, NotificationsModule, TasksModule],
   providers: [LeadsService, LeadConversionService, LeadStagesService, LeadTasksService],
   exports: [LeadsService],
-  controllers: [LeadsController, LeadStagesController, LeadFormsController, PublicFormsController],
+  controllers: [LeadsController, LeadStagesController, LeadFormsController],
 })
 export class LeadsModule {}

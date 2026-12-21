@@ -7,6 +7,7 @@ import { AppService } from './app.service.js';
 import { DatabaseModule } from './database/database.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { LeadsModule } from './leads/leads.module.js';
+import { WebFormsModule } from './web-forms/web-forms.module.js';
 import { CrmListsModule } from './crm-lists/crm-lists.module.js';
 import { CustomFieldsModule } from './custom-fields/custom-fields.module.js';
 import { FormLayoutsModule } from './form-layouts/form-layouts.module.js';
@@ -45,6 +46,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     DatabaseModule,
     AuthModule,
     LeadsModule,
+    WebFormsModule,
     CrmListsModule,
     CustomFieldsModule,
     FormLayoutsModule,
