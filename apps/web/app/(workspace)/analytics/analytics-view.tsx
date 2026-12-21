@@ -39,11 +39,11 @@ interface Dashboard {
   funnel: { leads: number; contacts: number; deals: number; invoices: number };
 }
 
-type Period = 'month' | 'last_month' | 'quarter' | 'fy' | 'custom';
-const istToday = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+export type Period = 'month' | 'last_month' | 'quarter' | 'fy' | 'custom';
+export const istToday = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 
 /** IST date range for a preset. Indian financial year runs April to March. */
-function presetRange(p: Period, today: string): { from: string; to: string } {
+export function presetRange(p: Period, today: string): { from: string; to: string } {
   const [y, m] = today.split('-').map(Number);
   const iso = (yy: number, mm: number, dd: number) => `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
   const lastDay = (yy: number, mm: number) => new Date(Date.UTC(yy, mm, 0)).getUTCDate();

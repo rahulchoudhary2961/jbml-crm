@@ -20,6 +20,7 @@ import { ContactsModule } from './contacts/contacts.module.js';
 import { ProductsModule } from './products/products.module.js';
 import { InvoicesModule } from './invoices/invoices.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
+import { ReportsModule } from './reports/reports.module.js';
 import { AssignmentRulesModule } from './assignment-rules/assignment-rules.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { TeamModule } from './team/team.module.js';
@@ -57,6 +58,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     ProductsModule,
     InvoicesModule,
     DashboardModule,
+    ReportsModule,
     AssignmentRulesModule,
     TasksModule,
     TeamModule,
