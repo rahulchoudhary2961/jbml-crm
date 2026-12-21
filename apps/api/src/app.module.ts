@@ -18,6 +18,7 @@ import { HistoryModule } from './history/history.module.js';
 import { DealsModule } from './deals/deals.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
 import { ProductsModule } from './products/products.module.js';
+import { RecordProductsModule } from './record-products/record-products.module.js';
 import { InvoicesModule } from './invoices/invoices.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
 import { ReportsModule } from './reports/reports.module.js';
@@ -56,6 +57,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     DealsModule,
     ContactsModule,
     ProductsModule,
+    RecordProductsModule,
     InvoicesModule,
     DashboardModule,
     ReportsModule,

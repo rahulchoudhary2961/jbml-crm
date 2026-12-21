@@ -23,6 +23,7 @@ export const RIGHTS = {
   sales_plan: 'Set the sales plan',
   history: 'See the full change history',
   stage_totals: 'See stage totals',
+  purchase_price: "See and set the products' purchase price",
 } as const;
 export type Right = keyof typeof RIGHTS;
 

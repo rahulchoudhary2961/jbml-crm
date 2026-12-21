@@ -7,6 +7,7 @@ import { emailNorms, phoneNorms, type Point } from '../common/contact-points.js'
 import { hasRight, requireCan, withCompanyWide, requirePipelineAdd } from '../common/access.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { missingRequired, requiredMessage } from '../deals/deals.service.js';
+import { moveLinesToDeal } from '../record-products/record-products.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -34,7 +35,7 @@ export type ConvertInput = {
 };
 
 const LEAD_FIELDS = `id, name, email, phone, phone_normalized, email_lower, status, gstin, owner_id, source, notes,
-                     company_name, title, website, city, state_code, expected_value, contact_id, company_id,
+                     company_name, title, website, city, state_code, expected_value, expected_value_manual, contact_id, company_id,
                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom`;
 
 function splitName(name: string): { first_name: string; last_name: string | null } {
@@ -319,6 +320,8 @@ export class LeadConversionService {
             `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, new_value, user_id, body) VALUES ($1, $2, $3, $4, $5, $6)`,
             [ctx.tenantId, deal!.id, type, newValue, ctx.userId ?? null, body]
           );
+        // The lead's product lines (CRM-09) move to the deal; the lead keeps none. The deal's amount is their total unless it was typed.
+        await moveLinesToDeal(client, leadId, deal!.id, lead.expected_value_manual === true, data.deal_value_in_paise !== undefined && data.deal_value_in_paise !== null, ctx as { tenantId: string; userId?: string });
         // Every deal's timeline starts with how it came to be (CRM-06, CRM-07).
         await log('created', `Converted from lead ${lead.name}${lead.source ? ` (source: ${lead.source})` : ''}`, name);
         if (lead.notes) await log('note', `Notes from the lead:\n${lead.notes}`);

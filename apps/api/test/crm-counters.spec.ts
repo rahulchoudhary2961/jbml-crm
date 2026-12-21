@@ -144,10 +144,10 @@ describe('Counters and focus', () => {
     await expect(settings.save(ctx(ann), { planned_window_minutes: 1.5 })).rejects.toThrow(/from 1 to 1440/);
     await expect(settings.save(ctx(ann), {})).rejects.toThrow(/Nothing to change/);
     await expect(settings.save(ctx(raj), { planned_window_minutes: 60 })).rejects.toThrow(/permission/);
-    expect(await settings.save(ctx(ann), { planned_window_minutes: 60 })).toEqual({ repeat_sales: true, planned_window_minutes: 60, crm_mode: 'classic' });
+    expect(await settings.save(ctx(ann), { planned_window_minutes: 60 })).toEqual({ repeat_sales: true, planned_window_minutes: 60, crm_mode: 'classic', allow_free_product_lines: true });
     expect(await names(raj, { counter: 'current' })).toContain('Half hour');
     // The other setting is untouched by saving one.
-    expect(await settings.save(ctx(ann), { repeat_sales: false })).toEqual({ repeat_sales: false, planned_window_minutes: 60, crm_mode: 'classic' });
+    expect(await settings.save(ctx(ann), { repeat_sales: false })).toEqual({ repeat_sales: false, planned_window_minutes: 60, crm_mode: 'classic', allow_free_product_lines: true });
     await settings.save(ctx(ann), { planned_window_minutes: 15, repeat_sales: true });
     expect(await names(raj, { counter: 'current' })).not.toContain('Half hour');
   });

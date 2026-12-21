@@ -4,6 +4,7 @@ import { LeadStagesService, leadRequiredMessage, missingLeadFields } from './lea
 import { BUCKET, calendarDay, cleanQuery, COUNTER_SQL, DUPLICATE_SQL, LEAD_COUNTERS, LEAD_TABS, orderSql, tabSql, whereSql } from './lead-query.js';
 import { normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 import { cleanStateCode } from '../common/gst.js';
+import { refreshTotals } from '../record-products/record-products.service.js';
 import { cleanPoints, mergePoints, type Point } from '../common/contact-points.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
@@ -556,6 +557,9 @@ export class LeadsService {
       if ('status' in fill) sets.push(`status_updated_at = now()`);
       // The kept lead may take an owner from a merged one, so this runs company-wide (it was locked above under the person's scope).
       if (sets.length) await withCompanyWide(client, () => client.query(`UPDATE leads SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, vals));
+      // Product lines (CRM-09) move to the kept lead too.
+      await withCompanyWide(client, () => client.query(`UPDATE record_products SET lead_id = $1 WHERE lead_id = ANY($2::uuid[])`, [keepId, others]));
+      await refreshTotals(client, 'leads', keepId, ctx);
 
       await client.query(
         `UPDATE tasks SET related_id = $1, updated_at = now() WHERE related_type = 'lead' AND related_id = ANY($2::uuid[])`,
