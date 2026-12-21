@@ -42,7 +42,7 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
     void load();
   }, [load]);
 
-  const rows = data ? [...data.stages.map((s) => ({ key: s.id, name: s.name, count: s.count, value: s.value_in_paise, tone: 'stage' as const })), { key: 'won', name: 'Won', count: data.won.count, value: data.won.value_in_paise, tone: 'won' as const }, { key: 'lost', name: 'Lost', count: data.lost.count, value: data.lost.value_in_paise, tone: 'lost' as const }] : [];
+  const rows = data ? [...data.stages.map((s) => ({ key: s.id, name: s.name, count: s.count, value: s.value_in_paise, tone: 'stage' as const })), { key: 'won', name: 'Closed won', count: data.won.count, value: data.won.value_in_paise, tone: 'won' as const }, { key: 'lost', name: 'Closed lost', count: data.lost.count, value: data.lost.value_in_paise, tone: 'lost' as const }] : [];
   const top = Math.max(1, ...rows.map((r) => r.count));
   const first = data?.stages[0]?.count ?? 0;
   const empty = data && rows.every((r) => r.count === 0);
@@ -120,7 +120,7 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
           </table>
           <p className="mt-3 text-sm text-ink-500">
             {mode === 'conversion' && data.won.count + data.lost.count > 0 && `Win rate ${pct(data.won.count, data.won.count + data.lost.count)} · `}
-            Won and Lost use their own colours and names, so they can be read without colour.
+            Closed won and closed lost count records, not stages.
           </p>
         </section>
       )}

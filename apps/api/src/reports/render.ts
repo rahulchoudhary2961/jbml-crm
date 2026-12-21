@@ -28,8 +28,8 @@ export function funnelHtml(f: Funnel, heading: string): string {
   const head = ['Stage', 'Records', ...(money ? ['Value'] : [])];
   const rows: (string | number)[][] = [
     ...f.stages.map((s) => [s.name, s.count, ...(money ? [rupees(s.value_in_paise)] : [])]),
-    ['Won', f.won.count, ...(money ? [rupees(f.won.value_in_paise)] : [])],
-    ['Lost', f.lost.count, ...(money ? [rupees(f.lost.value_in_paise)] : [])],
+    ['Closed won', f.won.count, ...(money ? [rupees(f.won.value_in_paise)] : [])],
+    ['Closed lost', f.lost.count, ...(money ? [rupees(f.lost.value_in_paise)] : [])],
   ];
   return section(`${heading}${f.pipeline ? ` · ${f.pipeline.name}` : ''}`, table(head, rows));
 }
