@@ -320,3 +320,15 @@ describe('Documents from templates', () => {
     expect((await as(zed, () => docs.templates(ctx(zed, other)), other)).templates.some((x) => x.key === t.id)).toBe(false);
   });
 });
+
+describe('PDF layout', () => {
+  it('runs over to more pages when there are many lines, and still opens', async () => {
+    const { renderPdf } = await import('../src/documents/render-pdf.js');
+    const d = sample({
+      lines: Array.from({ length: 90 }, (_, i) => ({ description: `Line number ${i + 1} with a rather long description that wraps onto a second line in the table`, hsn: '9983', quantity: 1, unit: null, rate: 100, gstRate: 18, amount: 100 })),
+    });
+    const pdf = await renderPdf('# Many\n[[items_table]]\n[[gst_summary]]\nEnd', d, {});
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect((pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length).toBeGreaterThan(2);
+  });
+});

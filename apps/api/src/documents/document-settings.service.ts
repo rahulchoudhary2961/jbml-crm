@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { cleanBody, cleanLine } from '../email-templates/merge.js';
+import { BUILTIN } from './builtin-templates.js';
 import { recordKind } from './documents.service.js';
 import { docxFields, openDocx } from './docx-fill.js';
 import { imageType } from './raw-body.js';
@@ -40,7 +41,8 @@ export class DocumentSettingsService {
       [],
       ctx
     );
-    return { templates: r.rows.map(({ docx_file_id, ...t }) => ({ ...t, has_docx: !!docx_file_id })), max_templates: MAX_TEMPLATES };
+    const builtins = BUILTIN.map((b) => ({ key: b.key, name: b.name, record_type: b.recordType, body: b.body, bank_mode: b.bankMode, print_company: b.printCompany, print_logo: b.printLogo, print_stamp: b.printStamp, print_signature: b.printSignature, print_qr: b.printQr }));
+    return { templates: r.rows.map(({ docx_file_id, ...t }) => ({ ...t, has_docx: !!docx_file_id })), builtins, max_templates: MAX_TEMPLATES };
   }
 
   private async clean(ctx: Ctx, b: Record<string, unknown>, existing?: Record<string, any>) {

@@ -16,6 +16,7 @@ import { stageTone } from '@/components/crm/StageColor';
 import { InvoiceBoard, InvoiceDeadlines } from './invoice-views';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
+import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
@@ -488,6 +489,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
   const [pay, setPay] = useState<{ amount: string; method: string; ref: string; date: string } | null>(null);
   const [origin] = useState(() => (typeof window === 'undefined' ? '' : window.location.origin));
+  const [docTick, setDocTick] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -749,8 +751,9 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         <textarea className="min-h-12 rounded-md border border-line bg-surface px-3 py-2 text-base" disabled={locked} defaultValue={inv.terms_conditions ?? ''} key={`t-${inv.terms_conditions}`} onBlur={(e) => (e.target.value || null) !== inv.terms_conditions && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { terms_conditions: e.target.value } }))} />
       </Labeled>
 
+      <DocumentsPanel type={inv.invoice_type} id={inv.id} onChanged={() => setDocTick((n) => n + 1)} />
       <Activities type="invoice" id={inv.id} canEdit={!locked && can(access, isQuote ? 'quote' : 'invoice', 'edit')} />
-      <RecordTimeline type="invoice" id={inv.id} canEdit={can(access, isQuote ? 'quote' : 'invoice', 'edit')} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}`} />
+      <RecordTimeline type="invoice" id={inv.id} canEdit={can(access, isQuote ? 'quote' : 'invoice', 'edit')} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}-${docTick}`} />
 
       {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
       <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3">
