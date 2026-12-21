@@ -1,0 +1,119 @@
+'use client';
+
+import { useState } from 'react';
+import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
+import { api } from '@/lib/api';
+import { parseRupees } from '@/lib/deals';
+import { istTomorrow, type RecurringDeal } from '@/lib/recurring';
+import type { Person } from '@/lib/tasks';
+
+/**
+ * Makes a deal recurring (from a deal page) or changes a schedule (from the recurring list). A deal is made on its date at
+ * 00:00 India time; a schedule that starts in the past begins from today.
+ */
+export function RecurringDialog({
+  dealId,
+  template,
+  people,
+  onClose,
+  onSaved,
+}: {
+  dealId?: string;
+  template?: RecurringDeal;
+  people: Person[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [every, setEvery] = useState(String(template?.every ?? 1));
+  const [unit, setUnit] = useState<string>(template?.unit ?? 'months');
+  const [start, setStart] = useState(template?.start_date ?? istTomorrow());
+  const [endKind, setEndKind] = useState<string>(template?.end_kind ?? 'never');
+  const [maxRuns, setMaxRuns] = useState(String(template?.max_runs ?? 12));
+  const [endDate, setEndDate] = useState(template?.end_date ?? '');
+  const [name, setName] = useState(template?.name ?? '');
+  const [value, setValue] = useState(template?.value ? String(template.value / 100) : '');
+  const [owner, setOwner] = useState(template?.owner_id ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    const schedule = {
+      every: Number(every),
+      unit,
+      start_date: start,
+      end_kind: endKind,
+      ...(endKind === 'after' ? { max_runs: Number(maxRuns) } : {}),
+      ...(endKind === 'on' ? { end_date: endDate } : {}),
+    };
+    setBusy(true);
+    setError('');
+    try {
+      if (template) {
+        const paise = parseRupees(value);
+        if (value && paise === null) throw new Error('Enter the value in rupees');
+        await api(`/recurring-deals/${template.id}`, { method: 'PATCH', body: { ...schedule, name, value: paise, owner_id: owner || null } });
+      } else {
+        await api('/recurring-deals', { method: 'POST', body: { deal_id: dealId, ...schedule } });
+      }
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={template ? 'Change recurring deal' : 'Make this deal recurring'} onClose={onClose}>
+      <form onSubmit={save} className="flex flex-col gap-3">
+        {!template && <p className="text-base text-ink-500">A new deal is made from this one&apos;s current details on each date. You can change the details later.</p>}
+        {template && (
+          <>
+            <Labeled label="Deal name"><input className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} required /></Labeled>
+            <div className="grid grid-cols-2 gap-3">
+              <Labeled label="Value (₹)"><input inputMode="decimal" className={fieldClass} value={value} onChange={(e) => setValue(e.target.value)} /></Labeled>
+              <Labeled label="Owner">
+                <select className={fieldClass} value={owner} onChange={(e) => setOwner(e.target.value)}>
+                  <option value="">Nobody</option>
+                  {people.filter((p) => p.status !== 'deactivated' || p.id === template.owner_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </Labeled>
+            </div>
+          </>
+        )}
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-sm font-medium text-ink-700">Repeat every</legend>
+          <div className="flex gap-2">
+            <input aria-label="Number" type="number" min={1} max={365} className={`${fieldBase} w-24`} value={every} onChange={(e) => setEvery(e.target.value)} required />
+            <select aria-label="Unit" className={fieldClass} value={unit} onChange={(e) => setUnit(e.target.value)}>
+              <option value="days">days</option>
+              <option value="weeks">weeks</option>
+              <option value="months">months</option>
+            </select>
+          </div>
+        </fieldset>
+        <Labeled label="First deal on"><input type="date" className={fieldClass} value={start} onChange={(e) => setStart(e.target.value)} required /></Labeled>
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-sm font-medium text-ink-700">Stop</legend>
+          <label className="flex items-center gap-2 text-base"><input type="radio" name="end" checked={endKind === 'never'} onChange={() => setEndKind('never')} /> Never</label>
+          <label className="flex items-center gap-2 text-base">
+            <input type="radio" name="end" checked={endKind === 'after'} onChange={() => setEndKind('after')} /> After
+            <input aria-label="Number of deals" type="number" min={1} max={1000} disabled={endKind !== 'after'} className={`${fieldBase} w-24`} value={maxRuns} onChange={(e) => setMaxRuns(e.target.value)} /> deals
+          </label>
+          <label className="flex items-center gap-2 text-base">
+            <input type="radio" name="end" checked={endKind === 'on'} onChange={() => setEndKind('on')} /> On
+            <input aria-label="End date" type="date" disabled={endKind !== 'on'} className={`${fieldBase} w-44`} value={endDate} onChange={(e) => setEndDate(e.target.value)} required={endKind === 'on'} />
+          </label>
+        </fieldset>
+        <p className="text-sm text-ink-500">Dates are India dates. A deal is made at the start of its day. A month with no matching day (31st) uses its last day.</p>
+        {error && <p role="alert" className="rounded-md border border-danger-line bg-danger-faint p-2 text-base text-danger-strong">{error}</p>}
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" disabled={busy}>{template ? 'Save' : 'Make recurring'}</Button>
+          <Button type="button" onClick={onClose}>Cancel</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
