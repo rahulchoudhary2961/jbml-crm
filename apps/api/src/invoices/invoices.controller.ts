@@ -16,6 +16,20 @@ export class InvoicesController {
     return this.invoices.list({ tenantId: req.tenantId, userId: req.userId }, filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 50 : 50 });
   }
 
+  /** The board: every stage with its first cards and its total (CRM-39). */
+  @Get('board')
+  async board(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { take, ...filters } = query;
+    return this.invoices.board({ tenantId: req.tenantId, userId: req.userId }, filters, take ? parseInt(take) || 25 : 25);
+  }
+
+  /** The deadline view: documents in work by their due or valid-until date (CRM-39). */
+  @Get('deadlines')
+  async deadlines(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    const { take, ...filters } = query;
+    return this.invoices.deadlines({ tenantId: req.tenantId, userId: req.userId }, filters, take ? parseInt(take) || 25 : 25);
+  }
+
   /** Hand over many, or delete quotes (CRM-34). */
   @Post('bulk')
   async bulk(@NestRequest() req: any, @Body() body: any) {
@@ -83,6 +97,12 @@ export class InvoicesController {
   @Delete(':id/line-items/:itemId')
   async deleteLineItem(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string) {
     return this.invoices.deleteLineItem(req.tenantId, id, itemId);
+  }
+
+  /** Move to a stage (CRM-39). */
+  @Put(':id/stage')
+  async moveStage(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.invoices.moveToStage({ tenantId: req.tenantId, userId: req.userId }, id, body?.stage_id);
   }
 
   @Put(':id/status')

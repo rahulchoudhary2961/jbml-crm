@@ -7,14 +7,18 @@ import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
-import { cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
+import { DEADLINE, DEADLINE_BUCKETS, cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
 
 export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue', 'cancelled'] as const;
 
 const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
   i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
-  i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom, i.owner_id,
+  i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom, i.owner_id, i.stage_id,
   (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at`;
+
+/** The stage a document sits in, for lists and cards (CRM-39). */
+const STAGE_COLUMNS = `ds.name AS stage_name, ds.color AS stage_color, ds.semantic AS stage_semantic`;
+const CAN_EDIT = (a: string) => `(${canEditSql('invoices', a)} AND ${a}.status <> 'cancelled' AND NOT (${a}.invoice_type = 'invoice' AND ${a}.paid_amount_in_paise > 0))`;
 
 function cleanDate(v: unknown, what: string): string | null {
   if (v === null || v === undefined || v === '') return null;
@@ -31,6 +35,10 @@ function cleanState(v: unknown): string | null {
 export interface NewInvoice {
   deal_id?: string;
   contact_id?: string;
+  /** Bill the company when no contact is given: its name, address, GSTIN and state (CRM-39). */
+  company_id?: string;
+  /** With a deal: copy it onto the document as a line (its name and value). On unless false (CRM-39). */
+  from_deal?: boolean;
   invoice_type: 'quote' | 'invoice';
   invoice_date?: string;
   due_date?: string;
@@ -107,8 +115,8 @@ export class InvoicesService {
     const skip = Math.max(paging.skip ?? 0, 0);
     const params: unknown[] = [];
     const where = invoiceWhere(q, params, defs);
-    const from = `invoices i LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = i.owner_id`;
-    const rows = await this.db.query(`SELECT ${LIST_COLUMNS}, (${canEditSql('invoices', 'i')} AND i.status <> 'cancelled' AND NOT (i.invoice_type = 'invoice' AND i.paid_amount_in_paise > 0)) AS can_edit, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${invoiceOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
+    const from = `invoices i LEFT JOIN (SELECT id, lower(COALESCE(full_name, email)) AS owner_sort FROM tenant_members()) om ON om.id = i.owner_id LEFT JOIN document_stages ds ON ds.id = i.stage_id`;
+    const rows = await this.db.query(`SELECT ${LIST_COLUMNS}, ${STAGE_COLUMNS}, ${CAN_EDIT('i')} AS can_edit, count(*) OVER ()::int AS full_count FROM ${from} WHERE ${where} ORDER BY ${invoiceOrder(q, defs)} LIMIT ${take} OFFSET ${skip}`, params, ctx);
     let total: number = rows.rows[0]?.full_count ?? 0;
     if (rows.rows.length === 0 && skip > 0) {
       const p2: unknown[] = [];
@@ -134,6 +142,107 @@ export class InvoicesService {
       ).rows[0];
     }
     return { invoices: rows.rows.map(({ full_count: _c, ...i }) => i), total, all_count: all, stats };
+  }
+
+  /**
+   * The board (CRM-39): every stage of this kind of document with its first `take` cards and its real count and ₹ total, in one query,
+   * under the list's own filters. A stage with no documents still has its column.
+   */
+  async board(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, take = 25) {
+    const typeText = typeof raw?.type === 'string' ? raw.type : 'invoice';
+    const defs = (await this.cf.defs(ctx.tenantId, typeText === 'quote' ? 'quote' : 'invoice')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanInvoiceQuery({ ...raw, stage: undefined, bucket: undefined }, defs);
+    const n = Math.min(Math.max(Math.floor(take) || 25, 1), 200);
+    const params: unknown[] = [];
+    const where = invoiceWhere(q, params, defs);
+    const [stages, cards] = await Promise.all([
+      this.db.query(`SELECT id, code, name, position, semantic, status, color, is_system FROM document_stages WHERE kind = $1 ORDER BY position`, [q.type], ctx),
+      this.db.query(
+        `SELECT x.* FROM (
+           SELECT ${LIST_COLUMNS}, ${STAGE_COLUMNS}, ${CAN_EDIT('i')} AS can_edit,
+                  row_number() OVER (PARTITION BY i.stage_id ORDER BY i.invoice_date DESC, i.created_at DESC, i.id DESC) AS rn,
+                  count(*) OVER (PARTITION BY i.stage_id)::int AS stage_total,
+                  sum(i.total_in_paise) OVER (PARTITION BY i.stage_id)::bigint AS stage_value
+             FROM invoices i LEFT JOIN document_stages ds ON ds.id = i.stage_id WHERE ${where}
+         ) x WHERE x.rn <= ${n} ORDER BY x.stage_id, x.rn`,
+        params,
+        ctx
+      ),
+    ]);
+    const byStage = new Map<string, { total: number; value: number; invoices: Record<string, unknown>[] }>();
+    for (const { rn: _rn, stage_total, stage_value, ...card } of cards.rows) {
+      const s = byStage.get(card.stage_id as string) ?? { total: stage_total as number, value: Number(stage_value), invoices: [] };
+      s.invoices.push(card);
+      byStage.set(card.stage_id as string, s);
+    }
+    return { stages: stages.rows.map((s) => ({ ...s, total: byStage.get(s.id)?.total ?? 0, value: byStage.get(s.id)?.value ?? 0, invoices: byStage.get(s.id)?.invoices ?? [] })) };
+  }
+
+  /**
+   * The deadline view (CRM-39): documents still in work in columns by their date in India time, like the lead Activities view: an invoice by its
+   * due date, a quote by its valid-until date. Documents without that date are in the last column.
+   */
+  async deadlines(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, take = 25) {
+    const typeText = typeof raw?.type === 'string' ? raw.type : 'invoice';
+    const defs = (await this.cf.defs(ctx.tenantId, typeText === 'quote' ? 'quote' : 'invoice')).filter((d) => canSee(d, ctx.userId));
+    const q = cleanInvoiceQuery({ ...raw, bucket: undefined }, defs);
+    const n = Math.min(Math.max(Math.floor(take) || 25, 1), 200);
+    const params: unknown[] = [];
+    const where = invoiceWhere(q, params, defs);
+    const r = await this.db.query(
+      `SELECT x.* FROM (
+         SELECT ${LIST_COLUMNS}, ${STAGE_COLUMNS}, ${CAN_EDIT('i')} AS can_edit, ${DEADLINE.expr} AS deadline_bucket,
+                row_number() OVER (PARTITION BY ${DEADLINE.expr} ORDER BY i.due_date ASC NULLS LAST, i.id ASC) AS rn,
+                count(*) OVER (PARTITION BY ${DEADLINE.expr})::int AS bucket_total,
+                sum(i.total_in_paise - i.paid_amount_in_paise) OVER (PARTITION BY ${DEADLINE.expr})::bigint AS bucket_value
+           FROM invoices i LEFT JOIN document_stages ds ON ds.id = i.stage_id WHERE ${where}
+       ) x WHERE x.deadline_bucket IS NOT NULL AND x.rn <= ${n} ORDER BY x.deadline_bucket, x.rn`,
+      params,
+      ctx
+    );
+    const columns: Record<string, { total: number; value: number; invoices: Record<string, unknown>[] }> = Object.fromEntries(DEADLINE_BUCKETS.map((b) => [b, { total: 0, value: 0, invoices: [] }]));
+    for (const { rn: _rn, bucket_total, bucket_value, ...card } of r.rows) {
+      const col = columns[card.deadline_bucket as string];
+      col.total = bucket_total as number;
+      col.value = Number(bucket_value);
+      col.invoices.push(card);
+    }
+    return { columns };
+  }
+
+  /**
+   * Moves a document to a stage (CRM-39), from the board or the list. The stage sets the status through the database's trigger; the rules
+   * the status flow has still hold: a cancelled invoice keeps its number and stays cancelled, a paid invoice stays paid, an invoice becomes
+   * paid only by recording its payments and is cancelled only while it has none, and a quote that already has an invoice stays accepted.
+   */
+  async moveToStage(ctx: { tenantId: string; userId: string }, invoiceId: string, stageId: unknown) {
+    if (typeof stageId !== 'string' || !/^[0-9a-f-]{36}$/i.test(stageId)) throw new BadRequestException('Choose a stage');
+    await this.db.transaction(async (client) => {
+      const inv = (await client.query(`SELECT id, status, stage_id, invoice_type, payment_status, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId])).rows[0];
+      if (!inv) await refuseEdit(client, 'invoices', invoiceId, inv?.invoice_type === 'quote' ? 'quote' : 'invoice');
+      const st = (await client.query(`SELECT id, name, kind, semantic, status FROM document_stages WHERE id = $1`, [stageId])).rows[0];
+      if (!st || st.kind !== inv.invoice_type) throw new BadRequestException(`That is not a ${inv.invoice_type} stage`);
+      if (inv.stage_id === st.id) return;
+      if (inv.invoice_type === 'invoice') {
+        if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled. Its number stays used, so it cannot be moved');
+        if (inv.status === 'paid' || inv.payment_status === 'paid') throw new BadRequestException('A paid invoice stays paid');
+        if (st.semantic === 'won') throw new BadRequestException('An invoice becomes paid when its payments are recorded. Record the payment instead');
+        if (st.semantic === 'lost' && Number(inv.paid_amount_in_paise) > 0) throw new BadRequestException('An invoice with payments cannot be cancelled');
+      } else if (inv.status === 'accepted' && st.semantic !== 'won') {
+        const has = await client.query(`SELECT 1 FROM invoices WHERE source_quote_id = $1 AND status <> 'cancelled'`, [invoiceId]);
+        if (has.rows.length) throw new BadRequestException('This quote already has an invoice, so it stays accepted');
+      }
+      const before = (await client.query(`SELECT name FROM document_stages WHERE id = $1`, [inv.stage_id])).rows[0]?.name as string | undefined;
+      const r = await client.query(`UPDATE invoices SET stage_id = $2, updated_at = now() WHERE id = $1 RETURNING status`, [invoiceId, st.id]);
+      // A move between stages that stand for the same status leaves no status line in the history; write the stage line.
+      if (r.rows[0].status === inv.status) {
+        await client.query(
+          `INSERT INTO crm_history (tenant_id, invoice_id, kind, field, old_value, new_value, user_id) VALUES ($1, $2, 'status_change', 'Stage', $3, $4, $5)`,
+          [ctx.tenantId, invoiceId, before ?? null, st.name, ctx.userId]
+        );
+      }
+    }, ctx);
+    return this.getInvoice(ctx.tenantId, invoiceId);
   }
 
   async idsMatching(ctx: { tenantId: string; userId: string }, filter: Record<string, unknown>): Promise<string[]> {
@@ -189,6 +298,14 @@ export class InvoicesService {
     };
   }
 
+  /** Who the document is for when only a company is known: its name, billing address, GSTIN and state. */
+  private async billToCompany(client: PoolClient, companyId: string) {
+    const r = await client.query(`SELECT name, gstin, billing_address, state_code FROM companies WHERE id = $1`, [companyId]);
+    if (r.rows.length === 0) throw new BadRequestException('That company does not exist');
+    const c = r.rows[0];
+    return { name: c.name as string, address: c.billing_address as string | null, gstin: c.gstin as string | null, phone: null, email: null, state: c.state_code as string | null };
+  }
+
   async createInvoice(tenantId: string, data: NewInvoice, userId?: string) {
     const id = await this.db.transaction((client) => this.insertInvoice(client, tenantId, data, userId), { tenantId });
     return asSystem(() => this.getInvoice(tenantId, id));
@@ -207,10 +324,14 @@ export class InvoicesService {
       throw new BadRequestException('That deal does not exist');
     }
     let contactId = data.contact_id || null;
+    let companyId = data.company_id || null;
     if (!contactId && data.deal_id) {
-      contactId = (await client.query(`SELECT contact_id FROM deals WHERE id = $1`, [data.deal_id])).rows[0]?.contact_id ?? null;
+      const d = (await client.query(`SELECT contact_id, company_id FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
+      contactId = d?.contact_id ?? null;
+      companyId = companyId ?? d?.company_id ?? null;
     }
-    const bill = await this.billTo(client, contactId);
+    // A contact brings their company; with no contact, a company is billed directly (CRM-39).
+    const bill = !contactId && companyId ? await this.billToCompany(client, companyId) : await this.billTo(client, contactId);
     const tenant = (await client.query(`SELECT state, invoice_terms FROM tenants WHERE id = $1`, [tenantId])).rows[0];
     const place = cleanState(data.place_of_supply) ?? bill?.state ?? tenant?.state ?? null;
     const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
@@ -229,7 +350,29 @@ export class InvoicesService {
         JSON.stringify(customClean.custom),
       ]
     ));
-    return r.rows[0].id as string;
+    const id = r.rows[0].id as string;
+    if (data.deal_id) await this.fromDeal(client, tenantId, id, data, number, userId);
+    return id;
+  }
+
+  /**
+   * A document made from a deal carries the deal's content (CRM-39) and shows on the deal's timeline as "Quote Q/... created".
+   * Deals hold no product lines yet, so the deal's name becomes one line with its value; when deals get products, this is where they are copied.
+   */
+  private async fromDeal(client: PoolClient, tenantId: string, id: string, data: NewInvoice, number: string, userId?: string) {
+    if (data.from_deal !== false) {
+      const deal = (await client.query(`SELECT name, value FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
+      await client.query(
+        `INSERT INTO invoice_line_items (invoice_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, position)
+         VALUES ($1, $2, 1, $3, 18, $3, 0)`,
+        [id, String(deal.name as string).slice(0, 255), Number(deal.value ?? 0)]
+      );
+      await this.recalculate(client, tenantId, id);
+    }
+    await client.query(
+      `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, user_id, body) VALUES ($1, $2, 'activity', $3, $4)`,
+      [tenantId, data.deal_id, userId ?? null, `${data.invoice_type === 'quote' ? 'Quote' : 'Invoice'} ${number} created`]
+    );
   }
 
   private async editable(client: PoolClient, invoiceId: string) {
@@ -385,8 +528,8 @@ export class InvoicesService {
   async getInvoice(tenantId: string, invoiceId: string) {
     const result = await this.db.query(
       `SELECT i.*, (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at,
-              d.name AS deal_name
-       FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id WHERE i.id = $1`,
+              d.name AS deal_name, ${STAGE_COLUMNS}
+       FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id LEFT JOIN document_stages ds ON ds.id = i.stage_id WHERE i.id = $1`,
       [invoiceId],
       { tenantId }
     );
@@ -449,6 +592,7 @@ export class InvoicesService {
         invoice_type: 'invoice',
         contact_id: quote.contact_id ?? undefined,
         deal_id: quote.deal_id ?? undefined,
+        from_deal: false,
         place_of_supply: quote.place_of_supply ?? undefined,
         notes: quote.notes ?? undefined,
         terms_conditions: quote.terms_conditions ?? undefined,

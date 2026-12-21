@@ -11,7 +11,9 @@ import { api } from '@/lib/api';
 import { downloadExport, waNumber } from '@/lib/csv';
 import { formatDay, parseRupees, rupees } from '@/lib/deals';
 import { formatCompactINR } from '@/lib/format';
-import { GST_SLABS, PAYMENT_METHODS, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type Invoice, type InvoiceSummary } from '@/lib/invoices';
+import { GST_SLABS, PAYMENT_METHODS, SEMANTIC_TONE, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type DocumentStage, type Invoice, type InvoiceSummary } from '@/lib/invoices';
+import { stageTone } from '@/components/crm/StageColor';
+import { InvoiceBoard, InvoiceDeadlines } from './invoice-views';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { Activities } from '@/components/crm/Activities';
@@ -29,6 +31,9 @@ interface Product {
   unit: string | null;
 }
 type Tab = 'invoice' | 'quote';
+/** The list, the board by stage, and the deadline view (saved views call it "activities"). */
+type Layout = 'list' | 'board' | 'activities';
+const LAYOUT_LABEL: Record<Layout, string> = { list: 'List', board: 'Board', activities: 'Deadlines' };
 
 const PAGE = 50;
 /** The most documents one export takes: a page at a time, up to here. */
@@ -70,6 +75,8 @@ export function InvoicesView() {
   const [sort, setSort] = useState('date');
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(0);
+  const [layout, setLayout] = useState<Layout>('list');
+  const [stages, setStages] = useState<DocumentStage[]>([]);
   const [team, setTeam] = useState<Person[]>([]);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [allMatching, setAllMatching] = useState(false);
@@ -84,7 +91,9 @@ export function InvoicesView() {
   const filterQs = useMemo(() => {
     const qs = new URLSearchParams({ type: tab });
     if (query.trim()) qs.set('search', query.trim());
-    if (status !== 'any') qs.set('status', status);
+    // "Not paid" and "Overdue" are filters; anything else is one of this company's stages (a saved view may still hold a plain status, which is a stage's code too).
+    if (status === 'unpaid' || status === 'overdue') qs.set('status', status);
+    else if (status !== 'any') qs.set('stage', status);
     if (owner !== 'any') qs.set('owner', owner);
     if (!(sort === 'date' && dir === 'desc')) {
       qs.set('sort', sort);
@@ -92,6 +101,13 @@ export function InvoicesView() {
     }
     return qs.toString();
   }, [tab, query, status, owner, sort, dir]);
+  /** The same filters without a sort, for the board and the deadline view, which order their own columns. */
+  const viewQs = useMemo(() => {
+    const qs = new URLSearchParams(filterQs);
+    qs.delete('sort');
+    qs.delete('dir');
+    return qs.toString();
+  }, [filterQs]);
 
   const load = useCallback(async () => {
     try {
@@ -109,6 +125,10 @@ export function InvoicesView() {
     void load();
   }, [load]);
   useEffect(() => {
+    // This kind of document's stages, for the filter and the editor.
+    api<{ stages: DocumentStage[] }>(`/document-stages?kind=${tab}`).then((d) => setStages(d.stages)).catch(() => {});
+  }, [tab, data]);
+  useEffect(() => {
     api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {});
   }, []);
   useEffect(() => {
@@ -118,7 +138,7 @@ export function InvoicesView() {
   }, [filterQs, page]);
 
   const create = useCallback(
-    async (type: Tab, link: { contact_id?: string; deal_id?: string } = {}) => {
+    async (type: Tab, link: { contact_id?: string; deal_id?: string; company_id?: string } = {}) => {
       // A double click must not use up two invoice numbers.
       if (creating.current) return;
       creating.current = true;
@@ -142,7 +162,7 @@ export function InvoicesView() {
     const kind = params.get('new');
     if (created.current || (kind !== 'quote' && kind !== 'invoice')) return;
     created.current = true;
-    void create(kind, { contact_id: params.get('contact') ?? undefined, deal_id: params.get('deal') ?? undefined }).then(() => router.replace('/invoices'));
+    void create(kind, { contact_id: params.get('contact') ?? undefined, deal_id: params.get('deal') ?? undefined, company_id: params.get('company') ?? undefined }).then(() => router.replace('/invoices'));
   }, [params, create, router]);
 
   const rows = data?.invoices ?? [];
@@ -195,6 +215,7 @@ export function InvoicesView() {
     setQuery(f.search ?? '');
     setStatus(f.status ?? 'any');
     setOwner(f.owner ?? 'any');
+    setLayout(v?.layout === 'board' || v?.layout === 'activities' ? v.layout : 'list');
     setSort(f.sort || 'date');
     setDir(f.dir === 'asc' ? 'asc' : f.sort && f.dir !== 'desc' ? 'asc' : 'desc');
     setPage(0);
@@ -272,18 +293,31 @@ export function InvoicesView() {
           <SavedViewsBar
             key={tab}
             entity={tab === 'quote' ? 'quotes' : 'invoices'}
-            current={{ filters: { search: query, status, owner, sort: sort === 'date' && dir === 'desc' ? '' : sort, dir: sort === 'date' && dir === 'desc' ? '' : dir }, columns: [], layout: 'list' }}
+            current={{ filters: { search: query, status, owner, sort: sort === 'date' && dir === 'desc' ? '' : sort, dir: sort === 'date' && dir === 'desc' ? '' : dir }, columns: [], layout }}
             columns={[]}
             noColumns
             onApply={applyView}
             onColumns={() => undefined}
           />
+          <div role="group" aria-label="Layout" className="flex">
+            {(['list', 'board', 'activities'] as const).map((l, i, all) => (
+              <button
+                key={l}
+                type="button"
+                aria-pressed={layout === l}
+                onClick={() => { setLayout(l); setTicked(new Set()); }}
+                className={cn('h-9 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : i === all.length - 1 ? '-ml-px rounded-r' : '-ml-px', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
+              >
+                {LAYOUT_LABEL[l]}
+              </button>
+            ))}
+          </div>
           <input type="search" aria-label="Search" placeholder="Search number or customer" className={cn(fieldBase, 'w-64')} value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
-          <select aria-label="Status" className={cn(fieldBase, 'w-44')} value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
-            <option value="any">Status: any</option>
+          <select aria-label="Stage" className={cn(fieldBase, 'w-44')} value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
+            <option value="any">Stage: any</option>
             {tab === 'invoice' && <option value="unpaid">Not paid</option>}
             {tab === 'invoice' && <option value="overdue">Overdue</option>}
-            {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            {stages.map((s) => <option key={s.id} value={s.code}>{s.name}</option>)}
           </select>
           <select aria-label="Owner" className={cn(fieldBase, 'w-44')} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
             <option value="any">Owner: anyone</option>
@@ -330,6 +364,10 @@ export function InvoicesView() {
         <StateBox title="Nothing matches" action={filtersOn ? <Button onClick={resetFilters}>Clear filters</Button> : undefined}>
           Try another search or filter.
         </StateBox>
+      ) : layout === 'board' ? (
+        <InvoiceBoard kind={tab} query={viewQs} version={data} canMove={canEditList} onOpen={setOpenId} onNotice={(ok, text) => setNotice({ ok, text })} onChanged={() => void load()} />
+      ) : layout === 'activities' ? (
+        <InvoiceDeadlines kind={tab} query={viewQs} version={data} onOpen={setOpenId} onNotice={(ok, text) => setNotice({ ok, text })} />
       ) : (
         <>
           <div className="overflow-x-auto rounded-lg border border-line bg-surface">
@@ -344,7 +382,7 @@ export function InvoicesView() {
                   <SortHead id="date" label="Date" sort={sort} dir={dir} onSort={sortBy} />
                   {tab === 'invoice' && <SortHead id="due" label="Due" sort={sort} dir={dir} onSort={sortBy} />}
                   <SortHead id="total" label="Amount" sort={sort} dir={dir} onSort={sortBy} right />
-                  <SortHead id="status" label="Status" sort={sort} dir={dir} onSort={sortBy} />
+                  <SortHead id="status" label="Stage" sort={sort} dir={dir} onSort={sortBy} />
                   <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
                 </tr>
               </thead>
@@ -365,7 +403,7 @@ export function InvoicesView() {
                       <td className="whitespace-nowrap p-3 text-right font-medium">{rupees(i.total_in_paise)}</td>
                       <td className="p-3">
                         <span className="flex flex-wrap gap-1">
-                          <StatusChip tone={overdue ? 'danger' : STATUS_TONE[i.status] ?? 'neutral'}>{overdue ? 'Overdue' : STATUS_LABEL[i.status] ?? i.status}</StatusChip>
+                          <StatusChip tone={overdue ? 'danger' : stageTone(i.stage_color, i.stage_semantic ? SEMANTIC_TONE[i.stage_semantic] : STATUS_TONE[i.status] ?? 'neutral')}>{overdue ? 'Overdue' : i.stage_name ?? STATUS_LABEL[i.status] ?? i.status}</StatusChip>
                           {i.invoice_type === 'invoice' && i.payment_status === 'partial' && <StatusChip tone="warning">Part paid</StatusChip>}
                         </span>
                       </td>
@@ -439,6 +477,12 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   const access = useAccess();
   const [inv, setInv] = useState<Invoice | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [stages, setStages] = useState<DocumentStage[]>([]);
+  const kind = inv?.invoice_type;
+  useEffect(() => {
+    if (!kind) return;
+    api<{ stages: DocumentStage[] }>(`/document-stages?kind=${kind}`).then((d) => setStages(d.stages)).catch(() => {});
+  }, [kind]);
   const [states, setStates] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
@@ -492,7 +536,15 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   return (
     <Modal title={`${isQuote ? 'Quote' : 'Invoice'} ${inv.invoice_number}`} onClose={onClose} wide>
       <div className="flex flex-wrap items-center gap-2">
-        <StatusChip tone={STATUS_TONE[inv.status] ?? 'neutral'}>{STATUS_LABEL[inv.status] ?? inv.status}</StatusChip>
+        <StatusChip tone={stageTone(inv.stage_color, inv.stage_semantic ? SEMANTIC_TONE[inv.stage_semantic] : STATUS_TONE[inv.status] ?? 'neutral')}>{inv.stage_name ?? STATUS_LABEL[inv.status] ?? inv.status}</StatusChip>
+        {stages.length > 0 && !locked && inv.status !== 'paid' && (
+          <label className="flex items-center gap-1 text-sm text-ink-500">
+            Stage
+            <select aria-label="Move to stage" className="h-8 rounded-md border border-line bg-surface px-2 text-sm text-ink" value={inv.stage_id ?? ''} onChange={(e) => void run(() => api(`/invoices/${inv.id}/stage`, { method: 'PUT', body: { stage_id: e.target.value } }), 'Stage changed.')}>
+              {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+        )}
         {!isQuote && inv.status !== 'paid' && <StatusChip tone={inv.payment_status === 'paid' ? 'success' : inv.payment_status === 'partial' ? 'warning' : 'neutral'}>{inv.payment_status === 'paid' ? 'Paid' : inv.payment_status === 'partial' ? 'Part paid' : 'Unpaid'}</StatusChip>}
         {inv.deal_id && <Link href={`/deals/${inv.deal_id}`} className="text-sm text-primary hover:underline">Deal: {inv.deal_name}</Link>}
       </div>
@@ -578,6 +630,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
           <input type="date" className={fieldClass} disabled={locked} defaultValue={inv.due_date ?? ''} key={`u-${inv.due_date}`} onBlur={(e) => (e.target.value || null) !== inv.due_date && void run(() => api(`/invoices/${inv.id}`, { method: 'PUT', body: { due_date: e.target.value || null } }))} />
         </Labeled>
         <div className="text-sm text-ink-500">
+          {!inv.contact_id && inv.bill_to_name && <p>Billed to {inv.bill_to_name}</p>}
           {inv.bill_to_gstin && <p>GSTIN {inv.bill_to_gstin}</p>}
           {inv.bill_to_address && <p className="whitespace-pre-wrap">{inv.bill_to_address}</p>}
         </div>

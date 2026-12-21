@@ -15,6 +15,7 @@ const sections = [
   { href: '/settings/exceptions', title: 'Exceptions', text: 'Phone numbers and emails that never create a lead or deal on their own from an incoming email or call.' },
   { href: '/settings/email-templates', title: 'Email templates', text: 'Write an email once with merge fields like the client name and deal amount, and use it when you log an email.' },
   { href: '/settings/lead-stages', title: 'Lead stages', text: 'Name the steps a lead goes through, mark lost stages, and choose what a lead needs before each step.' },
+  { href: '/settings/document-stages', title: 'Quote and invoice stages', text: 'Name the steps of quotes and invoices, colour them and order them. They are the columns of the board.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
 ];
 
