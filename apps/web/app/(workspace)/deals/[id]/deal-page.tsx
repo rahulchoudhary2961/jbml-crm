@@ -12,6 +12,7 @@ import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type P
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Activities } from '@/components/crm/Activities';
 import { RecurringPanel } from '@/components/crm/RecurringPanel';
+import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { can, useAccess } from '@/lib/access';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -374,6 +375,7 @@ export function DealPage({ id }: { id: string }) {
               </div>
             </section>
           )}
+          <DocumentsPanel type="deal" id={id} onChanged={() => void load()} />
           <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} onChanged={() => void load()} />
           {deal.lead_id && (
             <Link className="self-start text-sm text-primary hover:underline" href={`/leads?open=${deal.lead_id}`}>
