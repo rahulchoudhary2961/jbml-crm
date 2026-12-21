@@ -24,6 +24,7 @@ import { LayoutFields } from '@/components/crm/LayoutFields';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
+import { useCrmMode } from '@/lib/crm-mode';
 import { LeadMoreFilters, NO_MORE, UtmFields, moreCount, moreFromView, moreParams, type LeadMore } from '@/components/crm/LeadMoreFilters';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
 
@@ -186,6 +187,8 @@ export function LeadsView() {
 function LeadsScreen() {
   const access = useAccess();
   const canEditLeads = can(access, 'lead', 'edit');
+  // Without leads (CRM-38) the company keeps the leads it has but adds no new ones.
+  const noNewLeads = useCrmMode() === 'simple';
   const params = useSearchParams();
   const { stages, manual, name: stageName, tone: stageTone } = useStages();
   const [moveDialog, setMoveDialog] = useState<{ lead: Lead; stage: LeadStage } | null>(null);
@@ -558,6 +561,15 @@ function LeadsScreen() {
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
+      {noNewLeads && (
+        <p role="status" className="rounded-md border border-line bg-surface-subtle p-3 text-base text-ink-700">
+          Leads are turned off. New enquiries become deals with a contact. The leads below are kept: convert or close them. You can switch back in{' '}
+          <Link href="/settings/crm" className="text-primary hover:underline">
+            CRM settings
+          </Link>
+          .
+        </p>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-semibold">Leads</h1>
@@ -566,7 +578,7 @@ function LeadsScreen() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {can(access, 'lead', 'import') && <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>}
+          {can(access, 'lead', 'import') && !noNewLeads && <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>}
           {can(access, 'lead', 'export') && (
             <Button onClick={() => void exportCsv()} disabled={total === 0}>
               Export
@@ -576,7 +588,7 @@ function LeadsScreen() {
           <Link href="/settings/assignment" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Assignment rules
           </Link>
-          {can(access, 'lead', 'add') && (
+          {can(access, 'lead', 'add') && !noNewLeads && (
             <Button variant="primary" onClick={() => setNewOpen(true)}>
               New lead
             </Button>
@@ -809,10 +821,12 @@ function LeadsScreen() {
           title="No leads yet"
           action={
             <span className="flex flex-wrap justify-center gap-2">
-              <Button variant="primary" onClick={() => setNewOpen(true)}>
-                Add a lead
-              </Button>
-              <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>
+              {!noNewLeads && (
+                <Button variant="primary" onClick={() => setNewOpen(true)}>
+                  Add a lead
+                </Button>
+              )}
+              {!noNewLeads && <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>}
               <Button onClick={() => setFormsOpen(true)}>Make a web form</Button>
             </span>
           }

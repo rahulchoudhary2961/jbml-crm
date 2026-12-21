@@ -174,6 +174,10 @@ export class LeadsService {
   }
 
   async createLead(tenantId: string, data: LeadInput, creatorId?: string) {
+    // Without leads (CRM-38) a company keeps its old leads but does not add new ones: an enquiry is a deal with a contact.
+    if ((await this.db.query(`SELECT crm_mode FROM crm_settings`, [], { tenantId })).rows[0]?.crm_mode === 'simple') {
+      throw new BadRequestException('Leads are turned off for this company. Add a deal with a contact instead.');
+    }
     // A name can arrive whole, or as first and last name; the database keeps all three in step.
     const first = cleanText(data?.first_name, 100);
     const last = cleanText(data?.last_name, 100);

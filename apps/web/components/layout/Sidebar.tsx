@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { Suspense } from 'react';
 import { useMe } from '@/lib/session';
 import { useLive } from '@/lib/live';
+import { useCrmMode } from '@/lib/crm-mode';
 import { cn } from '@/components/ui/cn';
 import { navGroups, type NavItem } from './nav';
 
@@ -67,11 +68,13 @@ export function Sidebar() {
 function ActiveNavList() {
   const pathname = usePathname();
   const live = useLive();
+  // Without leads (CRM-38) the Leads page is not offered; the leads stay stored and return when the company switches back.
+  const mode = useCrmMode();
   // Real counts only: unread chats on Messenger.
-  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats }} />;
+  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats }} hidden={mode === 'simple' ? ['/leads'] : []} />;
 }
 
-function NavList({ pathname, badges = {} }: { pathname: string | null; badges?: Record<string, number> }) {
+function NavList({ pathname, badges = {}, hidden = [] }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[] }) {
   return (
     <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
       {navGroups.map((group) => (
@@ -80,7 +83,7 @@ function NavList({ pathname, badges = {} }: { pathname: string | null; badges?: 
             {group.title}
           </h2>
           <ul className="flex flex-col">
-            {group.items.map((item) => (
+            {group.items.filter((item) => !hidden.includes(item.href)).map((item) => (
               <li key={item.href}>
                 <NavRow item={badges[item.href] ? { ...item, badge: badges[item.href] } : item} active={!!pathname && (pathname === item.href || pathname.startsWith(`${item.href}/`))} />
               </li>

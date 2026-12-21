@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, Skeleton } from '@/components/ui';
 import { api } from '@/lib/api';
 import { hasRight, useAccess } from '@/lib/access';
+import { setCrmMode, type CrmMode } from '@/lib/crm-mode';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState } from '../../tasks/task-ui';
 
@@ -13,6 +14,8 @@ interface CrmSettings {
   repeat_sales: boolean;
   /** CRM-32: how soon a to-do must be due to count as "planned" (due now), in minutes. */
   planned_window_minutes: number;
+  /** CRM-38: work with leads (classic), or without them, where every enquiry is a deal with a contact (simple). */
+  crm_mode: CrmMode;
 }
 
 /**
@@ -26,6 +29,9 @@ export function CrmSettingsView() {
   const [error, setError] = useState<unknown>(null);
   const [repeat, setRepeat] = useState(true);
   const [windowText, setWindowText] = useState('15');
+  const [mode, setMode] = useState<CrmMode>('classic');
+  const [modeSaved, setModeSaved] = useState(false);
+  const [modeError, setModeError] = useState('');
   const [windowSaved, setWindowSaved] = useState(false);
   const [windowError, setWindowError] = useState('');
   const [saved, setSaved] = useState(false);
@@ -38,6 +44,7 @@ export function CrmSettingsView() {
         setData(d);
         setRepeat(d.repeat_sales);
         setWindowText(String(d.planned_window_minutes));
+        setMode(d.crm_mode === 'simple' ? 'simple' : 'classic');
         setError(null);
       })
       .catch(setError);
@@ -56,6 +63,19 @@ export function CrmSettingsView() {
       setSaved(true);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
+  const saveMode = async () => {
+    setModeError('');
+    setModeSaved(false);
+    try {
+      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { crm_mode: mode } });
+      setData(d);
+      setCrmMode(d.crm_mode);
+      setModeSaved(true);
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : 'Could not save');
     }
   };
 
@@ -84,6 +104,50 @@ export function CrmSettingsView() {
         <p className="text-base text-ink-500">How the CRM treats clients who come back, and what its counters count.</p>
       </div>
 
+      {data && !error && (
+        <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="mode-title">
+          <h2 id="mode-title" className="text-lg font-semibold">
+            How you work with new enquiries
+          </h2>
+          <fieldset className="flex flex-col gap-2" disabled={!canEdit}>
+            <legend className="sr-only">CRM mode</legend>
+            <label className="flex items-start gap-2 text-base">
+              <input type="radio" name="crm-mode" className="mt-1" checked={mode === 'classic'} onChange={() => { setMode('classic'); setModeSaved(false); }} />
+              <span>
+                <span className="font-medium">With leads</span> (classic)
+                <span className="block text-sm text-ink-500">An enquiry first becomes a lead. You qualify it, then convert it into a contact, a company and a deal.</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-base">
+              <input type="radio" name="crm-mode" className="mt-1" checked={mode === 'simple'} onChange={() => { setMode('simple'); setModeSaved(false); }} />
+              <span>
+                <span className="font-medium">Without leads</span> (simple)
+                <span className="block text-sm text-ink-500">
+                  Every enquiry becomes a deal with a contact straight away, in your default pipeline. The Leads page is hidden and new leads cannot be added. Leads you already have are kept, and come back if you switch again.
+                </span>
+              </span>
+            </label>
+          </fieldset>
+          {!canEdit && <p className="text-sm text-ink-500">Only people whose role can change CRM settings can change this. Ask the owner or an admin.</p>}
+          {modeError && (
+            <p role="alert" className="text-sm text-danger-text">
+              {modeError}
+            </p>
+          )}
+          {modeSaved && (
+            <p role="status" className="text-sm text-success-strong">
+              Saved. New enquiries follow this from now on.
+            </p>
+          )}
+          {canEdit && (
+            <div>
+              <Button variant="primary" disabled={busy || mode === data.crm_mode} onClick={() => void once(saveMode)}>
+                {busy ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
       {error ? (
         <ErrorState error={error} onRetry={load} what="settings" />
       ) : !data ? (
@@ -156,7 +220,7 @@ export function CrmSettingsView() {
               value={windowText}
               disabled={!canEdit}
               onChange={(e) => {
-                setWindowText(e.target.value.replace(/D/g, ''));
+                setWindowText(e.target.value.replace(/[^0-9]/g, ''));
                 setWindowSaved(false);
               }}
             />

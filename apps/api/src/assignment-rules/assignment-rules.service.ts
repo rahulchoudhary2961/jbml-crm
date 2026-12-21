@@ -202,6 +202,52 @@ export class AssignmentRulesService {
     }, { tenantId, system: true });
   }
 
+  /**
+   * The same rules, for a deal that arrived without an owner (CRM-38: with leads turned off, a web enquiry is a deal). The deal's
+   * timeline shows which rule gave it its owner.
+   */
+  async assignDeal(tenantId: string, dealId: string, source?: string) {
+    return this.db.transaction(async (client) => {
+      const active = new Set((await client.query(`SELECT id FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => r.id as string));
+      const rules = await client.query(
+        `SELECT id, name, rule_type, source_match, assigned_to_user_id, round_robin_pool, round_robin_index
+         FROM assignment_rules WHERE is_active = true ORDER BY priority DESC, created_at FOR UPDATE`
+      );
+      let assignedUserId: string | null = null;
+      let ruleName: string | null = null;
+      for (const rule of rules.rows) {
+        if (rule.rule_type === 'source') {
+          if (!source || String(rule.source_match ?? '').toLowerCase() !== source.toLowerCase()) continue;
+          if (!active.has(rule.assigned_to_user_id)) continue;
+          assignedUserId = rule.assigned_to_user_id;
+        } else if (rule.rule_type === 'fixed_user') {
+          if (!active.has(rule.assigned_to_user_id)) continue;
+          assignedUserId = rule.assigned_to_user_id;
+        } else if (rule.rule_type === 'round_robin' && rule.round_robin_pool) {
+          const pool = String(rule.round_robin_pool).split(',').map((id: string) => id.trim()).filter((id: string) => active.has(id));
+          if (pool.length === 0) continue;
+          const index = (rule.round_robin_index || 0) % pool.length;
+          assignedUserId = pool[index];
+          await client.query(`UPDATE assignment_rules SET round_robin_index = $1 WHERE id = $2`, [index + 1, rule.id]);
+        } else {
+          continue;
+        }
+        ruleName = rule.name;
+        break;
+      }
+      if (assignedUserId) {
+        const done = await client.query(`UPDATE deals SET owner_id = $1, updated_at = now() WHERE id = $2 AND owner_id IS NULL RETURNING name`, [assignedUserId, dealId]);
+        if (done.rows[0]) {
+          await client.query(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, new_value, body) VALUES ($1, $2, 'owner_change', $3, $4)`, [tenantId, dealId, assignedUserId, `By the rule “${ruleName}”`]);
+          // The enquiry that came in with the deal waited with the company's fallback person; it is the new owner's now.
+          await client.query(`UPDATE crm_activities SET responsible_id = $1, updated_at = now() WHERE deal_id = $2 AND kind = 'incoming' AND completed_at IS NULL`, [assignedUserId, dealId]);
+          await this.notifications.notify({ tenantId }, [assignedUserId], { type: 'deal_assigned', title: `New deal for you: ${done.rows[0].name} (rule “${ruleName}”)`, link: `/deals/${dealId}` }, client);
+        }
+      }
+      return { deal_id: dealId, assigned_to_user_id: assignedUserId, rule: ruleName };
+    }, { tenantId, system: true });
+  }
+
   /** Runs the rules for every lead that has no owner yet (after an import). */
   async assignUnowned(tenantId: string) {
     const hasRules = await this.db.query(`SELECT 1 FROM assignment_rules WHERE is_active LIMIT 1`, [], { tenantId, system: true });

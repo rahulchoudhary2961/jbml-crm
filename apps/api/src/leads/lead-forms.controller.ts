@@ -141,6 +141,11 @@ export class PublicFormsController {
           .catch((err) => this.log.error(`Could not tell the owner about an enquiry: ${err instanceof Error ? err.message : err}`));
         return { received: true };
       }
+      // Without leads (CRM-38) the enquiry is a deal with a contact: it gets an owner from the rules, as a lead would.
+      if (kind === 'deal' || kind === 'repeat_deal') {
+        await this.rules.assignDeal(tenantId, dealId, 'Web form').catch((err) => this.log.error(`Could not assign the new deal: ${err instanceof Error ? err.message : err}`));
+        return { received: true };
+      }
       // The lead's timeline starts with where it came from (CRM-20); a known client makes it a repeat lead.
       const origin = kind === 'repeat_lead' ? 'Web form (repeat lead: known client)' : 'Web form';
       await this.db
