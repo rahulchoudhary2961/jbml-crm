@@ -503,6 +503,11 @@ export function DealsView() {
           {view !== 'lost' && <Button size="sm" onClick={() => { setBulk('lost'); setBulkValue(''); }}>Mark lost</Button>}
           {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
+          {visibleSelected.length === 1 && !allMatching && can(access, 'quote', 'add') && (
+            <Link href={`/invoices?new=quote&deal=${visibleSelected[0]}`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
+              New quote
+            </Link>
+          )}
           <Button size="sm" onClick={() => { setSelected(new Set()); setAllMatching(false); }}>Clear selection</Button>
           {bulk && (
             <span className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-1 text-ink">

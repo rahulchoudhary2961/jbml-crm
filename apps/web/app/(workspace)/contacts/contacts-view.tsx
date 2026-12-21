@@ -408,6 +408,16 @@ export function ContactsView() {
           )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
+          {pageTicked.length === 1 && !allMatching && can(access, 'quote', 'add') && (
+            <Link href={`/invoices?new=quote&${tab === 'people' ? 'contact' : 'company'}=${pageTicked[0]}`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
+              New quote
+            </Link>
+          )}
+          {pageTicked.length === 1 && !allMatching && can(access, 'invoice', 'add') && (
+            <Link href={`/invoices?new=invoice&${tab === 'people' ? 'contact' : 'company'}=${pageTicked[0]}`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
+              New invoice
+            </Link>
+          )}
           <Button size="sm" onClick={() => { setTicked(new Set()); setAllMatching(false); }}>Clear selection</Button>
           {bulk && (
             <span className="flex flex-wrap items-center gap-2 rounded-md bg-surface p-1 text-ink">
@@ -745,6 +755,19 @@ function DetailPanel({
       <Activities key={`a-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} />
       <RecordTimeline key={`t-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} refreshKey={JSON.stringify(person ?? company)} />
       <Related key={person ? `p-${person.id}` : `c-${company?.id}`} kind={person ? 'contacts' : 'companies'} id={(person ?? company)!.id} />
+      {company && !person && (
+        <div className="flex flex-col gap-2 border-t border-line pt-3">
+          <Link
+            href={`/invoices?new=invoice&company=${company.id}`}
+            className="inline-flex h-8 items-center justify-center rounded-md bg-ink px-3 text-sm font-medium text-white hover:bg-ink-800"
+          >
+            New invoice
+          </Link>
+          <Link href={`/invoices?new=quote&company=${company.id}`} className="text-center text-sm text-primary hover:underline">
+            New quote
+          </Link>
+        </div>
+      )}
       {person && (
         <div className="flex flex-col gap-2 border-t border-line pt-3">
           <Button size="sm" disabled={busy} onClick={() => void createDeal()}>

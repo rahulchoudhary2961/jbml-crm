@@ -40,7 +40,28 @@ export interface InvoiceSummary {
   last_paid_at: string | null;
   owner_id?: string | null;
   created_at: string;
+  /** The stage it sits in (CRM-39); the status follows it. */
+  stage_id?: string | null;
+  stage_name?: string | null;
+  stage_color?: string | null;
+  stage_semantic?: 'open' | 'won' | 'lost' | null;
 }
+
+/** A stage of quotes or invoices (CRM-39). */
+export interface DocumentStage {
+  id: string;
+  code: string;
+  name: string;
+  position: number;
+  semantic: 'open' | 'won' | 'lost';
+  status: string;
+  color: string | null;
+  is_system: boolean;
+  document_count?: number;
+}
+
+/** The kind of stage a document is in, as the tone of its chip when the company has not chosen a colour. */
+export const SEMANTIC_TONE: Record<'open' | 'won' | 'lost', 'info' | 'success' | 'danger'> = { open: 'info', won: 'success', lost: 'danger' };
 export interface Invoice extends InvoiceSummary {
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown>;
