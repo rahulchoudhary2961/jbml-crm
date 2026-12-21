@@ -227,6 +227,22 @@ describe('Documents from templates', () => {
     await as(ann, () => docs.remove(ctx(ann), saved.id));
   });
 
+  it("prints a deal's product lines with their own GST, to the paisa of its totals", async () => {
+    const d = await deal('Product deal', ann, 0);
+    await admin.query(
+      `INSERT INTO record_products (tenant_id, deal_id, name, hsn_sac_code, quantity, unit_price_in_paise, discount_percent, tax_rate, discount_in_paise, line_total_in_paise, tax_in_paise, position)
+       VALUES ($1, $2, 'Boiler', '8419', 2, 1234500, 0, 18, 0, 2469000, 444420, 1),
+              ($1, $2, 'Filter', '8421', 1.5, 99900, 10, 5, 14985, 134915, 6746, 2)`,
+      [tenant, d]
+    );
+    const p = await preview(ann, 'deal', d, 'builtin:proposal');
+    expect(p.html).toContain('Boiler');
+    expect(p.html).toContain('Filter');
+    expect(p.totals.subtotal).toBe(2469000 + 134915);
+    expect(p.totals.tax).toBe(444420 + 6746);
+    expect(p.totals.total).toBe(2469000 + 134915 + 444420 + 6746);
+  });
+
   it('serves a public link without sign-in until it is turned off, and says "not found" to a guess', async () => {
     const id = await make(ann, 'quote', '27');
     const saved = await as(ann, () => docs.save(ctx(ann), { record_type: 'quote', record_id: id, template_key: 'builtin:quotation' }));

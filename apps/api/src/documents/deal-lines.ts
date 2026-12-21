@@ -4,10 +4,28 @@ import type { DocLine } from './model.js';
 /**
  * The lines a document made from a deal prints. This is the ONE place that reads them.
  *
- * Today a deal holds no product lines, so this returns the deal itself as a single line (its name, quantity 1, its value, no GST).
- * Replace with the deal's product lines when they exist: map each to name, HSN/SAC, quantity, unit, rate, GST rate and amount (paise).
+ * A deal's product lines (record_products, CRM-09) print one by one, with their own GST rate and amount. A deal with no product lines
+ * prints as a single line: its name, quantity 1, and its value with no GST, as before.
  */
 export async function dealDocumentLines(client: Pick<PoolClient, 'query'>, dealId: string): Promise<DocLine[]> {
+  const lines = (
+    await client.query(
+      `SELECT p.name, p.hsn_sac_code, p.quantity, p.unit, p.unit_price_in_paise, p.tax_rate, p.line_total_in_paise
+         FROM record_products p WHERE p.deal_id = $1 ORDER BY p.position, p.created_at`,
+      [dealId]
+    )
+  ).rows;
+  if (lines.length > 0) {
+    return lines.map((l) => ({
+      description: String(l.name),
+      hsn: l.hsn_sac_code ?? null,
+      quantity: Number(l.quantity),
+      unit: l.unit ?? null,
+      rate: Number(l.unit_price_in_paise),
+      gstRate: Number(l.tax_rate),
+      amount: Number(l.line_total_in_paise),
+    }));
+  }
   const deal = (await client.query(`SELECT name, value FROM deals WHERE id = $1`, [dealId])).rows[0];
   if (!deal) return [];
   const value = Number(deal.value ?? 0);
@@ -16,7 +34,8 @@ export async function dealDocumentLines(client: Pick<PoolClient, 'query'>, dealI
 
 /**
  * GST on lines for a deal, by the rule invoices use: the same state as the seller (or no state known) splits into CGST and SGST,
- * another state is IGST; rounding per line, the half of an odd paise goes to SGST.
+ * another state is IGST; rounding per line, the half of an odd paise goes to SGST. Lines that already carry their tax (product lines
+ * from the same maths as quotes) are not taxed a second time: the tax is then the stored line tax, split the same way.
  */
 export function dealTotals(lines: DocLine[], placeState: string | null, sellerState: string | null) {
   let subtotal = 0, cgst = 0, sgst = 0, igst = 0;

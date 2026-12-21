@@ -267,6 +267,35 @@ CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved view
 - **Delete rules:** the default pipeline cannot be deleted (make another the default first); a pipeline cannot be deleted while it holds deals, including deals in the recycle bin (this one already held).
 - Not done: moving a deal into another pipeline is not yet checked against that pipeline's "add" level (deals cannot change pipeline from the screens today).
 
+### CRM-09: what is built (products on records)
+- **Lines** on leads and deals in one table, `record_products` (migration 075). A line is visible exactly when its parent is; changing it needs the right to edit the parent, including the deal's pipeline level. Max 100 lines per record.
+- **Maths** (`common/gst.ts`, the same functions invoices use): gross = round(quantity × price), discount = round(gross × % / 100), net = gross − discount, tax = round(net × rate / 100), split CGST/SGST or IGST by place of supply. Tax is added on top, never included in the price. A quote made from a deal has the deal's subtotal, tax and total to the paisa.
+- **Amount:** a deal's value (or a lead's expected value) follows the lines' total including GST until someone types an amount; a trigger marks it "set by hand" and "Use the products total" switches it back (migrations 075–077).
+- **Screens:** product table on the deal page and the lead panel, with add from the catalogue or a free line (when allowed), inline edits and a live total. Per-person columns, with an admin "apply to everyone" for the layout right. Setting "allow product lines that are not in the catalogue" (on by default).
+- **Purchase price:** a new `purchase_price` right (Administrator, owners, admins) controls who sees or sets the price and margin.
+- **Quotes, conversion, merge:** a quote or invoice made from a deal carries every line (with a one-line fallback for a deal with no lines); lead conversion moves the lines to the deal; a lead merge moves them to the kept lead.
+- Not yet: recurring-deal copies do not copy product lines.
+
+### CRM-40: what is built (documents from templates)
+- **Documents** on a quote, an invoice or a deal: a list (name, template, date in IST, who made it) with PDF, DOCX, print, copy public link, turn off link, and delete. "New document" fills a preview from the record and the company details, and the text can be edited before saving. Saving stores the text, the PDF and the DOCX, and writes "Document 'X' saved" on the timeline.
+- **Templates:** four built-ins (Quotation, Tax invoice, Proforma invoice and Commercial proposal for deals), and the company's own, either as text with `{{merge fields}}` (the CRM-41 syntax) or an uploaded DOCX (fields Word splits across runs still fill). A template chooses which company details, logo, stamp, signature and bank accounts print, and for invoices whether a UPI QR code prints.
+- **Company details:** several bank accounts (one default), logo, stamp, signature and signatory name, in Settings → Company profile. Only people with the CRM settings right read or change them.
+- **Content:** every line with HSN/SAC, quantity, rate, GST % and amount; the GST split from the record's stored totals (never recomputed); the total in ₹ and in words (Indian system). A deal's document prints its product lines.
+- **Public link:** a long random token per document gives its PDF at `/public/documents/:token`, with no sign-in and a rate limit. Turning it off is permanent. A record in the recycle bin, another company, or a wrong token all get the same "not found".
+- **Rights:** producing a document needs the right to read the record; saving, deleting and changing the link need the right to change it, including per-pipeline deal permissions.
+- **Files** go through a storage interface (default: Postgres, 5 MB per file) so S3 can replace it later.
+- Not yet: sending by email, SMS or WhatsApp (waits on providers), a viewer page for the link, and DOCX-to-PDF conversion (an uploaded DOCX template's PDF uses the standard layout).
+
+### CRM-01: what is built (web forms)
+- **Settings → Web forms** builds a form for the website. Each form creates a lead, a deal with its contact and company, or a quote with its client (a lead form becomes a deal while leads are off). Fields come from the standard and public custom fields of those records, each with label, hint, default, required, several values for phones and emails, and a show rule on an earlier answer. The server checks every answer and ignores hidden ones.
+- **Duplicates:** allow, replace, merge (fills only empty fields), or add to the client's open deal. Matching is by phone, email and GSTIN, inside the company.
+- **Consent:** the exact text, its version and the time are stored and shown on the timeline; a submission without required consent is refused.
+- **Every submission** is logged once on the record it touched, with all answers, the form, page tags and consent.
+- **Owners:** a round-robin queue that skips inactive people and anyone away today (IST), then falls back to the assignment rules.
+- **Protection:** honeypot, a rate limit, and reCAPTCHA when `RECAPTCHA_SECRET` is set (the builder says so when it is not).
+- **After sending:** a message, a redirect (http or https only) or a cleared form. English and Hindi built-in texts, light or dark theme, a fixed accent palette, optional "Powered by", and an embed script.
+- Old four-field forms keep working. Not yet: callback (telephony) and Facebook lead ads, which wait on providers.
+
 ### CRM-38: what is built
 - **CRM mode** (migration 054; Settings → CRM settings → "How you work with new enquiries"; needs the CRM settings right). *With leads* (classic, the default): unchanged. *Without leads* (simple): the Leads page leaves the sidebar, new leads cannot be added (the lead form, import and the API refuse, with a plain message), and every enquiry becomes a deal with a contact. Switching changes nothing stored: leads already there stay, shown on the Leads page (by its address) with a banner and no "New lead" or import, and everything returns when the company switches back.
 - **The web form without leads:** a known client (matched by phone or email) keeps their contact; a stranger gets a new contact (name split into first and last name, phone and email stored as the lists' primary entries). The deal is "Enquiry from <name>" in the default pipeline's first stage, linked to the contact and company, with a timeline that starts with where it came from, plus an incoming "New enquiry" activity. Repeat sales still apply: a known client gets a new deal (labelled repeat enquiry or repeat deal), or, if the company chose to add enquiries to what is open, the enquiry goes on their open deal. The assignment rules give the new deal an owner (`assignDeal`), the timeline names the rule, and the waiting enquiry goes to the owner. A company with no pipeline yet still gets a lead, so no enquiry is lost.
