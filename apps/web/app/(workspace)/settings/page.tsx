@@ -13,6 +13,7 @@ const sections = [
   { href: '/settings/lists', title: 'Dropdown lists', text: 'Lead sources, contact and company types, industries, deal types and salutations. Rename a value and every record follows.' },
   { href: '/settings/crm', title: 'CRM settings', text: 'Repeat sales: what happens when a client you already know sends a new enquiry.' },
   { href: '/settings/exceptions', title: 'Exceptions', text: 'Phone numbers and emails that never create a lead or deal on their own from an incoming email or call.' },
+  { href: '/settings/email-templates', title: 'Email templates', text: 'Write an email once with merge fields like the client name and deal amount, and use it when you log an email.' },
   { href: '/settings/lead-stages', title: 'Lead stages', text: 'Name the steps a lead goes through, mark lost stages, and choose what a lead needs before each step.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
 ];
