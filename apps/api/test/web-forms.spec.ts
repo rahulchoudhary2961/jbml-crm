@@ -17,8 +17,8 @@ import { resetRateLimit } from '../src/web-forms/rate-limit.js';
 import { cleanRedirect, visibleKeys } from '../src/web-forms/form-fields.js';
 
 /** CRM forms, fully (CRM-01): fields, show rules, consent, duplicates, hidden tags, the owner queue and protection, on the real database. */
-const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm_d';
-const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm_d';
+const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
+const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm';
 
 describe('Web forms', () => {
   let admin: Pool;
