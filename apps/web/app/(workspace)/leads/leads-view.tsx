@@ -584,7 +584,7 @@ function LeadsScreen() {
               Export
             </Button>
           )}
-          <Button onClick={() => setFormsOpen(true)}>Lead forms</Button>
+          <Link href="/settings/forms" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Web forms</Link>
           <Link href="/settings/assignment" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Assignment rules
           </Link>
