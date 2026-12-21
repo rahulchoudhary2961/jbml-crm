@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
-import { requireCan } from '../common/access.js';
+import { canEditSql, requireCan } from '../common/access.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -106,8 +106,11 @@ export class RecurringDealsService {
     const s = this.schedule(body);
     const today = istToday();
     return this.db.transaction(async (client) => {
-      const deal = (await client.query(`SELECT id, name, description, pipeline_id, stage_id, value, owner_id, contact_id, company_id, source, deal_type, custom FROM deals WHERE id = $1`, [body.deal_id])).rows[0];
+      const deal = (await client.query(`SELECT d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.owner_id, d.contact_id, d.company_id, d.source, d.deal_type, d.custom FROM deals d WHERE d.id = $1`, [body.deal_id])).rows[0];
       if (!deal) throw new NotFoundException('Deal not found');
+      if (!(await client.query(`SELECT ${canEditSql('deals', 'd')} AS ok FROM deals d WHERE d.id = $1`, [deal.id])).rows[0]?.ok) {
+        throw new ForbiddenException('You can see this deal but your role does not let you change it.');
+      }
       if ((await client.query(`SELECT 1 FROM deal_recurring WHERE source_deal_id = $1 AND deleted_at IS NULL`, [deal.id])).rows.length) {
         throw new ConflictException('This deal is already recurring. Change or stop its schedule instead.');
       }
@@ -210,9 +213,9 @@ export class RecurringDealsService {
     return { ok: true };
   }
 
-  /** Makes every due deal, once, in every company. `now` is a parameter so tests can move the clock. Returns how many deals were made. */
-  async sweep(now: Date = new Date()): Promise<number> {
-    return (await this.db.query(`SELECT crm_run_recurring_deals($1::timestamptz) AS n`, [now.toISOString()])).rows[0].n as number;
+  /** Makes every due deal, once, in every company (or only in `tenants`, for tests). `now` is a parameter so tests can move the clock. Returns how many deals were made. */
+  async sweep(now: Date = new Date(), tenants?: string[]): Promise<number> {
+    return (await this.db.query(`SELECT crm_run_recurring_deals($1::timestamptz, 31, $2::uuid[]) AS n`, [now.toISOString(), tenants ?? null])).rows[0].n as number;
   }
 }
 

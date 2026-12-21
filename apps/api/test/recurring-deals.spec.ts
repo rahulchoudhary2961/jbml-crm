@@ -21,6 +21,7 @@ describe('Recurring deals', () => {
   const as = <T>(userId: string, fn: () => Promise<T>, t = tenant) => requestWho.run({ tenantId: t, userId }, fn);
   const ctx = (userId: string, t = tenant) => ({ tenantId: t, userId });
   const at = (iso: string) => new Date(iso);
+  const mine = () => [tenant, other];
   let n = 0;
   const deal = async (owner: string, extra: Record<string, unknown> = {}) =>
     (await admin.query(
@@ -68,8 +69,8 @@ describe('Recurring deals', () => {
     const t = await as(ann, () => rec.create(ctx(ann), { deal_id: src, every: 1, unit: 'months', start_date: '2030-03-15' }));
     expect(t).toMatchObject({ every: 1, unit: 'months', status: 'active', next_run: '2030-03-15', runs_done: 0, name: expect.stringMatching(/^Retainer/) });
     // The evening before (IST 14 March 23:59) nothing is made; at 00:00 IST on the 15th the deal appears.
-    expect(await rec.sweep(at('2030-03-14T18:29:59Z'))).toBe(0);
-    expect(await rec.sweep(at('2030-03-14T18:30:00Z'))).toBe(1);
+    expect(await rec.sweep(at('2030-03-14T18:29:59Z'), mine())).toBe(0);
+    expect(await rec.sweep(at('2030-03-14T18:30:00Z'), mine())).toBe(1);
     const [d] = await made(t.id);
     expect(d).toMatchObject({ run_date: '2030-03-15', tenant_id: tenant, owner_id: ann, pipeline_id: pipeline, stage_id: stageB, value: 1500000, source: 'Web', deal_type: 'New business', status: 'open', description: 'Monthly retainer' });
     expect(d.custom).toEqual({ colour: 'red' });
@@ -86,17 +87,17 @@ describe('Recurring deals', () => {
   it('copies custom field values of the deal', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2030-05-01' });
     await admin.query(`UPDATE deal_recurring SET custom = '{"region":"South"}' WHERE id = $1`, [t.id]);
-    await rec.sweep(at('2030-05-01T00:00:00Z'));
+    await rec.sweep(at('2030-05-01T00:00:00Z'), mine());
     expect((await made(t.id))[0].custom).toEqual({ region: 'South' });
   });
 
   it('never makes a date twice: two sweeps, and two sweeps at the same moment', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2030-06-01' });
-    expect(await rec.sweep(at('2030-06-01T05:00:00Z'))).toBeGreaterThanOrEqual(1);
-    expect(await rec.sweep(at('2030-06-01T05:00:00Z'))).toBe(0);
-    expect(await rec.sweep(at('2030-06-01T17:00:00Z'))).toBe(0);
+    expect(await rec.sweep(at('2030-06-01T05:00:00Z'), mine())).toBeGreaterThanOrEqual(1);
+    expect(await rec.sweep(at('2030-06-01T05:00:00Z'), mine())).toBe(0);
+    expect(await rec.sweep(at('2030-06-01T17:00:00Z'), mine())).toBe(0);
     expect(await made(t.id)).toHaveLength(1);
-    await Promise.all([rec.sweep(at('2030-06-03T05:00:00Z')), rec.sweep(at('2030-06-03T05:00:00Z')), rec.sweep(at('2030-06-03T05:00:00Z'))]);
+    await Promise.all([rec.sweep(at('2030-06-03T05:00:00Z'), mine()), rec.sweep(at('2030-06-03T05:00:00Z'), mine()), rec.sweep(at('2030-06-03T05:00:00Z'), mine())]);
     expect((await made(t.id)).map((d) => d.run_date)).toEqual(['2030-06-01', '2030-06-02', '2030-06-03']);
     // The run table itself refuses a second row for the same date, even if the sweep were bypassed.
     await expect(admin.query(`INSERT INTO deal_recurring_runs (tenant_id, template_id, run_date) VALUES ($1, $2, '2030-06-02')`, [tenant, t.id])).rejects.toThrow(/duplicate key/);
@@ -104,36 +105,36 @@ describe('Recurring deals', () => {
 
   it('makes each missed date once, oldest first, after the server was down', async () => {
     const t = await make({ every: 1, unit: 'weeks', start_date: '2030-07-01' });
-    expect(await rec.sweep(at('2030-07-30T06:00:00Z'))).toBe(5); // 1, 8, 15, 22, 29 July
+    expect(await rec.sweep(at('2030-07-30T06:00:00Z'), mine())).toBe(5); // 1, 8, 15, 22, 29 July
     const rows = await made(t.id);
     expect(rows.map((d) => d.run_date)).toEqual(['2030-07-01', '2030-07-08', '2030-07-15', '2030-07-22', '2030-07-29']);
     const runs = (await admin.query(`SELECT run_date::text FROM deal_recurring_runs WHERE template_id = $1 ORDER BY created_at, run_date`, [t.id])).rows.map((r) => r.run_date);
     expect(runs).toEqual(rows.map((d) => d.run_date));
-    expect(await rec.sweep(at('2030-07-30T06:00:00Z'))).toBe(0);
+    expect(await rec.sweep(at('2030-07-30T06:00:00Z'), mine())).toBe(0);
   });
 
   it('catches up at most 31 dates per sweep and finishes on the next', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2031-01-01' });
-    await rec.sweep(at('2031-03-01T06:00:00Z')); // 60 days due
+    await rec.sweep(at('2031-03-01T06:00:00Z'), mine()); // 60 days due
     expect(await made(t.id)).toHaveLength(31);
-    await rec.sweep(at('2031-03-01T06:00:00Z'));
+    await rec.sweep(at('2031-03-01T06:00:00Z'), mine());
     expect(await made(t.id)).toHaveLength(60);
-    await rec.sweep(at('2031-03-01T06:00:00Z'));
+    await rec.sweep(at('2031-03-01T06:00:00Z'), mine());
     expect(await made(t.id)).toHaveLength(60);
   });
 
   it('stops after N runs', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2030-08-01', end_kind: 'after', max_runs: 3 });
-    await rec.sweep(at('2030-08-20T06:00:00Z'));
+    await rec.sweep(at('2030-08-20T06:00:00Z'), mine());
     expect(await made(t.id)).toHaveLength(3);
     expect(await as(ann, () => rec.get(ctx(ann), t.id))).toMatchObject({ status: 'ended', next_run: null, runs_done: 3 });
-    await rec.sweep(at('2030-09-20T06:00:00Z'));
+    await rec.sweep(at('2030-09-20T06:00:00Z'), mine());
     expect(await made(t.id)).toHaveLength(3);
   });
 
   it('stops on the end date, keeping that day', async () => {
     const t = await make({ every: 2, unit: 'days', start_date: '2030-09-01', end_kind: 'on', end_date: '2030-09-07' });
-    await rec.sweep(at('2030-10-20T06:00:00Z'));
+    await rec.sweep(at('2030-10-20T06:00:00Z'), mine());
     expect((await made(t.id)).map((d) => d.run_date)).toEqual(['2030-09-01', '2030-09-03', '2030-09-05', '2030-09-07']);
     expect((await as(ann, () => rec.get(ctx(ann), t.id))).status).toBe('ended');
     await expect(make({ every: 1, unit: 'days', start_date: '2030-09-05', end_kind: 'on', end_date: '2030-09-01' })).rejects.toThrow(/before the start date/);
@@ -141,23 +142,23 @@ describe('Recurring deals', () => {
 
   it('keeps the day of the month and clamps at month end, from the start date', async () => {
     const t = await make({ every: 1, unit: 'months', start_date: '2030-01-31' });
-    await rec.sweep(at('2030-04-01T06:00:00Z'));
+    await rec.sweep(at('2030-04-01T06:00:00Z'), mine());
     expect((await made(t.id)).map((d) => d.run_date)).toEqual(['2030-01-31', '2030-02-28', '2030-03-31']);
     const leap = await make({ every: 1, unit: 'months', start_date: '2032-01-31' });
-    await rec.sweep(at('2032-03-05T06:00:00Z'));
+    await rec.sweep(at('2032-03-05T06:00:00Z'), mine());
     expect((await made(leap.id)).map((d) => d.run_date)).toEqual(['2032-01-31', '2032-02-29']);
     const q = await make({ every: 3, unit: 'months', start_date: '2030-11-30' });
-    await rec.sweep(at('2031-06-01T06:00:00Z'));
+    await rec.sweep(at('2031-06-01T06:00:00Z'), mine());
     expect((await made(q.id)).map((d) => d.run_date)).toEqual(['2030-11-30', '2031-02-28', '2031-05-30']);
   });
 
   it('works on the India date: 18:30 UTC is midnight in India', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2030-10-02' });
-    expect(await rec.sweep(at('2030-10-01T18:29:59Z'))).toBe(0);
-    expect(await rec.sweep(at('2030-10-01T18:30:00Z'))).toBe(1);
+    expect(await rec.sweep(at('2030-10-01T18:29:59Z'), mine())).toBe(0);
+    expect(await rec.sweep(at('2030-10-01T18:30:00Z'), mine())).toBe(1);
     expect((await made(t.id)).map((d) => d.run_date)).toEqual(['2030-10-02']);
-    expect(await rec.sweep(at('2030-10-02T18:29:59Z'))).toBe(0);
-    expect(await rec.sweep(at('2030-10-02T18:31:00Z'))).toBe(1);
+    expect(await rec.sweep(at('2030-10-02T18:29:59Z'), mine())).toBe(0);
+    expect(await rec.sweep(at('2030-10-02T18:31:00Z'), mine())).toBe(1);
   });
 
   it('starts today when the first date is already past, and never makes the past', async () => {
@@ -165,14 +166,14 @@ describe('Recurring deals', () => {
     const past = new Date(Date.UTC(y, m - 1, d - 3)).toISOString().slice(0, 10);
     const t = await make({ every: 1, unit: 'days', start_date: past });
     expect(t.next_run).toBe(istToday());
-    await rec.sweep();
+    await rec.sweep(undefined, mine());
     expect((await made(t.id)).map((x) => x.run_date)).toEqual([istToday()]);
   });
 
   it('makes nothing while paused, skips the paused dates on resume, and nothing once deleted', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2030-11-01' });
     await as(ann, () => rec.setPaused(ctx(ann), t.id, true));
-    expect(await rec.sweep(at('2030-11-05T06:00:00Z'))).toBe(0);
+    expect(await rec.sweep(at('2030-11-05T06:00:00Z'), mine())).toBe(0);
     expect((await as(ann, () => rec.get(ctx(ann), t.id))).next_run).toBeNull();
     // Paused for days: on resume the dates in between are skipped, not made late.
     const [y, m, d] = istToday().split('-').map(Number);
@@ -181,7 +182,7 @@ describe('Recurring deals', () => {
     const back = await as(ann, () => rec.setPaused(ctx(ann), t.id, false));
     expect(back).toMatchObject({ status: 'active', next_run: istToday() });
     await as(ann, () => rec.remove(ctx(ann), t.id));
-    expect(await rec.sweep(at('2031-12-05T06:00:00Z'))).toBe(0);
+    expect(await rec.sweep(at('2031-12-05T06:00:00Z'), mine())).toBe(0);
     expect(await made(t.id)).toHaveLength(0);
     await expect(as(ann, () => rec.get(ctx(ann), t.id))).rejects.toThrow(/not found/i);
     // Deleting frees the deal to be made recurring again.
@@ -191,10 +192,10 @@ describe('Recurring deals', () => {
 
   it('changes the schedule and the details for later runs', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2030-12-01' });
-    await rec.sweep(at('2030-12-01T06:00:00Z'));
+    await rec.sweep(at('2030-12-01T06:00:00Z'), mine());
     const u = await as(ann, () => rec.update(ctx(ann), t.id, { name: 'Renamed retainer', value: 2000000, every: 1, unit: 'weeks', start_date: '2030-12-01', owner_id: raj }));
     expect(u).toMatchObject({ name: 'Renamed retainer', value: 2000000, unit: 'weeks', owner_id: raj, runs_done: 1, next_run: '2030-12-08' });
-    await rec.sweep(at('2030-12-09T06:00:00Z'));
+    await rec.sweep(at('2030-12-09T06:00:00Z'), mine());
     const rows = await made(t.id);
     expect(rows.map((r) => r.run_date)).toEqual(['2030-12-01', '2030-12-08']);
     expect(rows[1]).toMatchObject({ name: 'Renamed retainer', value: 2000000, owner_id: raj });
@@ -206,10 +207,10 @@ describe('Recurring deals', () => {
   it('does not make a deal for an owner who has left, and says why', async () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2031-06-01' }, raj);
     await admin.query(`UPDATE memberships SET status = 'deactivated' WHERE user_id = $1 AND tenant_id = $2`, [raj, tenant]);
-    expect(await rec.sweep(at('2031-06-02T06:00:00Z'))).toBe(0);
+    expect(await rec.sweep(at('2031-06-02T06:00:00Z'), mine())).toBe(0);
     expect((await admin.query(`SELECT last_error FROM deal_recurring WHERE id = $1`, [t.id])).rows[0].last_error).toMatch(/no longer active/);
     await admin.query(`UPDATE memberships SET status = 'active' WHERE user_id = $1 AND tenant_id = $2`, [raj, tenant]);
-    await rec.sweep(at('2031-06-02T06:00:00Z'));
+    await rec.sweep(at('2031-06-02T06:00:00Z'), mine());
     expect((await made(t.id)).map((x) => x.run_date)).toEqual(['2031-06-01', '2031-06-02']);
   });
 
@@ -217,7 +218,7 @@ describe('Recurring deals', () => {
     const t = await make({ every: 1, unit: 'days', start_date: '2032-06-01' });
     const srcB = (await admin.query(`INSERT INTO deals (tenant_id, name, pipeline_id, owner_id) VALUES ($1, 'B deal', $2, $3) RETURNING id`, [other, otherPipeline, zed])).rows[0].id;
     const tb = await as(zed, () => rec.create(ctx(zed, other), { deal_id: srcB, every: 1, unit: 'days', start_date: '2032-06-01' }), other);
-    await rec.sweep(at('2032-06-01T06:00:00Z'));
+    await rec.sweep(at('2032-06-01T06:00:00Z'), mine());
     expect((await made(t.id))[0].tenant_id).toBe(tenant);
     expect((await made(tb.id))[0].tenant_id).toBe(other);
     expect((await as(zed, () => rec.list(ctx(zed, other)), other)).templates.map((x: { id: string }) => x.id)).toEqual([tb.id]);
@@ -244,6 +245,30 @@ describe('Recurring deals', () => {
     expect((await as(viewer, () => rec.list(ctx(viewer)))).templates.length).toBeGreaterThan(0);
     await expect(as(viewer, () => rec.update(ctx(viewer), mine.id, { name: 'Nope' }))).rejects.toThrow(/permission/);
     await expect(as(viewer, () => rec.remove(ctx(viewer), mine.id))).rejects.toThrow(/permission/);
+  });
+
+  it('makes nothing while the source deal is in the recycle bin, and goes on when it is restored', async () => {
+    const src = await deal(ann);
+    const t = await as(ann, () => rec.create(ctx(ann), { deal_id: src, every: 1, unit: 'days', start_date: '2036-01-01' }));
+    // Binning is the owner's act (the database checks the delete right of whoever does it).
+    const bin = async (sql: string) => {
+      const c = await admin.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT set_config('app.system', 'on', true), set_config('app.user_id', $1, true), set_config('app.tenant_id', $2, true)`, [ann, tenant]);
+        await c.query(sql, [src]);
+        await c.query('COMMIT');
+      } finally {
+        c.release();
+      }
+    };
+    await bin(`UPDATE deals SET deleted_at = now() WHERE id = $1`);
+    expect(await rec.sweep(at('2036-01-05T06:00:00Z'), mine())).toBe(0);
+    expect(await made(t.id)).toHaveLength(0);
+    await bin(`UPDATE deals SET deleted_at = NULL WHERE id = $1`);
+    await rec.sweep(at('2036-01-05T06:00:00Z'), mine());
+    // The dates missed while it was binned are made once it is back.
+    expect((await made(t.id)).map((d) => d.run_date)).toEqual(['2036-01-01', '2036-01-02', '2036-01-03', '2036-01-04', '2036-01-05']);
   });
 
   it('allows one schedule per deal', async () => {
