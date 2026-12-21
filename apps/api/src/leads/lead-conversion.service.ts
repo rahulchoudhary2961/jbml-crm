@@ -4,7 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { parseGstin } from '../common/gst.js';
 import { emailNorms, phoneNorms, type Point } from '../common/contact-points.js';
-import { hasRight, requireCan, withCompanyWide } from '../common/access.js';
+import { hasRight, requireCan, withCompanyWide, requirePipelineAdd } from '../common/access.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { missingRequired, requiredMessage } from '../deals/deals.service.js';
 
@@ -289,6 +289,8 @@ export class LeadConversionService {
         }
         pipelineId ??= (await this.defaultPipeline(client)).default_id ?? undefined;
         if (!pipelineId) throw new BadRequestException('No sales pipeline exists for this company yet');
+        // The converting person must be allowed to add deals to this pipeline (CRM-36).
+        await requirePipelineAdd(this.db, ctx, pipelineId);
         const stage = (
           await client.query(`SELECT id, name, win_probability, required_fields FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position LIMIT 1`, [pipelineId])
         ).rows[0];

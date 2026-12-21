@@ -99,6 +99,11 @@ const EDIT_ENTITY: Record<Exclude<EditTable, 'invoices'>, Entity> = { leads: 'le
  * so a list can show which cells are editable (CRM-34 inline edit) and the database agrees with it.
  */
 export function canEditSql(table: EditTable, alias: string): string {
+  // Deals: the level is the one of the deal's own pipeline (CRM-36), looked up once per statement.
+  if (table === 'deals') {
+    const at = (level: string) => `${alias}.pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level = '${level}')`;
+    return `(CASE WHEN ${at('all')} THEN true WHEN ${at('shared')} THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN ${at('own')} THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
+  }
   const lvl =
     table === 'invoices'
       ? `(CASE WHEN ${alias}.invoice_type = 'quote' THEN (SELECT crm_level('quote', 'edit')) ELSE (SELECT crm_level('invoice', 'edit')) END)`
@@ -113,4 +118,13 @@ export function canEditSql(table: EditTable, alias: string): string {
 export async function refuseEdit(q: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, table: EditTable, id: string, what: string): Promise<never> {
   if ((await q.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id])).rows.length) throw new ForbiddenException(`You can see this ${what} but your role does not let you change it.`);
   throw new NotFoundException(`${what[0].toUpperCase()}${what.slice(1)} not found`);
+}
+
+/**
+ * Refuses adding a deal to a pipeline the person's roles do not allow it in (CRM-36). The row policy also says no, but deals are written
+ * company-wide (the person may hand the new deal to someone else), so the check is made here, as the person, before that.
+ */
+export async function requirePipelineAdd(db: DatabaseService, who: Who, pipelineId: string): Promise<void> {
+  const r = await db.query(`SELECT l.level FROM crm_deal_levels('add') l WHERE l.pipeline_id = $1`, [pipelineId], { tenantId: who.tenantId, userId: who.userId });
+  if (!r.rows[0] || r.rows[0].level === 'none') throw new ForbiddenException('Your role does not let you add deals to this pipeline');
 }

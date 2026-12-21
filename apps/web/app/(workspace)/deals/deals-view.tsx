@@ -73,6 +73,8 @@ export function DealsView() {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
+  // Adding is decided pipeline by pipeline (CRM-36): the roles' general deal right, then this pipeline's own.
+  const canAddHere = can(access, 'deal', 'add') && (pipelines.find((p) => p.id === pipelineId)?.access?.add ?? 'all') !== 'none';
   const [listData, setListData] = useState<DealList | null>(null);
   const canEditDeals = can(access, 'deal', 'edit');
   /** Inline edit (CRM-34): one field through the deal's own update, then that row is patched in place. Stage and status stay on the board and the deal page, which handle required fields and the won/lost reason. */
@@ -345,7 +347,7 @@ export function DealsView() {
             </Button>
           )}
           {hasRight(access, 'stages') && <Button onClick={() => setEditStages(true)}>Edit pipeline</Button>}
-          {can(access, 'deal', 'add') && (
+          {canAddHere && (
             <Button variant="primary" onClick={() => setNewOpen(true)} disabled={!pipeline}>
               New deal
             </Button>
@@ -545,7 +547,7 @@ export function DealsView() {
       {!pipeline ? (
         <StateBox title="No pipeline yet" action={<Button onClick={() => setEditStages(true)}>Create a pipeline</Button>} />
       ) : (listData?.all_count ?? 0) === 0 && view === 'open' ? (
-        <StateBox title="No open deals" action={<Button variant="primary" onClick={() => setNewOpen(true)}>New deal</Button>}>
+        <StateBox title="No open deals" action={canAddHere ? <Button variant="primary" onClick={() => setNewOpen(true)}>New deal</Button> : undefined}>
           Create a deal here, from a contact, or by converting a lead.
         </StateBox>
       ) : layout === 'calendar' ? (
@@ -972,6 +974,20 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
               >
                 New pipeline
               </Button>
+              <Button
+                onClick={async () => {
+                  const n = prompt('Name of the copy', `${pipeline.name} (copy)`);
+                  if (!n) return;
+                  try {
+                    const p = await api<Pipeline>(`/deals/pipelines/${pipeline.id}/copy`, { method: 'POST', body: { name: n } });
+                    onSaved(p.id, `Pipeline “${n}” created with the stages, permissions and form layout of ${pipeline.name}.`);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Could not copy');
+                  }
+                }}
+              >
+                Copy pipeline
+              </Button>
               {!pipeline.is_default && (
                 <Button onClick={async () => { await api(`/deals/pipelines/${pipeline.id}`, { method: 'PUT', body: { is_default: true } }); onSaved(null, `${pipeline.name} is now the default pipeline.`); }}>
                   Make default
@@ -979,6 +995,8 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
               )}
               <Button
                 variant="danger"
+                disabled={pipeline.is_default}
+                title={pipeline.is_default ? 'Make another pipeline the default first' : undefined}
                 onClick={async () => {
                   if (!confirm(`Delete the pipeline “${pipeline.name}”?`)) return;
                   try {

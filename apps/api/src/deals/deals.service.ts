@@ -5,7 +5,7 @@ import { bucketSql, counterSql } from '../common/counters.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, canEditSql, companyWide, hasRight, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, companyWide, hasRight, refuseEdit, requireCan, requirePipelineAdd, withCompanyWide } from '../common/access.js';
 import { UUID } from '../common/list-sql.js';
 import { cleanDealQuery, dealCalendarDay, dealOrder, dealWhere, DEAL_COUNTER_SQL, DEAL_COUNTERS } from './deal-query.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
@@ -102,11 +102,20 @@ export class DealsService {
 
   // ---- Pipelines and stages ----
 
+  /**
+   * The company's pipelines, with what the asking person may do in each (CRM-36): read, add, edit and delete levels from their
+   * roles' per-pipeline permissions. A pipeline they cannot read is left out, unless they manage pipelines.
+   */
   async getPipelines(tenantId: string) {
+    const lvl = (a: string) => `COALESCE((SELECT l.level FROM crm_deal_levels('${a}') l WHERE l.pipeline_id = p.id), 'none')`;
     const result = await this.db.query(
-      `SELECT p.id, p.name, p.is_default,
-              (SELECT count(*)::int FROM deals d WHERE d.pipeline_id = p.id AND d.status = 'open') AS open_deals
-       FROM pipelines p ORDER BY p.is_default DESC, p.name`,
+      `SELECT id, name, is_default, open_deals, json_build_object('read', read_level, 'add', add_level, 'edit', edit_level, 'delete', delete_level) AS access
+         FROM (SELECT p.id, p.name, p.is_default,
+                      (SELECT count(*)::int FROM deals d WHERE d.pipeline_id = p.id AND d.status = 'open') AS open_deals,
+                      ${lvl('read')} AS read_level, ${lvl('add')} AS add_level, ${lvl('edit')} AS edit_level, ${lvl('delete')} AS delete_level
+                 FROM pipelines p) p
+        WHERE read_level <> 'none' OR crm_right('pipelines')
+        ORDER BY is_default DESC, name`,
       [],
       { tenantId }
     );
@@ -127,19 +136,66 @@ export class DealsService {
     return result.rows[0] || null;
   }
 
+  /** Plan limit (PRD "Plans, pricing and limits"): Free 1, Start 2, Standard 10. */
+  private async assertPipelineRoom(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, tenantId: string) {
+    const plan = (await client.query(`SELECT plan FROM tenants WHERE id = $1`, [tenantId])).rows[0]?.plan ?? 'free';
+    const limit = ({ free: 1, start: 2, standard: 10 } as Record<string, number>)[plan];
+    const count = (await client.query(`SELECT count(*)::int AS n FROM pipelines`)).rows[0].n;
+    if (limit !== undefined && count >= limit) {
+      throw new HttpException(
+        { statusCode: 402, limit: true, message: `Your plan allows ${limit} pipeline${limit === 1 ? '' : 's'}. Upgrade to add more.` },
+        HttpStatus.PAYMENT_REQUIRED
+      );
+    }
+  }
+
+  /**
+   * Copies a pipeline with everything that makes it work (CRM-36): its stages (names, order, probability, required fields, colours),
+   * the roles' permissions for it, the company's form layout for it, and the custom fields that are required at one of its stages
+   * (required at the copy's matching stage too). The copy starts with no deals and is not the default.
+   */
+  async copyPipeline(ctx: Ctx, sourceId: string, body: { name?: string }) {
+    const id = await this.db.transaction(async (client) => {
+      const src = (await client.query(`SELECT id, name FROM pipelines WHERE id = $1`, [sourceId])).rows[0];
+      if (!src) throw new NotFoundException('Pipeline not found');
+      const name = body?.name === undefined || body.name === '' ? `${src.name} (copy)`.slice(0, 100) : cleanName(body.name, 'Pipeline name');
+      await this.assertPipelineRoom(client, ctx.tenantId);
+      const created = (await client.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, $2, false) RETURNING id`, [ctx.tenantId, name])).rows[0].id as string;
+      const stages = (await client.query(`SELECT id, name, position, win_probability, required_fields, color FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position`, [sourceId])).rows;
+      const idMap = new Map<string, string>();
+      for (const st of stages) {
+        const r = await client.query(
+          `INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields, color) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+          [created, st.name, st.position, st.win_probability, JSON.stringify(st.required_fields ?? []), st.color]
+        );
+        idMap.set(st.id, r.rows[0].id);
+      }
+      await client.query(
+        `INSERT INTO crm_role_pipeline_permissions (role_id, tenant_id, pipeline_id, action, level)
+         SELECT role_id, tenant_id, $2, action, level FROM crm_role_pipeline_permissions WHERE pipeline_id = $1`,
+        [sourceId, created]
+      );
+      await client.query(
+        `INSERT INTO form_layouts (tenant_id, entity, pipeline_id, user_id, layout, allow_personal)
+         SELECT tenant_id, entity, $2, NULL, layout, allow_personal FROM form_layouts WHERE entity = 'deal' AND pipeline_id = $1 AND user_id IS NULL`,
+        [sourceId, created]
+      );
+      // A custom field required at a stage of the source is required at the copy's stage in the same place.
+      for (const [from, to] of idMap) {
+        await client.query(
+          `UPDATE custom_fields SET required_stages = array_append(required_stages, $2::text) WHERE entity = 'deal' AND $1::text = ANY(required_stages) AND NOT ($2::text = ANY(required_stages))`,
+          [from, to]
+        );
+      }
+      return created;
+    }, ctx);
+    return this.getPipelineWithStages(ctx.tenantId, id);
+  }
+
   async createPipeline(ctx: Ctx, body: { name?: string }) {
     const name = cleanName(body?.name, 'Pipeline name');
     return this.db.transaction(async (client) => {
-      // Plan limit (PRD "Plans, pricing and limits"): Free 1, Start 2, Standard 10.
-      const plan = (await client.query(`SELECT plan FROM tenants WHERE id = $1`, [ctx.tenantId])).rows[0]?.plan ?? 'free';
-      const limit = ({ free: 1, start: 2, standard: 10 } as Record<string, number>)[plan];
-      const count = (await client.query(`SELECT count(*)::int AS n FROM pipelines`)).rows[0].n;
-      if (limit !== undefined && count >= limit) {
-        throw new HttpException(
-          { statusCode: 402, limit: true, message: `Your plan allows ${limit} pipeline${limit === 1 ? '' : 's'}. Upgrade to add more.` },
-          HttpStatus.PAYMENT_REQUIRED
-        );
-      }
+      await this.assertPipelineRoom(client, ctx.tenantId);
       const p = await client.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, $2, false) RETURNING id`, [ctx.tenantId, name]);
       for (const [i, [stage, prob]] of DEFAULT_STAGES.entries()) {
         await client.query(`INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability) VALUES ($1, $2, $3, $4)`, [p.rows[0].id, stage, i + 1, prob]);
@@ -166,18 +222,16 @@ export class DealsService {
   async deletePipeline(ctx: Ctx, pipelineId: string) {
     return this.db.transaction(async (client) => {
       // Deals in the recycle bin still belong to the pipeline, so they count too.
+      const p = (await client.query(`SELECT is_default FROM pipelines WHERE id = $1`, [pipelineId])).rows[0];
+      if (!p) throw new NotFoundException('Pipeline not found');
+      // The default pipeline is where new deals and leads land (CRM-36): make another pipeline the default first.
+      if (p.is_default) throw new BadRequestException('The default pipeline cannot be deleted. Make another pipeline the default first.');
       await showDeleted(client);
       await companyWide(client);
       const deals = await client.query(`SELECT count(*) FILTER (WHERE deleted_at IS NULL)::int AS live, count(*) FILTER (WHERE deleted_at IS NOT NULL)::int AS binned FROM deals WHERE pipeline_id = $1`, [pipelineId]);
       if (deals.rows[0].live > 0) throw new BadRequestException('Move or delete the deals in this pipeline first');
       if (deals.rows[0].binned > 0) throw new BadRequestException(`${deals.rows[0].binned} deal${deals.rows[0].binned === 1 ? ' is' : 's are'} in the recycle bin and still belong to this pipeline. Restore or permanently delete ${deals.rows[0].binned === 1 ? 'it' : 'them'} first.`);
-      const total = await client.query(`SELECT count(*)::int AS n FROM pipelines`);
-      if (total.rows[0].n <= 1) throw new BadRequestException('You need at least one pipeline');
-      const r = await client.query(`DELETE FROM pipelines WHERE id = $1 RETURNING is_default`, [pipelineId]);
-      if (r.rows.length === 0) throw new NotFoundException('Pipeline not found');
-      if (r.rows[0].is_default) {
-        await client.query(`UPDATE pipelines SET is_default = true WHERE id = (SELECT id FROM pipelines ORDER BY created_at LIMIT 1)`);
-      }
+      await client.query(`DELETE FROM pipelines WHERE id = $1`, [pipelineId]);
       return { deleted: true };
     }, ctx);
   }
@@ -411,6 +465,7 @@ export class DealsService {
     const value = cleanValue(data.value);
     const close = cleanDate(data.expected_close_date);
     await requireCan(this.db, ctx, 'deal', 'add');
+    await requirePipelineAdd(this.db, ctx, data.pipeline_id);
     return this.db
       .transaction(async (client) => {
         await this.assertVisible(client, 'pipelines', data.pipeline_id, 'pipeline');

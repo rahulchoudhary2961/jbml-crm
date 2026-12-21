@@ -15,6 +15,8 @@ export interface Pipeline {
   is_default: boolean;
   open_deals?: number;
   stages?: Stage[];
+  /** What this person may do with deals in the pipeline (CRM-36): none, own, shared or all; add is none or all. */
+  access?: { read: string; add: string; edit: string; delete: string };
 }
 /** How a deal's repeat label reads (CRM-30). */
 export const REPEAT_LABEL = { deal: 'Repeat deal', enquiry: 'Repeat enquiry' } as const;

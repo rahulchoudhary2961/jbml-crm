@@ -56,6 +56,13 @@ export class DealsController {
     return found(await this.deals.getPipelineWithStages(req.tenantId, pipelineId), 'Pipeline');
   }
 
+  /** A copy of a pipeline with its stages, permissions and layout (CRM-36). */
+  @Post('pipelines/:pipelineId/copy')
+  async copyPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
+    await requireRight(this.db, ctx(req), 'pipelines', 'add pipelines');
+    return this.deals.copyPipeline(ctx(req), pipelineId, body ?? {});
+  }
+
   @Put('pipelines/:pipelineId')
   async updatePipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
     await requireRight(this.db, ctx(req), 'pipelines', 'change pipelines');

@@ -17,6 +17,8 @@ interface Role {
   is_default: boolean;
   rights: Record<string, boolean>;
   permissions: Record<Entity, Record<Action, Level>>;
+  /** Deal permissions that differ for one pipeline (CRM-36): only the overrides; anything missing follows the general deal level. */
+  pipeline_permissions: Record<string, Partial<Record<Action, Level>>>;
   member_ids: string[];
 }
 interface Person {
@@ -29,6 +31,7 @@ interface Person {
 }
 interface RolesData {
   roles: Role[];
+  pipelines: { id: string; name: string; is_default: boolean }[];
   people: Person[];
   entities: Entity[];
   actions: Action[];
@@ -83,13 +86,25 @@ export function RolesView() {
 
   const active = data?.roles.find((r) => r.id === activeId) ?? null;
   useEffect(() => {
-    setDraft(active ? { ...active, permissions: structuredClone(active.permissions), rights: { ...active.rights } } : null);
+    setDraft(active ? { ...active, permissions: structuredClone(active.permissions), pipeline_permissions: structuredClone(active.pipeline_permissions ?? {}), rights: { ...active.rights } } : null);
     setDirty(false);
   }, [active]);
 
   const locked = draft?.system_key === 'administrator';
   const set = (entity: Entity, action: Action, level: Level) => {
     setDraft((d) => (d ? { ...d, permissions: { ...d.permissions, [entity]: { ...d.permissions[entity], [action]: level } } } : d));
+    setDirty(true);
+    setMessage('');
+  };
+  /** One cell of the "Deals by pipeline" table; null puts the pipeline back on the role's general deal level. */
+  const setPipeline = (pipelineId: string, action: Action, level: Level | null) => {
+    setDraft((d) => {
+      if (!d) return d;
+      const mine = { ...d.pipeline_permissions[pipelineId] };
+      if (level === null) delete mine[action];
+      else mine[action] = level;
+      return { ...d, pipeline_permissions: { ...d.pipeline_permissions, [pipelineId]: mine } };
+    });
     setDirty(true);
     setMessage('');
   };
@@ -111,7 +126,13 @@ export function RolesView() {
 
   const save = async () => {
     if (!draft) return;
-    await run(() => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions: draft.permissions, rights: draft.rights } }), 'Saved. It applies to everyone in this role on their next click.');
+    // Every pipeline and action is sent: a level sets the override, null takes it off.
+    const overrides: Record<string, Record<string, Level | null>> = {};
+    for (const p of data?.pipelines ?? []) overrides[p.id] = Object.fromEntries((data?.actions ?? []).map((a) => [a, draft.pipeline_permissions[p.id]?.[a] ?? null]));
+    await run(
+      () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions: draft.permissions, rights: draft.rights, pipeline_permissions: overrides } }),
+      'Saved. It applies to everyone in this role on their next click.',
+    );
   };
   const create = (copy?: string) =>
     run(() => api<RolesData>('/access/roles', { method: 'POST', body: { name: newName, copy_from: copy } }), 'Role added.').then(() => setNewName(''));
@@ -253,6 +274,59 @@ export function RolesView() {
                 </tbody>
               </table>
             </div>
+            {data.pipelines.length > 1 && (
+              <section aria-label="Deals by pipeline" className="flex flex-col gap-2">
+                <h3 className="text-md font-semibold">Deals by pipeline</h3>
+                <p className="text-sm text-ink-500">
+                  The deal row above applies to every pipeline. Here a pipeline can differ: for example read all deals in Sales, but only your own in Renewals, or none in Partners.
+                </p>
+                <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+                  <table className="w-full min-w-[40rem] text-left text-base">
+                    <caption className="sr-only">What {active.name} may do with deals in each pipeline</caption>
+                    <thead>
+                      <tr className="border-b border-line text-sm text-ink-500">
+                        <th scope="col" className="p-2 font-medium">
+                          Pipeline
+                        </th>
+                        {data.actions.map((a) => (
+                          <th key={a} scope="col" className="p-2 font-medium">
+                            {ACTION_LABEL[a]}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.pipelines.map((p) => (
+                        <tr key={p.id} className="border-b border-line last:border-0">
+                          <th scope="row" className="p-2 font-medium">
+                            {p.name}
+                            {p.is_default && <span className="ml-2 text-sm font-normal text-ink-500">Default</span>}
+                          </th>
+                          {data.actions.map((a) => (
+                            <td key={a} className="p-1">
+                              <select
+                                aria-label={`${ACTION_LABEL[a]} deals in ${p.name}`}
+                                disabled={locked}
+                                className={cn(field, 'w-full min-w-28 px-2')}
+                                value={draft.pipeline_permissions[p.id]?.[a] ?? ''}
+                                onChange={(ev) => setPipeline(p.id, a, ev.target.value === '' ? null : (ev.target.value as Level))}
+                              >
+                                <option value="">As above</option>
+                                {(YES_NO.includes(a) ? (['none', 'all'] as Level[]) : data.levels).map((l) => (
+                                  <option key={l} value={l}>
+                                    {YES_NO.includes(a) ? (l === 'none' ? 'No' : 'Yes') : LEVEL_LABEL[l]}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
             <p className="text-sm text-ink-500">
               “Own” means records the person is responsible for. “Own and shared” adds records marked visible to everyone. Exporting hides the Export button; the list a person can export is already limited by what they may view.
             </p>

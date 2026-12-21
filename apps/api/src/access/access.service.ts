@@ -41,6 +41,9 @@ export class AccessService {
     const roles = (await this.db.query(`SELECT id, name, system_key, is_default, rights FROM crm_roles ORDER BY (system_key IS NULL), name`, [], ctx)).rows;
     const perms = (await this.db.query(`SELECT role_id, entity, action, level FROM crm_role_permissions`, [], ctx)).rows;
     const members = (await this.db.query(`SELECT role_id, user_id FROM crm_role_members`, [], ctx)).rows;
+    // Deal permissions that differ for one pipeline (CRM-36): only the overrides are stored; everything else follows the role's general deal level.
+    const overrides = (await this.db.query(`SELECT role_id, pipeline_id, action, level FROM crm_role_pipeline_permissions`, [], ctx)).rows;
+    const pipelines = (await this.db.query(`SELECT id, name, is_default FROM pipelines ORDER BY is_default DESC, name`, [], ctx)).rows;
     const people = (await this.db.query(`SELECT id, email, full_name, role, status FROM tenant_members() ORDER BY COALESCE(full_name, email)`, [], ctx)).rows;
     return {
       roles: roles.map((r) => ({
@@ -50,8 +53,10 @@ export class AccessService {
         is_default: r.is_default as boolean,
         rights: r.rights as Record<string, boolean>,
         permissions: Object.fromEntries(ENTITIES.map((e) => [e, Object.fromEntries(ACTIONS.map((a) => [a, (perms.find((p) => p.role_id === r.id && p.entity === e && p.action === a)?.level ?? 'none') as Level]))])),
+        pipeline_permissions: this.groupOverrides(overrides.filter((o) => o.role_id === r.id)),
         member_ids: members.filter((m) => m.role_id === r.id).map((m) => m.user_id as string),
       })),
+      pipelines: pipelines.map((p) => ({ id: p.id as string, name: p.name as string, is_default: p.is_default as boolean })),
       people: people.map((p) => ({
         id: p.id as string,
         name: (p.full_name as string | null) || (p.email as string),
@@ -66,6 +71,12 @@ export class AccessService {
       levels: LEVELS,
       rights: RIGHTS,
     };
+  }
+
+  private groupOverrides(rows: { pipeline_id: string; action: string; level: string }[]) {
+    const out: Record<string, Record<string, Level>> = {};
+    for (const o of rows) (out[o.pipeline_id] ??= {})[o.action] = o.level as Level;
+    return out;
   }
 
   private cleanName(raw: unknown): string {
@@ -94,6 +105,10 @@ export class AccessService {
             `INSERT INTO crm_role_permissions (role_id, tenant_id, entity, action, level) SELECT $1, tenant_id, entity, action, level FROM crm_role_permissions WHERE role_id = $2`,
             [row.id, from.id]
           );
+          await client.query(
+            `INSERT INTO crm_role_pipeline_permissions (role_id, tenant_id, pipeline_id, action, level) SELECT $1, tenant_id, pipeline_id, action, level FROM crm_role_pipeline_permissions WHERE role_id = $2`,
+            [row.id, from.id]
+          );
           await client.query(`UPDATE crm_roles SET rights = (SELECT rights FROM crm_roles WHERE id = $2) WHERE id = $1`, [row.id, from.id]);
         }
         return row.id as string;
@@ -106,7 +121,7 @@ export class AccessService {
   }
 
   /** Renames a role and sets what it allows. The Administrator role cannot be changed. */
-  async update(ctx: Who, id: string, body: { name?: unknown; permissions?: unknown; rights?: unknown }) {
+  async update(ctx: Who, id: string, body: { name?: unknown; permissions?: unknown; rights?: unknown; pipeline_permissions?: unknown }) {
     await this.db
       .transaction(async (client) => {
         const role = await this.role(client, id);
@@ -128,6 +143,30 @@ export class AccessService {
                 `INSERT INTO crm_role_permissions (role_id, tenant_id, entity, action, level) VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT (role_id, entity, action) DO UPDATE SET level = EXCLUDED.level`,
                 [id, ctx.tenantId, entity, action, level]
+              );
+            }
+          }
+          await client.query(`UPDATE crm_roles SET updated_at = now() WHERE id = $1`, [id]);
+        }
+        if (body?.pipeline_permissions !== undefined) {
+          // { pipelineId: { action: level | null } }; null (or "inherit") takes the override off, so the role's general deal level applies again.
+          const pp = body.pipeline_permissions as Record<string, Record<string, string | null>>;
+          if (!pp || typeof pp !== 'object' || Array.isArray(pp)) throw new BadRequestException('Pipeline permissions are not valid');
+          const known = new Set((await client.query(`SELECT id FROM pipelines`)).rows.map((x) => x.id as string));
+          for (const [pipelineId, actions] of Object.entries(pp)) {
+            if (!UUID.test(pipelineId) || !known.has(pipelineId)) throw new BadRequestException('Choose pipelines from the list');
+            for (const [action, level] of Object.entries(actions ?? {})) {
+              if (!(ACTIONS as readonly string[]).includes(action)) throw new BadRequestException(`Unknown action: ${action}`);
+              if (level === null || level === 'inherit') {
+                await client.query(`DELETE FROM crm_role_pipeline_permissions WHERE role_id = $1 AND pipeline_id = $2 AND action = $3`, [id, pipelineId, action]);
+                continue;
+              }
+              if (typeof level !== 'string' || !(LEVELS as readonly string[]).includes(level)) throw new BadRequestException(`Unknown level: ${String(level)}`);
+              if (YES_NO.includes(action as Action) && level !== 'none' && level !== 'all') throw new BadRequestException(`${action} is yes or no`);
+              await client.query(
+                `INSERT INTO crm_role_pipeline_permissions (role_id, tenant_id, pipeline_id, action, level) VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (role_id, pipeline_id, action) DO UPDATE SET level = EXCLUDED.level`,
+                [id, ctx.tenantId, pipelineId, action, level]
               );
             }
           }
