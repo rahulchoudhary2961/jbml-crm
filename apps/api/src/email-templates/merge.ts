@@ -109,14 +109,14 @@ function fillLine(line: string, values: Record<string, string>, multiline: boole
 export type Merged = { text: string; empty: string[] };
 
 /** Fills a body: line by line, then no run of blank lines longer than one, and no blank lines at either end. */
-export function mergeBody(template: string, values: Record<string, string>): Merged {
+export function mergeBody(template: string, values: Record<string, string>, max: number = MAX_RENDERED_BODY): Merged {
   const empty = new Set<string>();
   const lines: string[] = [];
   for (const l of template.replace(/\r\n?/g, '\n').split('\n')) {
     const r = fillLine(l, values, true, empty);
     if (r !== null) lines.push(r);
   }
-  return { text: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_RENDERED_BODY), empty: [...empty] };
+  return { text: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max), empty: [...empty] };
 }
 
 /** Fills a subject: one line. */

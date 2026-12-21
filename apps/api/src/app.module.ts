@@ -29,6 +29,7 @@ import { AccessModule } from './access/access.module.js';
 import { EmailTemplatesModule } from './email-templates/email-templates.module.js';
 import { SavedViewsModule } from './views/saved-views.module.js';
 import { RecurringDealsModule } from './recurring-deals/recurring-deals.module.js';
+import { DocumentsModule } from './documents/documents.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -67,6 +68,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AccessModule,
     EmailTemplatesModule,
     RecurringDealsModule,
+    DocumentsModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],
