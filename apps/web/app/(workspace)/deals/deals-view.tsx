@@ -346,6 +346,9 @@ export function DealsView() {
               Export
             </Button>
           )}
+          <Link href="/deals/recurring" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
+            Recurring deals
+          </Link>
           {hasRight(access, 'stages') && <Button onClick={() => setEditStages(true)}>Edit pipeline</Button>}
           {canAddHere && (
             <Button variant="primary" onClick={() => setNewOpen(true)} disabled={!pipeline}>
