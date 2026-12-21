@@ -25,6 +25,7 @@ import { TeamModule } from './team/team.module.js';
 import { CollabModule } from './collab/collab.module.js';
 import { AccessModule } from './access/access.module.js';
 import { SavedViewsModule } from './views/saved-views.module.js';
+import { RecurringDealsModule } from './recurring-deals/recurring-deals.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -59,6 +60,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     CollabModule,
     SavedViewsModule,
     AccessModule,
+    RecurringDealsModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],

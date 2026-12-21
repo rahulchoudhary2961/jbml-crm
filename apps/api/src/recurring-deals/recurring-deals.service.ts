@@ -1,0 +1,246 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '../database/database.service.js';
+import { requireCan } from '../common/access.js';
+
+type Ctx = { tenantId: string; userId?: string };
+
+export const UNITS = ['days', 'weeks', 'months'] as const;
+const UNIT_WORD: Record<string, [string, string]> = { days: ['day', 'days'], weeks: ['week', 'weeks'], months: ['month', 'months'] };
+
+/** What a template looks like to the screens: its fields, the schedule, and where it stands. */
+const SELECT = `SELECT t.id, t.name, t.description, t.pipeline_id, p.name AS pipeline_name, t.stage_id, s.name AS stage_name, t.value, t.owner_id,
+    t.contact_id, t.company_id, t.source, t.deal_type, t.custom, t.source_deal_id, t.every, t.unit, t.start_date::text AS start_date,
+    t.end_kind, t.max_runs, t.end_date::text AS end_date, t.status, t.last_error, t.created_at, t.updated_at,
+    (SELECT count(*)::int FROM deal_recurring_runs r WHERE r.template_id = t.id) AS runs_done,
+    (SELECT max(r.run_date)::text FROM deal_recurring_runs r WHERE r.template_id = t.id) AS last_run,
+    (SELECT CASE WHEN t.status <> 'active' THEN NULL
+                 WHEN t.end_kind = 'after' AND (SELECT count(*) FROM deal_recurring_runs r WHERE r.template_id = t.id) >= t.max_runs THEN NULL
+                 WHEN t.end_kind = 'on' AND crm_recurring_date(t.unit, t.every, t.start_date, t.next_index) > t.end_date THEN NULL
+                 ELSE crm_recurring_date(t.unit, t.every, t.start_date, t.next_index)::text END) AS next_run
+  FROM deal_recurring t JOIN pipelines p ON p.id = t.pipeline_id LEFT JOIN pipeline_stages s ON s.id = t.stage_id`;
+
+function cleanDate(v: unknown, what: string): string {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new BadRequestException(`${what} must look like 2026-12-31`);
+  return v;
+}
+
+/** 2030-03-15 -> 15 Mar 2030. */
+const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+function describe(every: number, unit: string) {
+  const [one, many] = UNIT_WORD[unit];
+  return every === 1 ? `every ${one}` : `every ${every} ${many}`;
+}
+
+/** Today's date in India. */
+export const istToday = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
+
+@Injectable()
+export class RecurringDealsService {
+  constructor(private db: DatabaseService) {}
+
+  private async log(client: PoolClient, ctx: Ctx, dealId: string | null, text: string) {
+    if (!dealId) return;
+    await client.query(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, body, user_id) VALUES ($1, $2, 'activity', $3, $4)`, [ctx.tenantId, dealId, text, ctx.userId ?? null]);
+  }
+
+  private schedule(body: Record<string, unknown>, prev?: { every: number; unit: string; start_date: string; end_kind: string; max_runs: number | null; end_date: string | null }) {
+    const every = body.every === undefined ? prev?.every : Number(body.every);
+    if (!Number.isInteger(every) || (every as number) < 1 || (every as number) > 365) throw new BadRequestException('Repeat every a whole number from 1 to 365');
+    const unit = (body.unit ?? prev?.unit) as string;
+    if (!(UNITS as readonly string[]).includes(unit)) throw new BadRequestException('Repeat in days, weeks or months');
+    const start = cleanDate(body.start_date ?? prev?.start_date, 'The start date');
+    const endKind = (body.end_kind ?? prev?.end_kind ?? 'never') as string;
+    if (!['never', 'after', 'on'].includes(endKind)) throw new BadRequestException('End must be never, after a number of runs, or on a date');
+    let maxRuns: number | null = null;
+    let endDate: string | null = null;
+    if (endKind === 'after') {
+      maxRuns = Number(body.max_runs ?? prev?.max_runs);
+      if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 1000) throw new BadRequestException('The number of runs must be from 1 to 1000');
+    }
+    if (endKind === 'on') {
+      endDate = cleanDate(body.end_date ?? prev?.end_date, 'The end date');
+      if (endDate < start) throw new BadRequestException('The end date cannot be before the start date');
+    }
+    return { every: every as number, unit, start, endKind, maxRuns, endDate };
+  }
+
+  private async assertVisible(client: PoolClient, table: 'contacts' | 'companies' | 'users', id: unknown, what: string) {
+    if (!id) return;
+    const sql = table === 'users' ? `SELECT 1 FROM tenant_members() WHERE id = $1 AND status = 'active'` : `SELECT 1 FROM ${table} WHERE id = $1`;
+    if (!(await client.query(sql, [id])).rows.length) throw new BadRequestException(table === 'users' ? 'The owner must be an active member of this company' : `That ${what} does not exist`);
+  }
+
+  async list(ctx: Ctx) {
+    await requireCan(this.db, ctx, 'deal', 'read');
+    const r = await this.db.query(`${SELECT} WHERE t.deleted_at IS NULL ORDER BY t.created_at DESC`, [], ctx);
+    return { templates: r.rows };
+  }
+
+  async get(ctx: Ctx, id: string) {
+    await requireCan(this.db, ctx, 'deal', 'read');
+    const r = await this.db.query(`${SELECT} WHERE t.id = $1 AND t.deleted_at IS NULL`, [id], ctx);
+    if (!r.rows[0]) throw new NotFoundException('Recurring deal not found');
+    return r.rows[0];
+  }
+
+  /** For a deal page: the schedule this deal is the template of, and the schedule that made this deal. */
+  async forDeal(ctx: Ctx, dealId: string) {
+    const r = await this.db.transaction(async (client) => {
+      const own = await client.query(`${SELECT} WHERE t.source_deal_id = $1 AND t.deleted_at IS NULL`, [dealId]);
+      const made = await client.query(
+        `SELECT t.id, t.name, r.run_date::text AS run_date FROM deal_recurring_runs r JOIN deal_recurring t ON t.id = r.template_id WHERE r.deal_id = $1 LIMIT 1`,
+        [dealId]
+      );
+      return { template: own.rows[0] ?? null, made_by: made.rows[0] ?? null };
+    }, ctx);
+    return r;
+  }
+
+  /** "Make recurring": copies the deal's current values into a template and starts the schedule. */
+  async create(ctx: Ctx, body: Record<string, unknown>) {
+    if (typeof body?.deal_id !== 'string') throw new BadRequestException('deal_id is required');
+    await requireCan(this.db, ctx, 'deal', 'add', 'You do not have permission to add deals, so you cannot make one recurring');
+    await requireCan(this.db, ctx, 'deal', 'edit', 'You do not have permission to change deals, so you cannot make one recurring');
+    const s = this.schedule(body);
+    const today = istToday();
+    return this.db.transaction(async (client) => {
+      const deal = (await client.query(`SELECT id, name, description, pipeline_id, stage_id, value, owner_id, contact_id, company_id, source, deal_type, custom FROM deals WHERE id = $1`, [body.deal_id])).rows[0];
+      if (!deal) throw new NotFoundException('Deal not found');
+      if ((await client.query(`SELECT 1 FROM deal_recurring WHERE source_deal_id = $1 AND deleted_at IS NULL`, [deal.id])).rows.length) {
+        throw new ConflictException('This deal is already recurring. Change or stop its schedule instead.');
+      }
+      const r = await client.query(
+        `INSERT INTO deal_recurring (tenant_id, source_deal_id, name, description, pipeline_id, stage_id, value, owner_id, contact_id, company_id, source, deal_type, custom,
+                                     every, unit, start_date, end_kind, max_runs, end_date, next_index, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, crm_recurring_index_from($15, $14, $16::date, $20::date), $21) RETURNING id`,
+        [ctx.tenantId, deal.id, deal.name, deal.description, deal.pipeline_id, deal.stage_id, deal.value, deal.owner_id ?? ctx.userId ?? null, deal.contact_id, deal.company_id,
+         deal.source, deal.deal_type, JSON.stringify(deal.custom ?? {}), s.every, s.unit, s.start, s.endKind, s.maxRuns, s.endDate, today, ctx.userId ?? null]
+      );
+      await this.log(client, ctx, deal.id, `Made the deal recurring: ${describe(s.every, s.unit)} from ${day(s.start)}`);
+      return r.rows[0].id as string;
+    }, ctx).then((id) => this.get(ctx, id));
+  }
+
+  async update(ctx: Ctx, id: string, body: Record<string, unknown>) {
+    await requireCan(this.db, ctx, 'deal', 'edit');
+    return this.db.transaction(async (client) => {
+      const prev = (await client.query(`SELECT *, start_date::text AS start_date, end_date::text AS end_date FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id])).rows[0];
+      if (!prev) throw new NotFoundException('Recurring deal not found');
+      const sets: string[] = [];
+      const vals: unknown[] = [id];
+      const set = (col: string, v: unknown) => { vals.push(v); sets.push(`${col} = $${vals.length}`); };
+      if (body.name !== undefined) {
+        if (typeof body.name !== 'string' || !body.name.trim()) throw new BadRequestException('Deal name is required');
+        set('name', body.name.trim().slice(0, 200));
+      }
+      if (body.description !== undefined) set('description', typeof body.description === 'string' && body.description.trim() ? body.description.trim().slice(0, 5000) : null);
+      if (body.value !== undefined) {
+        const n = body.value === null || body.value === '' ? null : Number(body.value);
+        if (n !== null && (!Number.isInteger(n) || n < 0)) throw new BadRequestException('Deal value must be a whole number of paise, 0 or more');
+        set('value', n);
+      }
+      if (body.owner_id !== undefined) { await this.assertVisible(client, 'users', body.owner_id, 'owner'); set('owner_id', body.owner_id || null); }
+      if (body.contact_id !== undefined) { await this.assertVisible(client, 'contacts', body.contact_id, 'contact'); set('contact_id', body.contact_id || null); }
+      if (body.company_id !== undefined) { await this.assertVisible(client, 'companies', body.company_id, 'company'); set('company_id', body.company_id || null); }
+      if (body.source !== undefined) set('source', typeof body.source === 'string' && body.source.trim() ? body.source.trim().slice(0, 200) : null);
+      if (body.deal_type !== undefined) set('deal_type', typeof body.deal_type === 'string' && body.deal_type.trim() ? body.deal_type.trim().slice(0, 50) : null);
+      if (body.stage_id !== undefined) {
+        if (body.stage_id && !(await client.query(`SELECT 1 FROM pipeline_stages WHERE id = $1 AND pipeline_id = $2`, [body.stage_id, prev.pipeline_id])).rows.length) {
+          throw new BadRequestException('That stage is not in this pipeline');
+        }
+        set('stage_id', body.stage_id || null);
+      }
+      const touchesSchedule = ['every', 'unit', 'start_date', 'end_kind', 'max_runs', 'end_date'].some((k) => body[k] !== undefined);
+      let rescheduled = false;
+      if (touchesSchedule) {
+        const s = this.schedule(body, prev);
+        set('every', s.every); set('unit', s.unit); set('start_date', s.start); set('end_kind', s.endKind); set('max_runs', s.maxRuns); set('end_date', s.endDate);
+        rescheduled = true;
+      }
+      if (!sets.length) throw new BadRequestException('Nothing to change');
+      const upd = await client.query(`UPDATE deal_recurring SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING id`, vals);
+      if (!upd.rows.length) throw new ForbiddenException('You can see this recurring deal but your role does not let you change it.');
+      if (rescheduled) await this.restart(client, id, false);
+      await this.log(client, ctx, prev.source_deal_id, 'Changed the recurring schedule');
+    }, ctx).then(() => this.get(ctx, id));
+  }
+
+  /**
+   * Points the schedule at the next date from today (or the day after the last run). Dates in between are skipped, not made late.
+   * An ended schedule starts again only if its end rules still allow another run.
+   */
+  private async restart(client: PoolClient, id: string, activate: boolean) {
+    await client.query(
+      `UPDATE deal_recurring t SET next_index = crm_recurring_index_from(t.unit, t.every, t.start_date,
+           GREATEST((now() AT TIME ZONE 'Asia/Kolkata')::date, COALESCE((SELECT max(r.run_date) + 1 FROM deal_recurring_runs r WHERE r.template_id = t.id), '0001-01-01'::date))),
+         status = CASE WHEN $2 OR t.status = 'ended' THEN 'active' ELSE t.status END, last_error = NULL
+       WHERE t.id = $1`,
+      [id, activate]
+    );
+  }
+
+  async setPaused(ctx: Ctx, id: string, paused: boolean) {
+    await requireCan(this.db, ctx, 'deal', 'edit');
+    await this.db.transaction(async (client) => {
+      const prev = (await client.query(`SELECT source_deal_id, status FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id])).rows[0];
+      if (!prev) throw new NotFoundException('Recurring deal not found');
+      if (paused) {
+        const r = await client.query(`UPDATE deal_recurring SET status = 'paused', updated_at = now() WHERE id = $1 AND status = 'active' RETURNING id`, [id]);
+        if (r.rows.length) await this.log(client, ctx, prev.source_deal_id, 'Paused the recurring schedule');
+      } else {
+        // Resuming skips the dates that passed while it was paused.
+        await this.restart(client, id, true);
+        await client.query(`UPDATE deal_recurring SET updated_at = now() WHERE id = $1`, [id]);
+        await this.log(client, ctx, prev.source_deal_id, 'Resumed the recurring schedule');
+      }
+    }, ctx);
+    return this.get(ctx, id);
+  }
+
+  /** Stops the schedule for good. Deals it already made stay. */
+  async remove(ctx: Ctx, id: string) {
+    await requireCan(this.db, ctx, 'deal', 'edit');
+    await this.db.transaction(async (client) => {
+      const r = await client.query(`UPDATE deal_recurring SET deleted_at = now(), deleted_by = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING source_deal_id`, [id, ctx.userId ?? null]);
+      if (!r.rows.length) throw new NotFoundException('Recurring deal not found');
+      await this.log(client, ctx, r.rows[0].source_deal_id, 'Stopped the recurring schedule');
+    }, ctx);
+    return { ok: true };
+  }
+
+  /** Makes every due deal, once, in every company. `now` is a parameter so tests can move the clock. Returns how many deals were made. */
+  async sweep(now: Date = new Date()): Promise<number> {
+    return (await this.db.query(`SELECT crm_run_recurring_deals($1::timestamptz) AS n`, [now.toISOString()])).rows[0].n as number;
+  }
+}
+
+/** Runs the sweep every 30 seconds (and once at start), like the activity reminders. */
+@Injectable()
+export class RecurringDealsTimer implements OnModuleInit, OnModuleDestroy {
+  private timer?: ReturnType<typeof setInterval>;
+  private running = false;
+
+  constructor(private recurring: RecurringDealsService) {}
+
+  onModuleInit() {
+    const tick = () => {
+      if (this.running) return;
+      this.running = true;
+      this.recurring
+        .sweep()
+        .catch((err) => console.error('Recurring deals failed:', err instanceof Error ? err.message : err))
+        .finally(() => {
+          this.running = false;
+        });
+    };
+    tick();
+    this.timer = setInterval(tick, 30_000);
+    this.timer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.timer) clearInterval(this.timer);
+  }
+}

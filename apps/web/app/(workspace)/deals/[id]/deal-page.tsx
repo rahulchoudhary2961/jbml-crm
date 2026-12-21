@@ -11,6 +11,7 @@ import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, ty
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Activities } from '@/components/crm/Activities';
+import { RecurringPanel } from '@/components/crm/RecurringPanel';
 import { can, useAccess } from '@/lib/access';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -373,6 +374,7 @@ export function DealPage({ id }: { id: string }) {
               </div>
             </section>
           )}
+          <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} onChanged={() => void load()} />
           {deal.lead_id && (
             <Link className="self-start text-sm text-primary hover:underline" href={`/leads?open=${deal.lead_id}`}>
               Converted from a lead{deal.source ? ` (${deal.source})` : ''}
