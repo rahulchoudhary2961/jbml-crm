@@ -12,6 +12,7 @@ const sections = [
   { href: '/settings/form-layouts', title: 'Form layouts', text: 'Arrange the fields of each form into sections, hide what you do not need, and set the order. Per pipeline for deals.' },
   { href: '/settings/lists', title: 'Dropdown lists', text: 'Lead sources, contact and company types, industries, deal types and salutations. Rename a value and every record follows.' },
   { href: '/settings/crm', title: 'CRM settings', text: 'Repeat sales: what happens when a client you already know sends a new enquiry.' },
+  { href: '/settings/email-templates', title: 'Email templates', text: 'Write an email once with merge fields like the client name and deal amount, and use it when you log an email.' },
   { href: '/settings/lead-stages', title: 'Lead stages', text: 'Name the steps a lead goes through, mark lost stages, and choose what a lead needs before each step.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
 ];

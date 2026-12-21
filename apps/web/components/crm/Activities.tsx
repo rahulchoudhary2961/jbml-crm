@@ -9,6 +9,12 @@ import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '@/app/(workspace)/tasks/task-ui';
 import { ClientField, type ClientValue } from './ClientPicker';
 
+interface TemplateChoice {
+  id: string;
+  name: string;
+  scope: 'personal' | 'shared';
+}
+
 export type ActivityParent = 'lead' | 'deal' | 'contact' | 'company' | 'invoice';
 type Kind = 'call' | 'meeting' | 'todo' | 'email';
 type Color = 'none' | 'red' | 'orange' | 'green' | 'blue';
@@ -301,6 +307,33 @@ function ActivityForm({
   const [error, setError] = useState('');
   const [busy, once] = useOnce();
   const team = activePeople(people);
+  const [templates, setTemplates] = useState<TemplateChoice[]>([]);
+  const [templateNote, setTemplateNote] = useState('');
+  useEffect(() => {
+    // Templates for this kind of record, offered when logging an email.
+    if (kind !== 'email' || activity) return;
+    let live = true;
+    api<{ templates: TemplateChoice[] }>(`/email-templates?record_type=${type}&record_id=${id}`)
+      .then((d) => live && setTemplates(d.templates))
+      .catch(() => live && setTemplates([]));
+    return () => {
+      live = false;
+    };
+  }, [kind, activity, type, id]);
+  /** Fills the subject and description from the template, as the server renders them for this record. Both stay editable. */
+  const useTemplate = async (templateId: string) => {
+    setError('');
+    setTemplateNote('');
+    if (!templateId) return;
+    try {
+      const r = await api<{ subject: string; body: string; empty: string[] }>(`/email-templates/${templateId}/render`, { method: 'POST', body: { record_type: type, record_id: id } });
+      setSubject(r.subject);
+      setDescription(r.body);
+      setTemplateNote(r.empty.length ? `Nothing to fill in for ${r.empty.join(', ')}, so it was left out.` : 'Filled in from the template. Edit it before you save.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not use that template');
+    }
+  };
 
   const toggleReminder = (m: number) => setReminders((r) => (r.includes(m) ? r.filter((x) => x !== m) : [...r, m].sort((a, b) => a - b)));
   const addCustom = () => {
@@ -359,6 +392,19 @@ function ActivityForm({
           <input className={fieldClass} value={subject} placeholder="Contact customer" maxLength={200} onChange={(e) => setSubject(e.target.value)} />
         </Labeled>
       </div>
+      {kind === 'email' && !activity && templates.length > 0 && (
+        <Labeled label="Use a template">
+          <select className={fieldClass} defaultValue="" onChange={(e) => void useTemplate(e.target.value)}>
+            <option value="">No template</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}{t.scope === 'shared' ? '' : ' (only me)'}
+              </option>
+            ))}
+          </select>
+        </Labeled>
+      )}
+      {templateNote && <p role="status" className="text-sm text-ink-500">{templateNote}</p>}
       <Labeled label="Description">
         <textarea className={cn(fieldClass, 'h-20 py-2')} value={description} maxLength={5000} onChange={(e) => setDescription(e.target.value)} />
       </Labeled>
