@@ -260,6 +260,8 @@ Built so far:
 
 CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved views, inline edit and export on all six lists, Dependencies tabs, the "include in export" flag, and the lead leftovers.
 
+**Lead list parity pass (CRM-03, CRM-05, CRM-21, CRM-25, CRM-34):** the lead, deal, contact and company lists now have row menus and bulk "visible to everyone"; people's names filter the list on click; deals and contacts refresh across tabs; deals, contacts and companies gained bulk "create task"; leads and deals show a hover card built from the row already loaded; the deal list sorts by heading and changes stage in place. A lead converts from its stage bar and into any existing contact or company the person can see; bulk convert asks for the pipeline. Background refresh no longer adds other people's new leads to the list; the banner does. Open to-dos still move to the deal (CRM-05), unlike Bitrix24, which closes them. Call lists, segments, letters, WhatsApp and click-to-call still need an outside provider; `.xlsx` export, batch cancel and column reorder are not built.
+
 ### CRM-36: what is built
 - **Deal permissions per pipeline** (migrations 052, 053; Settings → Roles → "Deals by pipeline"). A role's general deal row still applies to every pipeline; for any pipeline a role can override view, add, edit, delete, export or import ("As above" takes the override off). A person with several roles gets the highest level any of them gives, pipeline by pipeline. Pipelines the person cannot view are left out of their pipeline lists (people who manage pipelines still see them), and "New deal" is hidden in a pipeline where adding is not allowed.
 - **How it is enforced:** the deal row-security policies ask `crm_deal_levels(action)`, which works out the person's level for every pipeline once per statement, so a list of 10,000 deals still returns a page in about 40 ms. Deals are created company-wide (the person may give the new deal to someone else), so adding is also checked as the person in `requirePipelineAdd`, for new deals and for lead conversion. Inline-edit flags (`can_edit`), moving a deal to the recycle bin and recurring-deal templates follow the same per-pipeline levels. `crm_level('deal', …)` now answers "does the person have this right in any pipeline", which the services use as a first gate.
@@ -442,6 +444,9 @@ Runs on BullMQ, as ARCHITECTURE planned. Every job carries its tenant ID and is 
 | Communication | Track feedback form submit (and any CRM form) · Track customer's initial message · Track chat accepted event · Track chat accepted time (seconds) · Track customer messages (exact phrase). The four chat triggers run on our own website chat (CRM-14) | Track email message view · Track link clicks · Track incoming email · Track email message to customer · Track outbound call · Track inbound call · Track missed call |
 | Payments (our addition) | Invoice paid: Bitrix24's overview names it, and we already record payments | – |
 
+### CRM-44, CRM-45, CRM-36: what is built (migration 090)
+Company → Automation has a board per record type (leads, each deal pipeline, quotes, invoices) with a column per stage holding its triggers and rules. Rules are added from the catalogue above and set up in a side panel: timing (immediately, after at least 10 minutes, before or after a date, at an exact time, within working hours or the owner's working day), AND/OR conditions, values from the record, its people and earlier rules, and "change on behalf of". Rules can be reordered, run alongside each other, disabled, copied, deleted, and moved or copied between stages and pipelines with undo. Each lead, deal, quote and invoice shows its rules as done, failed with the reason, waiting with when, or not run, and the rest can be stopped. Deals have a test mode that writes nothing. Company working hours and days off are set on the Working hours tab. Jobs run from a Postgres queue (no Redis), each once, as a named person under row-level security. Rules and triggers that need email, SMS, WhatsApp, calls, e-signature, payments or ads are listed as "Needs a provider" and cannot be added; custom-record-type rules wait for CRM-47 (now built; not yet wired together); the website chat triggers fire when the chat (CRM-14) reports its events. Record events come from database triggers, so imports, bulk actions and every other write path are seen.
+
 ### Phase 8. Workflows and custom record types (10 wk)
 
 | ID | What | Pri | Wk | Done when |
@@ -450,6 +455,9 @@ Runs on BullMQ, as ARCHITECTURE planned. Every job carries its tenant ID and is 
 | CRM-47 | **Custom record types ("smart processes"):** a company defines its own record type (for example contracts or service requests) with stages, custom fields, a form layout, permissions, automation, products and links to deals and contacts. A deal shows a tab of its linked records | P2 | 4 | A new record type gets a list, board, form and automation with no code change |
 
 These are P2 because phase 7 rules cover most of what sales teams use. Approvals here can also serve CRM-19, discount approval.
+
+### CRM-47: what is built (custom record types; migrations 110–112)
+Under Settings → Record types a company creates its own type, such as contracts or service requests, with an icon, colour, stages marked open, won or lost, optional products, and links to contacts, companies, deals and other types. Each type gets a list with filters, saved views, inline edit, bulk actions and export, a board by stage, and an item page with a form layout, custom fields, timeline, activities, products and links, with no code change. Access is set per type and role (none, own, own and shared, all) and enforced by row-level security. Linked items show on deals, contacts and companies, and deleted items go to the recycle bin. Items expose the service the automation engine will call; rules and triggers for them are not connected yet, and there is no import for items.
 
 ### Phase 9. Channels (after provider decisions)
 
@@ -465,6 +473,11 @@ When a provider is chosen, its channel gets:
 - the "waits on a provider" rules and triggers from phase 7.
 
 Sizing comes once the providers are known.
+
+### CRM-42, CRM-13, CRM-14, CRM-15: what is built (migrations 100–103)
+**Currencies (CRM-42):** Settings → Currencies holds the company's currencies and their dated exchange rates against ₹ (rates are history, so a deal won on 10 Mar is counted at the rate that applied then, even after the rate changes); Settings → Units holds an editable unit-of-measure catalogue. Deals and leads carry a currency; changing it converts the stored amount at today's rate, and is refused while the record has product lines. A catalogue product added to a non-₹ deal is priced in that currency at today's rate. Quotes and invoices always stay in ₹ (GST invoices). `crm_to_inr(amount, currency, date)` is the one conversion every report uses.
+
+**Channels (CRM-13, CRM-14, CRM-15):** a channel framework behind provider interfaces, so a real WhatsApp, email, SMS or telephony provider can be plugged in without changing the rest of the app. A shared inbox lists conversations across channels with assign, close and reopen; a website chat widget (embeddable, `public/chat-embed.js`) serves visitors with no sign-in, reporting its initial-message, message and chat-accepted events for CRM-44's chat triggers; a telephony call log records inbound, outbound and missed calls against a lead or deal. Channel events (`customer.initial_message`, `customer.message`, `email.incoming`, `chat.accepted`, `message.outgoing`, `call.inbound`, `call.missed`, `call.outbound`) are emitted after each write commits, for the automation engine to listen on — not yet wired together. Chat uses polling, not a socket, and rate limits are per-process; CRM-16 (marketing) and real providers are not built.
 
 ## Not planned (say if you want any)
 
