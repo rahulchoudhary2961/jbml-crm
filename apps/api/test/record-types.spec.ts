@@ -177,6 +177,23 @@ describe('Custom record types', () => {
     await expect(as(zed, () => items.get(ctx(zed, other), mgrItem.id), other)).rejects.toThrow(/not found/i);
   });
 
+  it('shows and edits the same record-type levels on the Roles page (AccessService), the same way deals do per pipeline', async () => {
+    const listed = await as(ann, () => access.list(ctx(ann)));
+    expect(listed.record_types.map((t: any) => t.name)).toEqual(['Contracts']);
+    const empBefore = listed.roles.find((r: any) => r.id === empRole)!;
+    expect(empBefore.type_permissions[contracts.id]).toMatchObject({ read: 'own', add: 'all' });
+    await as(ann, () => access.update(ctx(ann), empRole, { type_permissions: { [contracts.id]: { read: 'all' } } }));
+    await expect(as(emp2, () => items.list(ctx(emp2), contracts.id))).resolves.toBeDefined();
+    // null (or "inherit") removes the override: a record type has no general level to fall back on, so it goes back to "none".
+    await as(ann, () => access.update(ctx(ann), empRole, { type_permissions: { [contracts.id]: { read: null } } }));
+    const after = (await as(ann, () => access.list(ctx(ann)))).roles.find((r: any) => r.id === empRole)!;
+    expect(after.type_permissions[contracts.id]?.read).toBeUndefined();
+    await expect(as(emp2, () => items.list(ctx(emp2), contracts.id))).rejects.toThrow(/not found/i);
+    await as(ann, () => access.update(ctx(ann), empRole, { type_permissions: { [contracts.id]: { read: 'own', add: 'all' } } }));
+    await expect(as(ann, () => access.update(ctx(ann), empRole, { type_permissions: { [contracts.id]: { read: 'sometimes' } } }))).rejects.toThrow(/Unknown level/);
+    await expect(as(ann, () => access.update(ctx(ann), empRole, { type_permissions: { '00000000-0000-0000-0000-000000000000': { read: 'all' } } }))).rejects.toThrow(/record types from the list/);
+  });
+
   it('moves items on the board, and asks for fields required at the stage', async () => {
     const { signedOn } = contracts.fields;
     const board = await as(mgr, () => items.board(ctx(mgr), contracts.id));
