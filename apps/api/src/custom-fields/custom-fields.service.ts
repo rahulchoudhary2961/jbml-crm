@@ -7,6 +7,13 @@ import { companyWide } from '../common/access.js';
 /** The kinds of record a company can add fields to, and the table each one lives in (ADM-13). */
 export const ENTITIES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices' } as const;
 export type Entity = keyof typeof ENTITIES;
+/** A company's own record type (CRM-47): its fields are kept under 'type:<record type id>' and its values on crm_items. */
+export type ItemEntity = `type:${string}`;
+export type AnyEntity = Entity | ItemEntity;
+const TYPE_ENTITY = /^type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const isEntity = (e: unknown): e is AnyEntity => typeof e === 'string' && (e in ENTITIES || TYPE_ENTITY.test(e));
+/** The table that holds the values of a kind of record's fields. */
+export const tableOf = (e: AnyEntity): string => (TYPE_ENTITY.test(e) ? 'crm_items' : ENTITIES[e as Entity]);
 /** What a link-to-record field can point at. */
 export const RECORD_TARGETS = { contact: 'contacts', company: 'companies', deal: 'deals', lead: 'leads' } as const;
 export const FIELD_TYPES = ['text', 'number', 'money', 'date', 'datetime', 'boolean', 'list', 'multilist', 'person', 'record', 'address', 'url'] as const;
@@ -18,7 +25,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export type FieldOption = { code: string; label: string };
 export type FieldDef = {
   id: string;
-  entity: Entity;
+  entity: AnyEntity;
   code: string;
   label: string;
   type: FieldType;
@@ -68,7 +75,7 @@ export class CustomFieldsService {
   }
 
   /** Every field of one kind of record, in order. Pass `q` to read inside a transaction. */
-  async defs(tenantId: string, entity: Entity, q?: Q): Promise<FieldDef[]> {
+  async defs(tenantId: string, entity: AnyEntity, q?: Q): Promise<FieldDef[]> {
     const r = await (q ?? this.tq(tenantId)).query(
       `SELECT id, entity, code, label, type, options, config, required_stages, visible_to, tooltip, position
        FROM custom_fields WHERE entity = $1 ORDER BY position, created_at`,
@@ -79,7 +86,7 @@ export class CustomFieldsService {
 
   /** Fields people can see on forms: those open to everyone or to them. Admins managing fields pass manage to see all. */
   async list(ctx: Who, entity?: string, manage = false) {
-    if (entity !== undefined && !(entity in ENTITIES)) throw new BadRequestException('Unknown kind of record');
+    if (entity !== undefined && !isEntity(entity)) throw new BadRequestException('Unknown kind of record');
     const rows = (
       await this.tq(ctx.tenantId).query(
         `SELECT id, entity, code, label, type, options, config, required_stages, visible_to, tooltip, position
@@ -118,7 +125,7 @@ export class CustomFieldsService {
     });
   }
 
-  private async cleanRequired(tenantId: string, entity: Entity, raw: unknown): Promise<string[]> {
+  private async cleanRequired(tenantId: string, entity: AnyEntity, raw: unknown): Promise<string[]> {
     if (raw === undefined || raw === null) return [];
     if (!Array.isArray(raw) || raw.some((s) => typeof s !== 'string')) throw new BadRequestException('Required stages must be a list');
     const keys = [...new Set(raw as string[])];
@@ -127,6 +134,11 @@ export class CustomFieldsService {
     if (entity === 'lead') {
       const codes = (await this.tq(tenantId).query(`SELECT code FROM lead_stages WHERE code = ANY($1::text[])`, [keys])).rows.map((r: { code: string }) => r.code);
       if (codes.length !== keys.length) throw new BadRequestException('One of the stages no longer exists');
+    } else if (TYPE_ENTITY.test(entity)) {
+      // A record type's own stages (CRM-47).
+      if (keys.some((k) => !UUID.test(k))) throw new BadRequestException('One of the stages is not valid');
+      const found = (await this.tq(tenantId).query(`SELECT id FROM crm_record_type_stages WHERE record_type_id = $1 AND id = ANY($2::uuid[])`, [entity.slice(5), keys])).rows.length;
+      if (found !== keys.length) throw new BadRequestException('One of the stages no longer exists');
     } else if (entity === 'deal') {
       if (keys.some((k) => !UUID.test(k))) throw new BadRequestException('One of the stages is not valid');
     } else {
@@ -136,8 +148,8 @@ export class CustomFieldsService {
   }
 
   async create(ctx: Who, body: Record<string, unknown>) {
-    const entity = body?.entity as Entity;
-    if (!(entity in ENTITIES)) throw new BadRequestException('Choose the kind of record the field is for');
+    const entity = body?.entity as AnyEntity;
+    if (!isEntity(entity)) throw new BadRequestException('Choose the kind of record the field is for');
     const label = asText(body?.label ?? '', 'The name', 60);
     if (!label) throw new BadRequestException('The field needs a name');
     const type = body?.type as FieldType;
@@ -170,6 +182,7 @@ export class CustomFieldsService {
       }, ctx);
     } catch (err) {
       if ((err as { code?: string }).code === '23505') throw new ConflictException(`A field called “${label}” already exists on this kind of record`);
+      if ((err as { code?: string }).code === '23503') throw new BadRequestException('That record type does not exist');
       throw err;
     }
   }
@@ -185,7 +198,7 @@ export class CustomFieldsService {
   }
 
   async update(ctx: Who, id: string, body: Record<string, unknown>) {
-    const cur = (await this.tq(ctx.tenantId).query(`SELECT * FROM custom_fields WHERE id = $1`, [id])).rows[0] as (FieldDef & { entity: Entity }) | undefined;
+    const cur = (await this.tq(ctx.tenantId).query(`SELECT * FROM custom_fields WHERE id = $1`, [id])).rows[0] as FieldDef | undefined;
     if (!cur) throw new NotFoundException('Field not found');
     if (body?.type !== undefined && body.type !== cur.type) throw new BadRequestException('A field’s type cannot change. Add a new field instead');
     if (body?.entity !== undefined && body.entity !== cur.entity) throw new BadRequestException('A field cannot move to another kind of record');
@@ -207,7 +220,7 @@ export class CustomFieldsService {
         // A choice that was removed disappears from the records that held it.
         const gone = (cur.options ?? []).filter((o) => !options.some((n) => n.code === o.code)).map((o) => o.code);
         if (gone.length) {
-          const table = ENTITIES[cur.entity];
+          const table = tableOf(cur.entity);
           if (cur.type === 'list') {
             await client.query(`UPDATE ${table} SET custom = custom - $1::text WHERE custom ->> $1::text = ANY($2::text[])`, [cur.code, gone]);
           } else if (cur.type === 'multilist') {
@@ -232,7 +245,7 @@ export class CustomFieldsService {
   async usage(tenantId: string, id: string) {
     const f = (await this.tq(tenantId).query(`SELECT entity, code, label FROM custom_fields WHERE id = $1`, [id])).rows[0];
     if (!f) throw new NotFoundException('Field not found');
-    const n = (await this.tq(tenantId).query(`SELECT count(*)::int AS n FROM ${ENTITIES[f.entity as Entity]} WHERE custom ? $1::text`, [f.code])).rows[0].n as number;
+    const n = (await this.tq(tenantId).query(`SELECT count(*)::int AS n FROM ${tableOf(f.entity as AnyEntity)} WHERE custom ? $1::text`, [f.code])).rows[0].n as number;
     return { label: f.label as string, records: n };
   }
 
@@ -244,14 +257,14 @@ export class CustomFieldsService {
       await companyWide(client);
       const f = (await client.query(`SELECT entity, code, label FROM custom_fields WHERE id = $1 FOR UPDATE`, [id])).rows[0];
       if (!f) throw new NotFoundException('Field not found');
-      const r = await client.query(`UPDATE ${ENTITIES[f.entity as Entity]} SET custom = custom - $1::text WHERE custom ? $1::text`, [f.code]);
+      const r = await client.query(`UPDATE ${tableOf(f.entity as AnyEntity)} SET custom = custom - $1::text WHERE custom ? $1::text`, [f.code]);
       await client.query(`DELETE FROM custom_fields WHERE id = $1`, [id]);
       return { deleted: true, label: f.label as string, records_cleared: r.rowCount ?? 0 };
     }, ctx);
   }
 
   async reorder(ctx: Who, entity: string, ids: unknown) {
-    if (!(entity in ENTITIES)) throw new BadRequestException('Unknown kind of record');
+    if (!isEntity(entity)) throw new BadRequestException('Unknown kind of record');
     if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string' || !UUID.test(i))) throw new BadRequestException('Send the fields in order');
     await this.db.transaction(async (client) => {
       const have = (await client.query(`SELECT id FROM custom_fields WHERE entity = $1`, [entity])).rows.map((r: { id: string }) => r.id);
@@ -294,7 +307,7 @@ export class CustomFieldsService {
    */
   async clean(
     ctx: Who,
-    entity: Entity,
+    entity: AnyEntity,
     input: unknown,
     opts: { existing?: Record<string, unknown> | null; lenient?: boolean; enforce?: boolean; stageKey?: string | null; q?: Q; defs?: FieldDef[] } = {}
   ): Promise<{ custom: Record<string, unknown>; changed: string[] }> {

@@ -109,6 +109,11 @@ export class AccessService {
             `INSERT INTO crm_role_pipeline_permissions (role_id, tenant_id, pipeline_id, action, level) SELECT $1, tenant_id, pipeline_id, action, level FROM crm_role_pipeline_permissions WHERE role_id = $2`,
             [row.id, from.id]
           );
+          // The role's levels on each of the company's own record types (CRM-47).
+          await client.query(
+            `INSERT INTO crm_role_type_permissions (role_id, tenant_id, record_type_id, action, level) SELECT $1, tenant_id, record_type_id, action, level FROM crm_role_type_permissions WHERE role_id = $2`,
+            [row.id, from.id]
+          );
           await client.query(`UPDATE crm_roles SET rights = (SELECT rights FROM crm_roles WHERE id = $2) WHERE id = $1`, [row.id, from.id]);
         }
         return row.id as string;

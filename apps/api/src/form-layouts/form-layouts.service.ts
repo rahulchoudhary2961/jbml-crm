@@ -20,7 +20,13 @@ export const FORM_FIELDS = {
     locked: ['name'],
   },
 } as const;
-export type LayoutEntity = keyof typeof FORM_FIELDS;
+/** The standard fields of an item of a company's own record type (CRM-47); its custom fields are the type's. */
+export const ITEM_FORM_FIELDS = { keys: ['title', 'stage', 'owner', 'amount', 'visible_to_all'], locked: ['title'] } as const;
+export type LayoutEntity = keyof typeof FORM_FIELDS | `type:${string}`;
+const TYPE_ENTITY = /^type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The standard fields a layout of this kind of record can place. */
+export const fieldsOf = (entity: LayoutEntity): { keys: readonly string[]; locked: readonly string[] } =>
+  TYPE_ENTITY.test(entity) ? ITEM_FORM_FIELDS : FORM_FIELDS[entity as keyof typeof FORM_FIELDS];
 export type Layout = { sections: { id: string; title: string; fields: string[] }[]; hidden: string[] };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SECTIONS = 12;
@@ -37,7 +43,7 @@ export class FormLayoutsService {
   constructor(private db: DatabaseService) {}
 
   private entity(v: unknown): LayoutEntity {
-    if (typeof v !== 'string' || !(v in FORM_FIELDS)) throw new BadRequestException('Choose leads, deals, contacts or companies');
+    if (typeof v !== 'string' || !(v in FORM_FIELDS || TYPE_ENTITY.test(v))) throw new BadRequestException('Choose leads, deals, contacts, companies or a record type');
     return v as LayoutEntity;
   }
   private pipeline(entity: LayoutEntity, v: unknown): string | null {
@@ -53,11 +59,11 @@ export class FormLayoutsService {
     const { sections, hidden } = raw as { sections?: unknown; hidden?: unknown };
     if (!Array.isArray(sections) || sections.length > MAX_SECTIONS) throw new BadRequestException(`A form can have at most ${MAX_SECTIONS} sections`);
     const custom = (await this.db.query(`SELECT code FROM custom_fields WHERE entity = $1`, [entity], { tenantId })).rows.map((r: { code: string }) => r.code);
-    const known = new Set<string>([...FORM_FIELDS[entity].keys, ...custom]);
+    const known = new Set<string>([...fieldsOf(entity).keys, ...custom]);
     const hiddenKeys = [...new Set(Array.isArray(hidden) ? (hidden as unknown[]) : [])] as string[];
     for (const k of hiddenKeys) {
       if (typeof k !== 'string' || !known.has(k)) throw new BadRequestException('One of the fields no longer exists. Reload and try again');
-      if ((FORM_FIELDS[entity].locked as readonly string[]).includes(k)) throw new BadRequestException('The name field cannot be hidden: a record needs a name');
+      if ((fieldsOf(entity).locked as readonly string[]).includes(k)) throw new BadRequestException('The name field cannot be hidden: a record needs a name');
     }
     const placed = new Set<string>();
     const ids = new Set<string>();
@@ -75,7 +81,7 @@ export class FormLayoutsService {
       return { id, title, fields: fields.filter((f) => !placed.has(f) && !hiddenKeys.includes(f) && !!placed.add(f)) };
     });
     // A required field must be somewhere on the form.
-    for (const k of FORM_FIELDS[entity].locked) if (!placed.has(k)) throw new BadRequestException('The name field must be on the form');
+    for (const k of fieldsOf(entity).locked) if (!placed.has(k)) throw new BadRequestException('The name field must be on the form');
     return { sections: out, hidden: hiddenKeys };
   }
 
@@ -99,16 +105,16 @@ export class FormLayoutsService {
     // The editor asks for one specific layout: the company's (this pipeline's, else the company-wide one) or the person's own.
     if (scope === 'standard') {
       const row = (pipelineId ? standard(pipelineId) : undefined) ?? standard(null);
-      return { layout: row?.layout ?? null, source: row ? (row.pipeline_id ? 'pipeline' : 'standard') : 'default', allow_personal: allow, fields: FORM_FIELDS[entity] };
+      return { layout: row?.layout ?? null, source: row ? (row.pipeline_id ? 'pipeline' : 'standard') : 'default', allow_personal: allow, fields: fieldsOf(entity) };
     }
     if (scope === 'me') {
       const row = pipelineId ? (mine(pipelineId) ?? mine(null)) : mine(null);
-      return { layout: row?.layout ?? null, source: row ? 'personal' : 'default', allow_personal: allow, fields: FORM_FIELDS[entity] };
+      return { layout: row?.layout ?? null, source: row ? 'personal' : 'default', allow_personal: allow, fields: fieldsOf(entity) };
     }
     const forPipeline = pipelineId ? standard(pipelineId) : undefined;
     const forCompany = standard(null);
     const [row, source] = personal ? ([personal, 'personal'] as const) : forPipeline ? ([forPipeline, 'pipeline'] as const) : forCompany ? ([forCompany, 'standard'] as const) : ([undefined, 'default'] as const);
-    return { layout: row?.layout ?? null, source, allow_personal: allow, fields: FORM_FIELDS[entity] };
+    return { layout: row?.layout ?? null, source, allow_personal: allow, fields: fieldsOf(entity) };
   }
 
   /** The company's layout for a kind of record, or for one deal pipeline. Owner and admins only (the controller checks). */

@@ -9,6 +9,8 @@ export const HISTORY_PARENTS = {
   contact: { col: 'contact_id', table: 'contacts' },
   company: { col: 'company_id', table: 'companies' },
   invoice: { col: 'invoice_id', table: 'invoices' },
+  // An item of a company's own record type (CRM-47).
+  item: { col: 'item_id', table: 'crm_items' },
 } as const;
 export type HistoryParent = keyof typeof HISTORY_PARENTS;
 export const LOGGED = ['note', 'call', 'meeting', 'email', 'whatsapp'] as const;
@@ -18,6 +20,13 @@ const PAGE = 50;
 const LINKED = (col: string) =>
   `CASE WHEN h.field = 'Company' AND h.${col} ~ '^[0-9a-f-]{36}$'
         THEN COALESCE((SELECT c.name FROM companies c WHERE c.id = h.${col}::uuid), 'a company you cannot see')
+        WHEN h.field IN ('Link added', 'Link removed') AND h.${col} ~ '^(contact|company|deal|item):[0-9a-f-]{36}$'
+        THEN COALESCE(CASE split_part(h.${col}, ':', 1)
+               WHEN 'contact' THEN (SELECT 'Contact: ' || c.first_name || COALESCE(' ' || c.last_name, '') FROM contacts c WHERE c.id = split_part(h.${col}, ':', 2)::uuid)
+               WHEN 'company' THEN (SELECT 'Company: ' || c.name FROM companies c WHERE c.id = split_part(h.${col}, ':', 2)::uuid)
+               WHEN 'deal' THEN (SELECT 'Deal: ' || d.name FROM deals d WHERE d.id = split_part(h.${col}, ':', 2)::uuid)
+               ELSE (SELECT t.name || ': ' || i.title FROM crm_items i JOIN crm_record_types t ON t.id = i.record_type_id WHERE i.id = split_part(h.${col}, ':', 2)::uuid) END,
+             'a record you cannot see')
         ELSE h.${col} END`;
 
 /**

@@ -4,7 +4,7 @@ import { GST_SLABS, documentTotals, lineAmounts } from '../common/gst.js';
 import { canEditSql, hasRight, refuseEdit, requireRight, withCompanyWide } from '../common/access.js';
 
 type Ctx = { tenantId: string; userId?: string };
-export type Kind = 'deals' | 'leads';
+export type Kind = 'deals' | 'leads' | 'items';
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 
 /** The columns a product table can show, in the order the built-in layout uses. */
@@ -12,11 +12,16 @@ export const PRODUCT_COLUMNS = ['name', 'hsn', 'quantity', 'unit', 'price', 'dis
 export const DEFAULT_COLUMNS = ['name', 'quantity', 'unit', 'price', 'discount', 'tax', 'total'];
 const COST_COLUMNS = ['purchase_price', 'margin'];
 
-const FKEY: Record<Kind, 'deal_id' | 'lead_id'> = { deals: 'deal_id', leads: 'lead_id' };
-const WHAT: Record<Kind, string> = { deals: 'deal', leads: 'lead' };
+const FKEY: Record<Kind, 'deal_id' | 'lead_id' | 'item_id'> = { deals: 'deal_id', leads: 'lead_id', items: 'item_id' };
+const WHAT: Record<Kind, string> = { deals: 'deal', leads: 'lead', items: 'item' };
+/** The parent's table, its amount and its "amount set by hand" flag. Items are those of a company's own record type (CRM-47). */
+const TABLE = { deals: 'deals', leads: 'leads', items: 'crm_items' } as const;
+const VALUE: Record<Kind, string> = { deals: 'value', leads: 'expected_value', items: 'amount_in_paise' };
+const MANUAL: Record<Kind, string> = { deals: 'value_manual', leads: 'expected_value_manual', items: 'amount_manual' };
+const ALIAS: Record<Kind, string> = { deals: 'd', leads: 'l', items: 'i' };
 
 function cleanKind(kind: string): Kind {
-  if (kind !== 'deals' && kind !== 'leads') throw new NotFoundException('Not found');
+  if (kind !== 'deals' && kind !== 'leads' && kind !== 'items') throw new NotFoundException('Not found');
   return kind;
 }
 
@@ -53,9 +58,9 @@ export async function refreshTotals(client: Q, kind: Kind, id: string, ctx: Ctx)
   )).rows[0];
   const n = sums.n as number;
   const total = Number(sums.total);
-  const table = kind;
-  const valueCol = kind === 'deals' ? 'value' : 'expected_value';
-  const manualCol = kind === 'deals' ? 'value_manual' : 'expected_value_manual';
+  const table = TABLE[kind];
+  const valueCol = VALUE[kind];
+  const manualCol = MANUAL[kind];
   const before = (await client.query(`SELECT ${valueCol} AS v, ${manualCol} AS manual FROM ${table} WHERE id = $1`, [id])).rows[0];
   if (!before) return;
   const next = before.manual ? before.v : total;
@@ -70,7 +75,8 @@ export async function refreshTotals(client: Q, kind: Kind, id: string, ctx: Ctx)
   } finally {
     await client.query(`SELECT set_config('app.products_sync', '', true)`);
   }
-  if (!before.manual && Number(before.v ?? 0) !== total) {
+  // An item's amount change is written on its timeline by its own trigger.
+  if (kind !== 'items' && !before.manual && Number(before.v ?? 0) !== total) {
     if (kind === 'deals') {
       await client.query(
         `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, old_value, new_value, user_id, body) VALUES ($1, $2, 'value_change', $3, $4, $5, 'From products')`,
@@ -119,6 +125,17 @@ export class RecordProductsService {
   /** The record's place of supply: its company's (or contact's) state, else the seller's, so tax is CGST+SGST or IGST as on a quote. */
   private async place(client: Q, kind: Kind, id: string): Promise<{ place: string | null; seller: string | null }> {
     const seller = (await client.query(`SELECT state FROM tenants WHERE id = current_setting('app.tenant_id', true)::uuid`)).rows[0]?.state ?? null;
+    if (kind === 'items') {
+      // The first linked company's state, else the first linked contact's (or that contact's company's).
+      const row = (await client.query(
+        `SELECT COALESCE(
+           (SELECT co.state_code FROM crm_item_links k JOIN companies co ON co.id = k.company_id WHERE k.item_id = $1 ORDER BY k.created_at LIMIT 1),
+           (SELECT COALESCE(p.state_code, cc.state_code) FROM crm_item_links k JOIN contacts p ON p.id = k.contact_id LEFT JOIN companies cc ON cc.id = p.company_id WHERE k.item_id = $1 ORDER BY k.created_at LIMIT 1)
+         ) AS state`,
+        [id]
+      )).rows[0];
+      return { place: row?.state ?? null, seller };
+    }
     const sql =
       kind === 'deals'
         ? `SELECT COALESCE(co.state_code, cc.state_code, p.state_code) AS state FROM deals d LEFT JOIN contacts p ON p.id = d.contact_id
@@ -144,12 +161,12 @@ export class RecordProductsService {
     const kind = cleanKind(kindRaw);
     const cost = await hasRight(this.db, ctx, 'purchase_price');
     return this.db.transaction(async (client) => {
-      const valueCol = kind === 'deals' ? 'value' : 'expected_value';
-      const manualCol = kind === 'deals' ? 'value_manual' : 'expected_value_manual';
-      const alias = kind === 'deals' ? 'd' : 'l';
+      const valueCol = VALUE[kind];
+      const manualCol = MANUAL[kind];
+      const alias = ALIAS[kind];
       const rec = (await client.query(
-        `SELECT ${alias}.id, ${alias}.${valueCol} AS amount, ${alias}.${manualCol} AS manual, ${canEditSql(kind, alias)} AS can_edit${kind === 'leads' ? `, ${alias}.status AS status` : ''}
-           FROM ${kind} ${alias} WHERE ${alias}.id = $1`,
+        `SELECT ${alias}.id, ${alias}.${valueCol} AS amount, ${alias}.${manualCol} AS manual, ${canEditSql(TABLE[kind], alias)} AS can_edit${kind === 'leads' ? `, ${alias}.status AS status` : ''}
+           FROM ${TABLE[kind]} ${alias} WHERE ${alias}.id = $1`,
         [id]
       )).rows[0];
       if (!rec) throw new NotFoundException(`${WHAT[kind][0].toUpperCase()}${WHAT[kind].slice(1)} not found`);
@@ -191,9 +208,9 @@ export class RecordProductsService {
 
   /** Locks the record for a change: the person must be allowed to edit it. */
   private async lock(client: Q, kind: Kind, id: string) {
-    const a = kind === 'deals' ? 'd' : 'l';
-    const r = await client.query(`SELECT ${a}.id${kind === 'leads' ? `, ${a}.status` : ''} FROM ${kind} ${a} WHERE ${a}.id = $1 AND ${canEditSql(kind, a)} FOR UPDATE`, [id]);
-    if (!r.rows[0]) await refuseEdit(client, kind, id, WHAT[kind]);
+    const a = ALIAS[kind];
+    const r = await client.query(`SELECT ${a}.id${kind === 'leads' ? `, ${a}.status` : ''} FROM ${TABLE[kind]} ${a} WHERE ${a}.id = $1 AND ${canEditSql(TABLE[kind], a)} FOR UPDATE`, [id]);
+    if (!r.rows[0]) await refuseEdit(client, TABLE[kind], id, WHAT[kind]);
     if (kind === 'leads' && r.rows[0].status === 'converted') throw new BadRequestException('This lead was converted; its products are on the deal');
   }
 
@@ -201,6 +218,9 @@ export class RecordProductsService {
     const kind = cleanKind(kindRaw);
     await this.db.transaction(async (client) => {
       await this.lock(client, kind, id);
+      if (kind === 'items' && !(await client.query(`SELECT 1 FROM crm_items i JOIN crm_record_types t ON t.id = i.record_type_id WHERE i.id = $1 AND t.has_products`, [id])).rows.length) {
+        throw new BadRequestException('This record type has no products. Turn products on in its settings first.');
+      }
       let product: Record<string, any> | undefined;
       if (body?.product_id) {
         if (typeof body.product_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.product_id)) throw new BadRequestException('Choose a product');
@@ -291,7 +311,7 @@ export class RecordProductsService {
     await this.db.transaction(async (client) => {
       await this.lock(client, kind, id);
       await client.query(`SELECT set_config('app.products_sync', 'on', true)`);
-      await withCompanyWide(client as never, () => client.query(`UPDATE ${kind} SET ${kind === 'deals' ? 'value_manual' : 'expected_value_manual'} = false WHERE id = $1`, [id]));
+      await withCompanyWide(client as never, () => client.query(`UPDATE ${TABLE[kind]} SET ${MANUAL[kind]} = false WHERE id = $1`, [id]));
       await client.query(`SELECT set_config('app.products_sync', '', true)`);
       await refreshTotals(client, kind, id, ctx);
     }, ctx);
