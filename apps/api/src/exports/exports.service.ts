@@ -109,22 +109,25 @@ export class ExportsService {
     let rows: Row[];
     let total: number;
     let cells: (r: Row) => unknown[];
+    // Amounts in other currencies (CRM-42) are written in that currency's units, with its code beside them.
+    const decimals = new Map<string, number>((await this.db.query(`SELECT code, decimals FROM crm_currencies`, [], ctx)).rows.map((r: Row) => [r.code, Number(r.decimals)]));
+    const inCurrency = (minor: unknown, code: unknown) => (minor === null || minor === undefined || minor === '' ? '' : (Number(minor) / 10 ** (decimals.get(String(code ?? 'INR')) ?? 2)).toFixed(decimals.get(String(code ?? 'INR')) ?? 2));
     if (k === 'leads') {
       const stages = new Map<string, string>((await this.db.query(`SELECT code, name FROM lead_stages`, [], ctx)).rows.map((r: Row) => [r.code, r.name]));
       ({ rows, total } = await this.pages(async (skip) => {
         const r = await this.leads.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.leads as Row[], total: r.total };
       }));
-      header = ['Name', 'Company', 'Title', 'Email', 'Phone', 'Address', 'City', 'State code', 'Website', 'Source', 'Source description', 'Status', 'GSTIN', 'Expected value (₹)', 'Lost reason', 'Owner', 'Created', 'Added by', 'Changed by', 'UTM source', 'UTM medium', 'UTM campaign', 'UTM content', 'UTM term', 'Notes'];
-      cells = (l) => [l.name, l.company_name, l.title, l.email, l.phone, l.address, l.city, l.state_code, l.website, l.source, l.source_description, stages.get(l.status) ?? l.status, l.gstin, rupees(l.expected_value), l.lost_reason, who(l.owner_id), day(l.created_at), who(l.created_by), who(l.updated_by), l.utm_source, l.utm_medium, l.utm_campaign, l.utm_content, l.utm_term, l.notes];
+      header = ['Name', 'Company', 'Title', 'Email', 'Phone', 'Address', 'City', 'State code', 'Website', 'Source', 'Source description', 'Status', 'GSTIN', 'Expected value', 'Currency', 'Lost reason', 'Owner', 'Created', 'Added by', 'Changed by', 'UTM source', 'UTM medium', 'UTM campaign', 'UTM content', 'UTM term', 'Notes'];
+      cells = (l) => [l.name, l.company_name, l.title, l.email, l.phone, l.address, l.city, l.state_code, l.website, l.source, l.source_description, stages.get(l.status) ?? l.status, l.gstin, inCurrency(l.expected_value, l.currency), l.currency ?? 'INR', l.lost_reason, who(l.owner_id), day(l.created_at), who(l.created_by), who(l.updated_by), l.utm_source, l.utm_medium, l.utm_campaign, l.utm_content, l.utm_term, l.notes];
     } else if (k === 'deals') {
       const stages = new Map<string, string>((await this.db.query(`SELECT id, name FROM pipeline_stages`, [], ctx)).rows.map((r: Row) => [r.id, r.name]));
       ({ rows, total } = await this.pages(async (skip) => {
         const r = await this.deals.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.deals as Row[], total: r.total };
       }));
-      header = ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', 'Lost reason', 'Created'];
-      cells = (d) => [d.name, d.company_name, d.contact_name, stages.get(d.stage_id) ?? '', rupees(d.value), d.win_probability, who(d.owner_id), day(d.expected_close_date), d.source, d.status, d.lost_reason, day(d.created_at)];
+      header = ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Currency', 'Value in currency', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', 'Lost reason', 'Created'];
+      cells = (d) => [d.name, d.company_name, d.contact_name, stages.get(d.stage_id) ?? '', rupees(d.value_inr ?? d.value), d.currency ?? 'INR', inCurrency(d.value, d.currency), d.win_probability, who(d.owner_id), day(d.expected_close_date), d.source, d.status, d.lost_reason, day(d.created_at)];
     } else if (k === 'contacts') {
       ({ rows, total } = await this.pages(async (skip) => {
         const r = await this.contacts.list(ctx, f, { skip, take: PAGE, max: PAGE });

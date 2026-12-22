@@ -171,6 +171,11 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
     gst_rate: product ? String(Number(product.gst_rate)) : '18',
   });
   const [error, setError] = useState('');
+  // The company's units of measurement (CRM-42, Settings → Units); a unit no longer on the list stays on the product.
+  const [units, setUnits] = useState<{ code: string; name: string }[] | null>(null);
+  useEffect(() => {
+    api<{ units: { code: string; name: string }[] }>('/units').then((r) => setUnits(r.units)).catch(() => setUnits([]));
+  }, []);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
   // One save at a time: a double click must not create two records.
   const [, once] = useOnce();
@@ -199,8 +204,13 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
           </select>
         </Labeled>
         <Labeled label="HSN (goods) or SAC (services)"><input inputMode="numeric" maxLength={8} className={fieldClass} value={f.hsn_sac_code} onChange={set('hsn_sac_code')} placeholder="5007" /></Labeled>
-        <Labeled label="Unit"><input className={fieldClass} value={f.unit} onChange={set('unit')} list="units" /></Labeled>
-        <datalist id="units">{['piece', 'metre', 'kg', 'litre', 'box', 'hour', 'day', 'month', 'set'].map((u) => <option key={u} value={u} />)}</datalist>
+        <Labeled label="Unit">
+          <select className={fieldClass} value={f.unit} onChange={set('unit')} disabled={units === null}>
+            <option value="">No unit</option>
+            {f.unit && units && !units.some((u) => u.code.toLowerCase() === f.unit.toLowerCase()) && <option value={f.unit}>{f.unit}</option>}
+            {(units ?? []).map((u) => <option key={u.code} value={u.code}>{u.name === u.code ? u.code : `${u.name} (${u.code})`}</option>)}
+          </select>
+        </Labeled>
         <Labeled label="SKU (optional)"><input className={fieldClass} value={f.sku} onChange={set('sku')} placeholder="Made for you if empty" /></Labeled>
         {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
         <div className="flex justify-between md:col-span-2">

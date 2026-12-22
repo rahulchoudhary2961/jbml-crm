@@ -34,6 +34,8 @@ import { RecurringDealsModule } from './recurring-deals/recurring-deals.module.j
 import { DocumentsModule } from './documents/documents.module.js';
 import { RecordTypesModule } from './record-types/record-types.module.js';
 import { AutomationModule } from './automation/automation.module.js';
+import { CurrenciesModule } from './currencies/currencies.module.js';
+import { ChannelsModule } from './channels/channels.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -77,6 +79,8 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     DocumentsModule,
     RecordTypesModule,
     AutomationModule,
+    CurrenciesModule,
+    ChannelsModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],

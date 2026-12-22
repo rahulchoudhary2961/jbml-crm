@@ -7,7 +7,7 @@ import { Button, Labeled, StatusChip, fieldBase, fieldClass } from '@/components
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
-import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Activities } from '@/components/crm/Activities';
@@ -15,7 +15,9 @@ import { RecurringPanel } from '@/components/crm/RecurringPanel';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { LinkedItems } from '@/components/crm/LinkedItems';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
+import { CallLog } from '@/components/crm/CallLog';
 import { can, useAccess } from '@/lib/access';
+import { amountText, currencyOf, ensureCurrencies, money, parseAmount, useCurrencies } from '@/lib/currencies';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
@@ -40,6 +42,7 @@ const LOG_TYPES = [
 export function DealPage({ id }: { id: string }) {
   const router = useRouter();
   const access = useAccess();
+  const currencies = useCurrencies();
   const [data, setData] = useState<Timeline | null>(null);
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
@@ -61,10 +64,12 @@ export function DealPage({ id }: { id: string }) {
   const load = useCallback(async () => {
     try {
       const t = await api<Timeline>(`/deals/${id}/timeline`);
+      const cl = await ensureCurrencies().catch(() => null);
       setData(t);
       setForm({
         name: t.deal.name,
-        value: t.deal.value ? String(t.deal.value / 100) : '',
+        value: amountText(t.deal.value, currencyOf(cl, t.deal.currency).decimals),
+        currency: t.deal.currency ?? 'INR',
         expected_close_date: t.deal.expected_close_date ?? '',
         owner_id: t.deal.owner_id ?? '',
         contact_id: t.deal.contact_id ?? '',
@@ -123,7 +128,8 @@ export function DealPage({ id }: { id: string }) {
       body: a.activity_type === 'activity' ? null : a.body,
       text:
         a.activity_type === 'stage_change' ? `moved the deal from ${a.old_stage ?? '—'} to ${a.new_stage ?? '—'}`
-        : a.activity_type === 'value_change' ? `changed the value from ${rupees(Number(a.old_value))} to ${rupees(Number(a.new_value))}`
+        : a.activity_type === 'value_change' ? `changed the value from ${money(currencies, Number(a.old_value), deal.currency)} to ${money(currencies, Number(a.new_value), deal.currency)}`
+        : a.activity_type === 'currency_change' ? `changed the currency from ${a.old_value ?? 'INR'} to ${a.new_value}`
         : a.activity_type === 'status_change' ? (a.new_value === 'won' ? 'marked the deal won 🎉' : a.new_value === 'lost' ? 'marked the deal lost' : 'reopened the deal')
         : a.activity_type === 'owner_change' ? `gave the deal to ${name(a.new_value)}`
         : a.activity_type === 'close_date_change' ? `changed the close date to ${formatDay(a.new_value)}`
@@ -174,7 +180,7 @@ export function DealPage({ id }: { id: string }) {
             {deal.repeat_kind && <StatusChip tone="info">{REPEAT_LABEL[deal.repeat_kind]}</StatusChip>}
           </h1>
           <p className="text-base text-ink-500">
-            {rupees(deal.value)} · {deal.win_probability}% · {deal.company_name ?? deal.contact_name ?? 'No contact'} · owner {name(deal.owner_id)}
+            {money(currencies, deal.value, deal.currency, deal.value_inr)} · {deal.win_probability}% · {deal.company_name ?? deal.contact_name ?? 'No contact'} · owner {name(deal.owner_id)}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -282,12 +288,17 @@ export function DealPage({ id }: { id: string }) {
             className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4"
             onSubmit={(e) => {
               e.preventDefault();
-              const value = parseRupees(form.value);
-              if (form.value && value === null) return setNotice('Enter the value in rupees');
+              const cur = currencyOf(currencies, form.currency);
+              const value = parseAmount(form.value, cur.decimals);
+              if (form.value && value === null) return setNotice(`Enter the value in ${cur.code === 'INR' ? 'rupees' : cur.code}`);
+              // A new currency with the amount left as it was: the server converts the amount at today's rate (CRM-42).
+              const currencyChanged = form.currency !== (deal.currency ?? 'INR');
+              const sameAmount = form.value === amountText(deal.value, currencyOf(currencies, deal.currency).decimals);
               void update(
                 {
                   name: form.name,
-                  value,
+                  ...(currencyChanged ? { currency: form.currency } : {}),
+                  ...(currencyChanged && sameAmount ? {} : { value }),
                   expected_close_date: form.expected_close_date || null,
                   owner_id: form.owner_id || null,
                   contact_id: form.contact_id || null,
@@ -310,7 +321,22 @@ export function DealPage({ id }: { id: string }) {
               mustShow={cust.mustShow}
               nodes={{
                 name: { node: <Labeled label="Deal name"><input className={fieldClass} value={form.name} onChange={set('name')} required /></Labeled> },
-                value: { node: <Labeled label="Value (₹)"><input inputMode="decimal" className={fieldClass} value={form.value} onChange={set('value')} /></Labeled> },
+                value: {
+                  node: (
+                    <div className="flex gap-2">
+                      <Labeled label={`Value (${currencyOf(currencies, form.currency).symbol})`}>
+                        <input inputMode="decimal" className={fieldClass} value={form.value} onChange={set('value')} />
+                      </Labeled>
+                      {(currencies?.currencies.filter((c) => c.is_active || c.code === deal.currency).length ?? 0) > 1 && (
+                        <Labeled label="Currency">
+                          <select className={cn(fieldBase, 'w-24')} value={form.currency} onChange={set('currency')}>
+                            {currencies!.currencies.filter((c) => c.is_active || c.code === deal.currency).map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                          </select>
+                        </Labeled>
+                      )}
+                    </div>
+                  ),
+                },
                 win_probability: { node: <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={form.win_probability} onChange={set('win_probability')} /></Labeled> },
                 expected_close_date: { node: <Labeled label="Expected close date"><input type="date" className={fieldClass} value={form.expected_close_date} onChange={set('expected_close_date')} /></Labeled> },
                 contact_id: {
@@ -377,6 +403,7 @@ export function DealPage({ id }: { id: string }) {
               </div>
             </section>
           )}
+          <CallLog type="deal" id={id} people={people} canCall={deal.status === 'open'} onChanged={() => void load()} />
           <DocumentsPanel type="deal" id={id} onChanged={() => void load()} />
           <LinkedItems kind="deal" id={id} />
           <AutomationPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />

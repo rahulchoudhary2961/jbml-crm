@@ -165,7 +165,7 @@ export class RecordProductsService {
       const manualCol = MANUAL[kind];
       const alias = ALIAS[kind];
       const rec = (await client.query(
-        `SELECT ${alias}.id, ${alias}.${valueCol} AS amount, ${alias}.${manualCol} AS manual, ${canEditSql(TABLE[kind], alias)} AS can_edit${kind === 'leads' ? `, ${alias}.status AS status` : ''}
+        `SELECT ${alias}.id, ${alias}.${valueCol} AS amount, ${kind === 'items' ? `'INR' AS currency` : `${alias}.currency`}, ${alias}.${manualCol} AS manual, ${canEditSql(TABLE[kind], alias)} AS can_edit${kind === 'leads' ? `, ${alias}.status AS status` : ''}
            FROM ${TABLE[kind]} ${alias} WHERE ${alias}.id = $1`,
         [id]
       )).rows[0];
@@ -183,6 +183,8 @@ export class RecordProductsService {
         place_of_supply: place,
         amount: rec.amount === null ? null : Number(rec.amount),
         amount_manual: rec.manual === true,
+        // Prices and totals are in this currency's minor units (CRM-42).
+        currency: (rec.currency as string) ?? 'INR',
         can_edit: rec.can_edit === true && !(kind === 'leads' && rec.status === 'converted'),
         can_see_cost: cost,
         allow_free_lines: await this.allowFree(client),
@@ -228,6 +230,15 @@ export class RecordProductsService {
         if (!product) throw new BadRequestException('That product does not exist');
       } else if (!(await this.allowFree(client))) {
         throw new BadRequestException('Choose a product from the catalogue. Your company does not allow other lines.');
+      }
+      // A record in another currency (CRM-42): the catalogue's ₹ prices are converted at today's rate, as Bitrix24 does.
+      const currency = kind === 'items' ? 'INR' : (await client.query(`SELECT currency FROM ${TABLE[kind]} WHERE id = $1`, [id])).rows[0]?.currency ?? 'INR';
+      if (product && currency !== 'INR') {
+        const conv = (await client.query(
+          `SELECT crm_convert($1::bigint, 'INR', $3, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS price, crm_convert($2::bigint, 'INR', $3, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS buy`,
+          [product.price_in_paise ?? 0, product.purchase_price_in_paise, currency]
+        )).rows[0];
+        product = { ...product, price_in_paise: Number(conv.price), purchase_price_in_paise: conv.buy === null ? null : Number(conv.buy) };
       }
       const name = String((body?.name as string | undefined)?.trim() || product?.name || '').slice(0, 255);
       if (!name) throw new BadRequestException('Describe the item');

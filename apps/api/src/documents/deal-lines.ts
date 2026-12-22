@@ -10,8 +10,11 @@ import type { DocLine } from './model.js';
 export async function dealDocumentLines(client: Pick<PoolClient, 'query'>, dealId: string): Promise<DocLine[]> {
   const lines = (
     await client.query(
-      `SELECT p.name, p.hsn_sac_code, p.quantity, p.unit, p.unit_price_in_paise, p.tax_rate, p.line_total_in_paise
-         FROM record_products p WHERE p.deal_id = $1 ORDER BY p.position, p.created_at`,
+      // Documents print in rupees; a deal in another currency (CRM-42) prints at today's rate (IST), as a quote made from it would.
+      `SELECT p.name, p.hsn_sac_code, p.quantity, p.unit, p.tax_rate,
+              crm_to_inr(p.unit_price_in_paise, d.currency, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS unit_price_in_paise,
+              crm_to_inr(p.line_total_in_paise, d.currency, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS line_total_in_paise
+         FROM record_products p JOIN deals d ON d.id = p.deal_id WHERE p.deal_id = $1 ORDER BY p.position, p.created_at`,
       [dealId]
     )
   ).rows;
@@ -26,7 +29,7 @@ export async function dealDocumentLines(client: Pick<PoolClient, 'query'>, dealI
       amount: Number(l.line_total_in_paise),
     }));
   }
-  const deal = (await client.query(`SELECT name, value FROM deals WHERE id = $1`, [dealId])).rows[0];
+  const deal = (await client.query(`SELECT name, crm_to_inr(value, currency, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS value FROM deals WHERE id = $1`, [dealId])).rows[0];
   if (!deal) return [];
   const value = Number(deal.value ?? 0);
   return [{ description: String(deal.name), hsn: null, quantity: 1, unit: null, rate: value, gstRate: 0, amount: value }];

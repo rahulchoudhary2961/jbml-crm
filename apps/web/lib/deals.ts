@@ -27,7 +27,11 @@ export interface Deal {
   description: string | null;
   pipeline_id: string;
   stage_id: string | null;
+  /** Minor units of `currency` (paise for INR, CRM-42). */
   value: number | null;
+  currency?: string;
+  /** The value in paise as totals count it: a closed deal at its closing day's rate, an open one at today's. */
+  value_inr?: number | null;
   win_probability: number;
   expected_close_date: string | null;
   owner_id: string | null;

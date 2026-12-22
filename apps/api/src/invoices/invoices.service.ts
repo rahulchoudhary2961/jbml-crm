@@ -349,19 +349,27 @@ export class InvoicesService {
    * The deal's product lines are copied (CRM-09); a deal with none gives one line, its name and value.
    */
   private async fromDeal(client: PoolClient, tenantId: string, id: string, data: NewInvoice, number: string, userId?: string) {
+    // Quotes and invoices are in rupees (GST documents). A deal in another currency (CRM-42) gives its prices at today's rate (IST).
+    const dealCurrency = (await client.query(`SELECT currency, crm_rate_on(currency, (now() AT TIME ZONE 'Asia/Kolkata')::date)::text AS rate FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
+    const converted = data.from_deal !== false && dealCurrency && dealCurrency.currency !== 'INR';
     if (data.from_deal !== false) {
       // Every product line of the deal comes across with its quantity, price, discount, tax and unit (CRM-09).
       const carried = await client.query(
-        `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate, discount_percent,
+        `WITH l AS (
+           SELECT r.*, crm_to_inr(r.unit_price_in_paise, d.currency, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS p, d.currency = 'INR' AS inr
+             FROM record_products r JOIN deals d ON d.id = r.deal_id WHERE r.deal_id = $1)
+         INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate, discount_percent,
                                          discount_in_paise, line_total_in_paise, hsn_sac_code, unit, position)
-         SELECT $2, product_id, left(name, 255), quantity, unit_price_in_paise, tax_rate, discount_percent, discount_in_paise,
-                line_total_in_paise, hsn_sac_code, unit, position
-           FROM record_products WHERE deal_id = $1 ORDER BY position, created_at`,
+         SELECT $2, product_id, left(name, 255), quantity, p, tax_rate, discount_percent,
+                CASE WHEN inr THEN discount_in_paise ELSE round(round(quantity * p) * discount_percent / 100)::bigint END,
+                CASE WHEN inr THEN line_total_in_paise ELSE (round(quantity * p) - round(round(quantity * p) * discount_percent / 100))::bigint END,
+                hsn_sac_code, unit, position
+           FROM l ORDER BY position, created_at`,
         [data.deal_id, id]
       );
       // A deal with no lines still gives one: its name and value.
       if (!carried.rowCount) {
-        const deal = (await client.query(`SELECT name, value FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
+        const deal = (await client.query(`SELECT name, crm_to_inr(value, currency, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS value FROM deals WHERE id = $1`, [data.deal_id])).rows[0];
         await client.query(
           `INSERT INTO invoice_line_items (invoice_id, description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, position)
            VALUES ($1, $2, 1, $3, 18, $3, 0)`,
@@ -372,7 +380,7 @@ export class InvoicesService {
     }
     await client.query(
       `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, user_id, body) VALUES ($1, $2, 'activity', $3, $4)`,
-      [tenantId, data.deal_id, userId ?? null, `${data.invoice_type === 'quote' ? 'Quote' : 'Invoice'} ${number} created`]
+      [tenantId, data.deal_id, userId ?? null, `${data.invoice_type === 'quote' ? 'Quote' : 'Invoice'} ${number} created${converted ? ` (prices in ₹ at 1 ${dealCurrency.currency} = ₹${Number(dealCurrency.rate)})` : ''}`]
     );
   }
 

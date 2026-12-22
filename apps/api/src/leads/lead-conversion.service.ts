@@ -35,7 +35,7 @@ export type ConvertInput = {
 };
 
 const LEAD_FIELDS = `id, name, email, phone, phone_normalized, email_lower, status, gstin, owner_id, source, notes,
-                     company_name, title, website, city, state_code, expected_value, expected_value_manual, contact_id, company_id,
+                     company_name, title, website, city, state_code, expected_value, expected_value_manual, currency, contact_id, company_id,
                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom`;
 
 function splitName(name: string): { first_name: string; last_name: string | null } {
@@ -145,6 +145,7 @@ export class LeadConversionService {
           deal: {
             name: lead.company_name ? `${lead.company_name} deal` : `Deal with ${lead.name}`,
             value: lead.expected_value,
+            currency: lead.currency ?? 'INR',
             source: lead.source,
             pipeline_id: default_id,
           },
@@ -305,13 +306,15 @@ export class LeadConversionService {
         deal = (
           await client.query(
             `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value, win_probability, contact_id, company_id,
-                                owner_id, source, lead_id, expected_close_date, status, custom)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'open', $13)
+                                owner_id, source, lead_id, expected_close_date, status, custom, currency)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'open', $13, $14)
              RETURNING id, name, value, stage_id, status, contact_id, company_id`,
             [
               ctx.tenantId, pipelineId, stage?.id ?? null, name.slice(0, 200),
               value, stage?.win_probability ?? 0,
               contact?.id ?? null, companyId, owner, lead.source, leadId, closeDate, await copyTo('deal'),
+              // The deal keeps the lead's currency (CRM-42), so its amount and moved product lines mean the same.
+              lead.currency ?? 'INR',
             ]
           )
         ).rows[0];
