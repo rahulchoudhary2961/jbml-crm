@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import { cn } from '@/components/ui/cn';
-import { arrange, FIELD_LABELS, useFormLayout, type FormEntity, type LayoutSection } from '@/lib/form-layouts';
+import { arrange, fieldLabels, useFormLayout, type FormEntity, type LayoutSection } from '@/lib/form-layouts';
 
 export interface FieldNode {
   node: ReactNode;
@@ -34,7 +34,7 @@ export function LayoutFields({
   const answer = useFormLayout(entity, pipelineId);
   const all = { ...nodes, ...customNodes };
   // Built-in order: the standard fields as listed for the editor, then custom fields in their own section.
-  const standardKeys = Object.keys(FIELD_LABELS[entity]);
+  const standardKeys = Object.keys(fieldLabels(entity));
   const defaults: LayoutSection[] = [
     { id: 'main', title: 'Details', fields: standardKeys },
     { id: 'custom', title: 'Custom fields', fields: Object.keys(customNodes) },

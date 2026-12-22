@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Modal, Labeled, StatusChip } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
@@ -9,6 +10,7 @@ import { ENTITY_LABEL, refreshCustomFields, TARGET_LABEL, TYPE_LABEL, type Custo
 import { isAdmin, useMe } from '@/lib/session';
 import type { Person } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
+import { typeEntity, useRecordTypes } from '@/lib/record-types';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
 
 interface Listing {
@@ -29,12 +31,23 @@ const ENTITIES = Object.keys(ENTITY_LABEL) as CustomEntity[];
  * companies, quotes and invoices; make them required on every save or at chosen stages; limit them to chosen people.
  * Deleting a field deletes its value on every record. Only the owner and admins manage fields.
  */
-export function FieldsView() {
+/** The editor opened on ?entity= (for example a record type from its settings, CRM-47). */
+export function FieldsViewFromUrl() {
+  const params = useSearchParams();
+  return <FieldsView initialEntity={params.get('entity') ?? undefined} />;
+}
+
+export function FieldsView({ initialEntity }: { initialEntity?: string } = {}) {
   const me = useMe();
   const admin = isAdmin(me);
+  // The company's own record types (CRM-47) are kinds of record too, with their own stages.
+  const recordTypes = useRecordTypes();
+  const kinds: CustomEntity[] = [...ENTITIES, ...(recordTypes ?? []).map((t) => typeEntity(t.id))];
+  const kindLabel = (e: CustomEntity) => ENTITY_LABEL[e as keyof typeof ENTITY_LABEL] ?? recordTypes?.find((t) => typeEntity(t.id) === e)?.name ?? 'Record type';
+  const typeStages = (e: CustomEntity): StageChoice[] => recordTypes?.find((t) => typeEntity(t.id) === e)?.stages.map((s) => ({ key: s.id, label: s.name })) ?? [];
   const [data, setData] = useState<Listing | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [entity, setEntity] = useState<CustomEntity>('lead');
+  const [entity, setEntity] = useState<CustomEntity>((initialEntity as CustomEntity | undefined) ?? 'lead');
   const [editing, setEditing] = useState<CustomField | 'new' | null>(null);
   const [deleting, setDeleting] = useState<CustomField | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
@@ -124,7 +137,7 @@ export function FieldsView() {
       ) : (
         <>
           <nav aria-label="Kind of record" className="flex flex-wrap gap-1 border-b border-line">
-            {ENTITIES.map((e) => (
+            {kinds.map((e) => (
               <button
                 key={e}
                 type="button"
@@ -132,7 +145,7 @@ export function FieldsView() {
                 onClick={() => setEntity(e)}
                 className={cn('-mb-px border-b-2 px-3 py-2 text-base', e === entity ? 'border-ink font-medium' : 'border-transparent text-ink-500 hover:text-ink')}
               >
-                {ENTITY_LABEL[e]} <span className="text-sm text-ink-500">{data.fields.filter((f) => f.entity === e).length}</span>
+                {kindLabel(e)} <span className="text-sm text-ink-500">{data.fields.filter((f) => f.entity === e).length}</span>
               </button>
             ))}
           </nav>
@@ -149,8 +162,8 @@ export function FieldsView() {
           )}
 
           {fields.length === 0 ? (
-            <StateBox title={`No custom fields on ${ENTITY_LABEL[entity].toLowerCase()} yet`} action={<Button variant="primary" onClick={() => setEditing('new')}>Add the first field</Button>}>
-              Everything you add shows on the {ENTITY_LABEL[entity].toLowerCase().replace(/s$/, '')} form, in its list and in exports.
+            <StateBox title={`No custom fields on ${kindLabel(entity).toLowerCase()} yet`} action={<Button variant="primary" onClick={() => setEditing('new')}>Add the first field</Button>}>
+              Everything you add shows on the {kindLabel(entity).toLowerCase().replace(/s$/, '')} form, in its list and in exports.
             </StateBox>
           ) : (
             <ol className="flex flex-col gap-2">
@@ -190,14 +203,14 @@ export function FieldsView() {
             </Button>
             {atLimit && (
               <p role="status" className="text-sm text-ink-500">
-                You have reached the limit of {max} fields on {ENTITY_LABEL[entity].toLowerCase()}. Delete one to add another.
+                You have reached the limit of {max} fields on {kindLabel(entity).toLowerCase()}. Delete one to add another.
               </p>
             )}
           </div>
         </>
       )}
 
-      {editing && <FieldDialog entity={entity} field={editing === 'new' ? null : editing} people={people} stages={stages[entity] ?? []} onClose={() => setEditing(null)} onSaved={saved} />}
+      {editing && <FieldDialog entity={entity} entityLabel={kindLabel(entity)} field={editing === 'new' ? null : editing} people={people} stages={stages[entity] ?? typeStages(entity)} onClose={() => setEditing(null)} onSaved={saved} />}
       {deleting && <DeleteDialog field={deleting} onClose={() => setDeleting(null)} onDeleted={saved} />}
     </div>
   );
@@ -205,6 +218,7 @@ export function FieldsView() {
 
 function FieldDialog({
   entity,
+  entityLabel,
   field,
   people,
   stages,
@@ -212,6 +226,7 @@ function FieldDialog({
   onSaved,
 }: {
   entity: CustomEntity;
+  entityLabel: string;
   field: CustomField | null;
   people: Person[];
   stages: StageChoice[];
@@ -228,7 +243,7 @@ function FieldDialog({
   const [tooltip, setTooltip] = useState(field?.tooltip ?? '');
   const [error, setError] = useState('');
   const [, once] = useOnce();
-  const hasStages = entity === 'lead' || entity === 'deal';
+  const hasStages = entity === 'lead' || entity === 'deal' || entity.startsWith('type:');
   const isList = type === 'list' || type === 'multilist';
 
   const save = async () => {
@@ -254,7 +269,7 @@ function FieldDialog({
   };
 
   return (
-    <Modal title={field ? `Edit “${field.label}”` : `New field on ${ENTITY_LABEL[entity].toLowerCase()}`} onClose={onClose} wide>
+    <Modal title={field ? `Edit “${field.label}”` : `New field on ${entityLabel.toLowerCase()}`} onClose={onClose} wide>
       <form onSubmit={(e) => { e.preventDefault(); void once(save); }} className="flex flex-col gap-3">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Labeled label="Name">

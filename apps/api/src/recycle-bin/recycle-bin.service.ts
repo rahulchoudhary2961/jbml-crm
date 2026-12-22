@@ -64,7 +64,9 @@ export class RecycleBinService implements OnModuleInit, OnModuleDestroy {
         UNION ALL
         SELECT 'deal', d.id, d.name, d.status, d.deleted_at, d.deleted_by FROM deals d WHERE d.deleted_at IS NOT NULL
         UNION ALL
-        SELECT 'quote', i.id, i.invoice_number, i.bill_to_name, i.deleted_at, i.deleted_by FROM invoices i WHERE i.deleted_at IS NOT NULL AND i.invoice_type = 'quote'`;
+        SELECT 'quote', i.id, i.invoice_number, i.bill_to_name, i.deleted_at, i.deleted_by FROM invoices i WHERE i.deleted_at IS NOT NULL AND i.invoice_type = 'quote'
+        UNION ALL
+        SELECT 'item', it.id, it.title, rt.name, it.deleted_at, it.deleted_by FROM crm_items it JOIN crm_record_types rt ON rt.id = it.record_type_id WHERE it.deleted_at IS NOT NULL`;
       // An admin sees everything; everyone else sees what they deleted themselves.
       const counts = (await client.query(`SELECT b.type, count(*)::int AS n FROM (${all}) b WHERE ($1::boolean OR b.deleted_by = $2) GROUP BY b.type`, [admin, ctx.userId])).rows;
       const rows = (

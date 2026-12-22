@@ -6,7 +6,8 @@ import { formatDay, rupees } from './deals';
 import { formatDateTime, type Person } from './tasks';
 
 export type FieldType = 'text' | 'number' | 'money' | 'date' | 'datetime' | 'boolean' | 'list' | 'multilist' | 'person' | 'record' | 'address' | 'url';
-export type CustomEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice';
+/** A kind of record, or a company's own record type as 'type:<id>' (CRM-47). */
+export type CustomEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | `type:${string}`;
 
 /** A company's custom field on one kind of record (ADM-13). Values are stored by `code`. */
 export interface CustomField {

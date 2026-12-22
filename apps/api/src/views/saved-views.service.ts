@@ -3,10 +3,12 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
 type Ctx = { tenantId: string; userId: string };
-export type Entity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices';
+export type Entity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `type:${string}`;
+type ListEntity = Exclude<Entity, `type:${string}`>;
+const TYPE_ENTITY = /^type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What each list may store in a view. Anything else is dropped, so a view can never smuggle data. */
-const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly string[] }> = {
+const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly string[] }> = {
   leads: {
     filters: ['tab', 'search', 'status', 'source', 'owner', 'from', 'to', 'counter', 'excluded', 'repeat', 'value_min', 'value_max', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'sort', 'dir'],
     columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign'],
@@ -32,6 +34,9 @@ const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly strin
     columns: ['client', 'total', 'status', 'payment', 'owner', 'created', 'due'],
   },
 };
+/** The list of a company's own record type (CRM-47): one spec for every type. */
+const ITEM_SPEC = { filters: ['search', 'stage', 'owner', 'from', 'to', 'sort', 'dir'], columns: ['stage', 'owner', 'amount', 'created', 'updated'] } as const;
+const specOf = (e: Entity) => (TYPE_ENTITY.test(e) ? ITEM_SPEC : SPEC[e as ListEntity]);
 const MAX_VIEWS = 50;
 const COLUMNS = 'id, entity, name, filters, columns, layout, is_default, created_at, updated_at';
 
@@ -41,7 +46,7 @@ function cleanLayout(v: unknown): (typeof LAYOUTS)[number] {
 }
 
 export function cleanEntity(v: unknown): Entity {
-  if (typeof v !== 'string' || !(v in SPEC)) throw new BadRequestException(`entity must be one of: ${Object.keys(SPEC).join(', ')}`);
+  if (typeof v !== 'string' || !(v in SPEC || TYPE_ENTITY.test(v))) throw new BadRequestException(`entity must be one of: ${Object.keys(SPEC).join(', ')}, or a record type`);
   return v as Entity;
 }
 
@@ -52,7 +57,7 @@ function cleanFilters(entity: Entity, v: unknown): Record<string, string> {
   if (v === undefined || v === null) return {};
   if (typeof v !== 'object' || Array.isArray(v)) throw new BadRequestException('filters must be an object');
   const out: Record<string, string> = {};
-  for (const key of SPEC[entity].filters) {
+  for (const key of specOf(entity).filters) {
     const value = (v as Record<string, unknown>)[key];
     if (value === undefined || value === null || value === '') continue;
     if (typeof value !== 'string') throw new BadRequestException(`Filter ${key} must be text`);
@@ -69,7 +74,7 @@ function cleanFilters(entity: Entity, v: unknown): Record<string, string> {
 function cleanColumns(entity: Entity, v: unknown): string[] {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v)) throw new BadRequestException('columns must be a list');
-  const allowed = SPEC[entity].columns;
+  const allowed: readonly string[] = specOf(entity).columns;
   return [...new Set(v.filter((c): c is string => typeof c === 'string' && allowed.includes(c) || CUSTOM_CODE.test(c)))];
 }
 

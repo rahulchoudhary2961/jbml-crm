@@ -86,14 +86,14 @@ export async function withCompanyWide<T>(client: { query: (sql: string, params?:
  * can move a record out of their reach (giving it to a colleague, hiding it) is then run company-wide on exactly these
  * ids, because the database refuses a row the person could no longer see afterwards.
  */
-export async function lockInScope(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, table: 'leads' | 'deals' | 'contacts' | 'companies' | 'invoices', ids: string[]): Promise<string[]> {
+export async function lockInScope(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, table: 'leads' | 'deals' | 'contacts' | 'companies' | 'invoices' | 'crm_items', ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   const r = await client.query(`SELECT id FROM ${table} WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [ids]);
   return r.rows.map((x) => x.id as string);
 }
 
-type EditTable = 'leads' | 'deals' | 'contacts' | 'companies' | 'invoices';
-const EDIT_ENTITY: Record<Exclude<EditTable, 'invoices'>, Entity> = { leads: 'lead', deals: 'deal', contacts: 'contact', companies: 'company' };
+type EditTable = 'leads' | 'deals' | 'contacts' | 'companies' | 'invoices' | 'crm_items';
+const EDIT_ENTITY: Record<Exclude<EditTable, 'invoices' | 'crm_items'>, Entity> = { leads: 'lead', deals: 'deal', contacts: 'contact', companies: 'company' };
 
 /**
  * Whether the person may change this row, as an SQL expression: the same rule as the database's own edit policy (035_crm_roles),
@@ -103,6 +103,11 @@ export function canEditSql(table: EditTable, alias: string): string {
   // Deals: the level is the one of the deal's own pipeline (CRM-36), looked up once per statement.
   if (table === 'deals') {
     const at = (level: string) => `${alias}.pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level = '${level}')`;
+    return `(CASE WHEN ${at('all')} THEN true WHEN ${at('shared')} THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN ${at('own')} THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
+  }
+  // Items of a custom record type (CRM-47): the level of the item's own type, looked up once per statement.
+  if (table === 'crm_items') {
+    const at = (level: string) => `${alias}.record_type_id IN (SELECT l.record_type_id FROM crm_item_levels('edit') l WHERE l.level = '${level}')`;
     return `(CASE WHEN ${at('all')} THEN true WHEN ${at('shared')} THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN ${at('own')} THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
   }
   const lvl =

@@ -17,6 +17,7 @@ const sections = [
   { href: '/settings/email-templates', title: 'Email templates', text: 'Write an email once with merge fields like the client name and deal amount, and use it when you log an email.' },
   { href: '/settings/documents', title: 'Document templates', text: 'Templates for quotes, invoices and proposals as PDF or Word files: which company details, bank accounts, stamp and UPI QR code they print.' },
   { href: '/settings/lead-stages', title: 'Lead stages', text: 'Name the steps a lead goes through, mark lost stages, and choose what a lead needs before each step.' },
+  { href: '/settings/record-types', title: 'Record types', text: 'Your own kinds of record, like contracts or service requests: stages, fields, links to deals and contacts, products and who can use them.' },
   { href: '/settings/document-stages', title: 'Quote and invoice stages', text: 'Name the steps of quotes and invoices, colour them and order them. They are the columns of the board.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
 ];

@@ -15,7 +15,7 @@ interface TemplateChoice {
   scope: 'personal' | 'shared';
 }
 
-export type ActivityParent = 'lead' | 'deal' | 'contact' | 'company' | 'invoice';
+export type ActivityParent = 'lead' | 'deal' | 'contact' | 'company' | 'invoice' | 'item';
 type Kind = 'call' | 'meeting' | 'todo' | 'email';
 type Color = 'none' | 'red' | 'orange' | 'green' | 'blue';
 

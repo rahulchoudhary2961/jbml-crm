@@ -80,7 +80,7 @@ export function customWhere(alias: string, def: FieldDef, raw: string, p: (v: un
       return `${c} = ${p(raw)}`;
     case 'multilist':
       if (!def.options.some((o) => o.code === raw)) throw new BadRequestException(`${def.label}: choose one of the listed choices`);
-      return `l.custom -> '${def.code}' ? ${p(raw)}`;
+      return `${alias}.custom -> '${def.code}' ? ${p(raw)}`;
     case 'person':
     case 'record':
       if (!UUID.test(raw)) throw new BadRequestException(`${def.label}: choose a record`);

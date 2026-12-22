@@ -12,6 +12,8 @@ export const PARENTS = {
   contact: { col: 'contact_id', table: 'contacts' },
   company: { col: 'company_id', table: 'companies' },
   invoice: { col: 'invoice_id', table: 'invoices' },
+  // An item of a company's own record type (CRM-47).
+  item: { col: 'item_id', table: 'crm_items' },
 } as const;
 export type ParentType = keyof typeof PARENTS;
 export const KINDS = ['call', 'meeting', 'todo', 'email'] as const;
@@ -31,7 +33,7 @@ export function istText(d: Date | string): string {
 }
 
 function link(type: ParentType, id: string): string {
-  return type === 'lead' ? `/leads?open=${id}` : type === 'deal' ? `/deals/${id}` : type === 'contact' ? `/contacts?open=${id}` : type === 'company' ? `/contacts?company=${id}` : '/invoices';
+  return type === 'lead' ? `/leads?open=${id}` : type === 'deal' ? `/deals/${id}` : type === 'contact' ? `/contacts?open=${id}` : type === 'company' ? `/contacts?company=${id}` : type === 'item' ? `/records/item/${id}` : '/invoices';
 }
 
 function text(v: unknown, name: string, max: number): string | null {
@@ -134,7 +136,7 @@ export class ActivitiesService {
     );
   }
 
-  private readonly SELECT = `SELECT a.id, a.lead_id, a.deal_id, a.contact_id, a.company_id, a.invoice_id, a.kind, a.incoming_kind, a.subject, a.description,
+  private readonly SELECT = `SELECT a.id, a.lead_id, a.deal_id, a.contact_id, a.company_id, a.invoice_id, a.item_id, a.kind, a.incoming_kind, a.subject, a.description,
       a.deadline, a.responsible_id, a.created_by, a.completed_at, a.completed_by, a.color, a.add_to_calendar, a.location, a.video_link,
       a.auto_complete, a.customer_ids, a.invitee_ids, a.postponed_count, a.created_at, a.updated_at,
       COALESCE(u.full_name, u.email) AS responsible_name,

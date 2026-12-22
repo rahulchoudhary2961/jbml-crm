@@ -3,6 +3,7 @@
 import { can, useAccess } from '@/lib/access';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { Activities } from '@/components/crm/Activities';
+import { LinkedItems } from '@/components/crm/LinkedItems';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -755,6 +756,7 @@ function DetailPanel({
       <Activities key={`a-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} />
       <RecordTimeline key={`t-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} refreshKey={JSON.stringify(person ?? company)} />
       <Related key={person ? `p-${person.id}` : `c-${company?.id}`} kind={person ? 'contacts' : 'companies'} id={(person ?? company)!.id} />
+      <LinkedItems key={`li-${(person ?? company)!.id}`} kind={person ? 'contact' : 'company'} id={(person ?? company)!.id} />
       {company && !person && (
         <div className="flex flex-col gap-2 border-t border-line pt-3">
           <Link
