@@ -345,4 +345,23 @@ describe('Custom record types', () => {
     await as(ann, () => types.remove(ctx(ann), spare.id));
     expect((await admin.query(`SELECT count(*)::int AS n FROM custom_fields WHERE entity = $1`, [`type:${spare.id}`])).rows[0].n).toBe(0);
   });
+
+  it('works for automation with nobody behind it, as a timer calls it (no person, outside a request)', async () => {
+    const sys = { tenantId: tenant };
+    const { signedOn } = contracts.fields;
+    const it = (await items.create(sys, contracts.id, { title: 'Made by a rule' })) as any;
+    expect(it.owner_id).toBeNull();
+    expect(it.stage_name).toBe('Draft');
+    await expect(items.changeStage(sys, it.id, stage(contracts, 'Signed'))).rejects.toThrow(/Fill in the Signed on/);
+    await items.updateFields(sys, it.id, { custom: { [signedOn.code]: '2026-12-21' } });
+    expect(((await items.changeStage(sys, it.id, stage(contracts, 'Signed'))) as any).stage_name).toBe('Signed');
+    expect(((await items.changeOwner(sys, it.id, emp2)) as any).owner_id).toBe(emp2);
+    const lines = (await as(ann, () => history.list(ctx(ann), 'item', it.id))).lines;
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    expect(lines.every((l: any) => l.user_id === null)).toBe(true);
+    await items.remove(sys, it.id);
+    await expect(items.get(sys, it.id)).rejects.toThrow(/not found/i);
+    // Another company's context reaches none of it.
+    await expect(items.get({ tenantId: other }, contracts.linked)).rejects.toThrow(/not found/i);
+  });
 });
