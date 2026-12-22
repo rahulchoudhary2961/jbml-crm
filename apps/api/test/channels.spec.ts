@@ -244,6 +244,10 @@ describe('Channels', () => {
       expect(mine.total).toBe(l.counts.mine);
     });
 
+    it('only people with the CRM settings right read the test outbox', async () => {
+      await expect(as(raj, () => channels.outbox({ tenantId: tenant, userId: raj }))).rejects.toThrow(/see what the test provider recorded/);
+    });
+
     it('another company sees none of it', async () => {
       const B = { tenantId: other, userId: bob };
       const l = await as(bob, () => inbox.list(B, { status: 'all' }), other);

@@ -68,6 +68,8 @@ export class ChannelsService {
 
   /** What the test providers recorded, newest first: the proof that nothing real was sent. */
   async outbox(ctx: Ctx, kindRaw?: string) {
+    // The outbox holds message text for every conversation, so it is not filtered by record visibility: settings right only.
+    await requireRight(this.db, ctx, 'crm_settings', 'see what the test provider recorded');
     const kind = kindRaw ? cleanKind(kindRaw) : null;
     const r = await this.db.query(
       `SELECT id, channel, to_address, body, payload, created_at FROM channel_outbox WHERE ($1::text IS NULL OR channel = $1) ORDER BY created_at DESC LIMIT 50`, [kind], ctx);

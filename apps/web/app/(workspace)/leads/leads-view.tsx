@@ -10,6 +10,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { parseRupees, rupees } from '@/lib/deals';
 import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
+import { CallLog } from '@/components/crm/CallLog';
 import { formatMoney } from '@/lib/format';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
@@ -2167,6 +2168,7 @@ function LeadPanel({
       </form>
 
       <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => setTimelineKey((k) => k + 1)} />
+      <CallLog type="lead" id={lead.id} people={people} canCall={!converted} onChanged={() => setTimelineKey((k) => k + 1)} />
       <LeadTimeline key={timelineKey} lead={lead} />
 
       {taskOpen && (

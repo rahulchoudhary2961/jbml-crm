@@ -13,6 +13,7 @@ import { ListSelect } from '@/components/crm/ListSelect';
 import { Activities } from '@/components/crm/Activities';
 import { RecurringPanel } from '@/components/crm/RecurringPanel';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
+import { CallLog } from '@/components/crm/CallLog';
 import { can, useAccess } from '@/lib/access';
 import { amountText, currencyOf, ensureCurrencies, money, parseAmount, useCurrencies } from '@/lib/currencies';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
@@ -400,6 +401,7 @@ export function DealPage({ id }: { id: string }) {
               </div>
             </section>
           )}
+          <CallLog type="deal" id={id} people={people} canCall={deal.status === 'open'} onChanged={() => void load()} />
           <DocumentsPanel type="deal" id={id} onChanged={() => void load()} />
           <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} onChanged={() => void load()} />
           {deal.lead_id && (
