@@ -357,6 +357,26 @@ describe('Automation rules on real records', () => {
     expect(s[0].result.public_link).toContain(d.public_token);
   });
 
+  // ---- Custom record types (CRM-47) ----
+
+  it('Create SPA item, Edit SPA item, Get SPA item information, Delete SPA item', async () => {
+    const typeId = (await one(`INSERT INTO crm_record_types (tenant_id, name) VALUES ($1, 'Contracts') RETURNING id`, [tenant])).id as string;
+    const stageId = (await one(`INSERT INTO crm_record_type_stages (tenant_id, record_type_id, name, position) VALUES ($1, $2, 'Draft', 1) RETURNING id`, [tenant, typeId])).id as string;
+    // Every step here acts as the deal's owner (mia), so one person's own-record access covers the whole chain.
+    const create = await rule('deal', 'spa_create', { record_type: typeId, name: 'Contract for {{record.name}}' }, { position: 0 });
+    await rule('deal', 'spa_edit', { item_id: `{{result.${create}.id}}`, fields: { title: 'Signed contract' } }, { position: 1 });
+    const get = await rule('deal', 'spa_get', { record_type: typeId, field: 'title', value: 'Signed contract' }, { position: 2 });
+    await rule('deal', 'comment', { text: `Found {{result.${get}.name}}` }, { position: 3 });
+    await rule('deal', 'spa_delete', { item_id: `{{result.${create}.id}}` }, { position: 4 });
+    const d = await deal({ name: 'Order', owner_id: mia });
+    const s = await ran(d);
+    const itemId = s[0].result.id as string;
+    const row = await one(`SELECT title, owner_id, stage_id, deleted_at FROM crm_items WHERE id = $1`, [itemId]);
+    expect(row).toMatchObject({ title: 'Signed contract', owner_id: mia, stage_id: stageId });
+    expect(row.deleted_at).not.toBeNull();
+    expect((await one(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'note'`, [d])).body).toBe('Found Signed contract');
+  });
+
   // ---- Flow and data ----
 
   it('Pause: the rules after it wait for it', async () => {

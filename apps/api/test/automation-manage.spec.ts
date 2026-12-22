@@ -75,7 +75,8 @@ describe('Automation management', () => {
   it('refuses rules that need a provider, are coming later, or do not fit', async () => {
     const save = (it: Record<string, unknown>, entity = 'deal') => as(ann, () => svc.save(ctx(ann), { entity, pipeline_id: p1, items: [item(it)] }));
     await expect(save({ type: 'send_email' })).rejects.toThrow(/needs a provider/);
-    await expect(save({ type: 'spa_create' })).rejects.toThrow(/custom record types/);
+    // Custom record types (CRM-47) are wired in now: "coming" rules are ready, but still need their own settings filled.
+    await expect(save({ type: 'spa_create', settings: {} })).rejects.toThrow(/fill in “Record type”/);
     await expect(save({ type: 'feed_post' })).rejects.toThrow(/no feed yet/);
     await expect(save({ type: 'change_pipeline', settings: { pipeline_id: p2 } }, 'lead')).rejects.toThrow();
     await expect(save({ type: 'create_contact_for_lead' })).rejects.toThrow(/not available for deals/);

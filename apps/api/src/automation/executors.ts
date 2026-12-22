@@ -18,6 +18,9 @@ import { RecordProductsService } from '../record-products/record-products.servic
 import { DocumentsService } from '../documents/documents.service.js';
 import { PostgresFileStorage } from '../documents/storage.js';
 import { HistoryService } from '../history/history.service.js';
+import { ItemsService } from '../record-types/items.service.js';
+import { RecordTypesService } from '../record-types/record-types.service.js';
+import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { canEditSql, requirePipelineAdd, withCompanyWide } from '../common/access.js';
 import { moveToBin } from '../common/recycle.js';
 import { requestWho } from '../common/request-context.js';
@@ -81,6 +84,8 @@ export class AutomationExecutors {
   readonly documents: DocumentsService;
   readonly history: HistoryService;
   readonly conversion: LeadConversionService;
+  readonly items: ItemsService;
+  readonly recordTypes: RecordTypesService;
 
   constructor(private db: DatabaseService) {
     this.notifications = new NotificationsService(db);
@@ -99,6 +104,8 @@ export class AutomationExecutors {
     this.documents = new DocumentsService(db, new PostgresFileStorage(db));
     this.history = new HistoryService(db);
     this.conversion = new LeadConversionService(db, this.notifications);
+    this.recordTypes = new RecordTypesService(db);
+    this.items = new ItemsService(db, new CustomFieldsService(db), this.recordTypes);
   }
 
   /** Runs a rule as its person. */
@@ -153,6 +160,8 @@ export class AutomationExecutors {
       if (!r) fail('The lead was not found');
     } else if (x.entity === 'deal') {
       await this.deals.updateDeal(this.ctx(x), x.recordId, stage === 'won' || stage === 'lost' ? { status: stage, ...(stage === 'lost' ? { lost_reason: reason } : {}) } : { stage_id: stage });
+    } else if (x.entity === 'item') {
+      await this.items.changeStage(this.ctx(x), x.recordId, stage);
     } else {
       await this.invoices.moveToStage(this.ctx(x), x.recordId, stage);
     }
@@ -175,6 +184,7 @@ export class AutomationExecutors {
     if (x.test) return { message: `Would add the comment “${body.slice(0, 80)}”` };
     if (x.entity === 'lead') await this.leads.addNote(this.ctx(x), x.recordId, body);
     else if (x.entity === 'deal') await this.deals.addActivity(this.ctx(x), x.recordId, { type: 'note', body });
+    else if (x.entity === 'item') await this.history.add(this.ctx(x), 'item', x.recordId, { type: 'note', body });
     else await this.history.add(this.ctx(x), 'invoice', x.recordId, { type: 'note', body });
     return { message: 'Added a comment' };
   }
@@ -308,6 +318,7 @@ export class AutomationExecutors {
     if (x.test) return { message: `Would change ${Object.keys(fields).join(', ')}` };
     if (x.entity === 'lead') await this.leads.updateLead(x.tenantId, x.recordId, patch, x.userId);
     else if (x.entity === 'deal') await this.deals.updateDeal(this.ctx(x), x.recordId, patch);
+    else if (x.entity === 'item') await this.items.updateFields(this.ctx(x), x.recordId, patch as { title?: string; custom?: Record<string, unknown> });
     else await this.invoices.updateInvoice(x.tenantId, x.recordId, patch, x.userId);
     return { message: `Changed ${Object.keys(fields).map((k) => FIELDS[x.entity].find((f) => f.key === k)?.label ?? k).join(', ')}` };
   }
@@ -363,6 +374,7 @@ export class AutomationExecutors {
     if (pick !== x.record.owner_id) {
       if (x.entity === 'lead') await this.leads.updateLead(x.tenantId, x.recordId, { owner_id: pick }, x.userId);
       else if (x.entity === 'deal') await this.deals.updateDeal(this.ctx(x), x.recordId, { owner_id: pick });
+      else if (x.entity === 'item') await this.items.changeOwner(this.ctx(x), x.recordId, pick);
       else {
         const ok = await this.db.transaction(async (c) => {
           const r = await c.query(`SELECT ${canEditSql('invoices', 'i')} AS ok, owner_id FROM invoices i WHERE id = $1 FOR UPDATE`, [x.recordId]);
@@ -420,6 +432,10 @@ export class AutomationExecutors {
     if (x.entity === 'invoice') {
       await this.invoices.removeInvoice(x.tenantId, x.recordId, x.userId);
       return { message: 'Cancelled the invoice (invoices are cancelled, not deleted)', stop: 'Cancelled by a rule' };
+    }
+    if (x.entity === 'item') {
+      await this.items.remove(this.ctx(x), x.recordId);
+      return { message: 'Moved it to the recycle bin', stop: 'Deleted by a rule' };
     }
     const table = x.entity === 'lead' ? 'leads' : x.entity === 'deal' ? 'deals' : 'invoices';
     const moved = await this.db.transaction(async (c) => {
@@ -711,6 +727,74 @@ export class AutomationExecutors {
     const r = (await this.q(x).query(`SELECT id, ${name} AS name, owner_id FROM ${table} WHERE ${field}::text = $1 ORDER BY created_at LIMIT 1`, [String(x.s.value ?? '')])).rows[0];
     if (!r) return { message: `No ${what} matched`, result: { id: null, name: null, owner_id: null } };
     return { message: `Found the ${what} “${r.name}”`, result: r };
+  }
+
+  // ---- Custom record types (CRM-47) -----------------------------------------------------------------------------------------------
+
+  /** The chosen type, or fails: used by every spa_* rule below. */
+  private async recordType(x: X, raw: unknown) {
+    const id = String(raw ?? '');
+    if (!UUID.test(id)) fail('Choose a record type');
+    try {
+      return await this.recordTypes.get(this.ctx(x), id, false);
+    } catch {
+      return fail('That record type no longer exists');
+    }
+  }
+
+  async r_spa_create(x: X): Promise<Outcome> {
+    const type = await this.recordType(x, x.s.record_type);
+    const title = text(x.s.name || x.record.name, 'The title', 200);
+    const owner = await this.person(x, x.s.owner, x.record.owner_id ?? x.userId, 'owner');
+    const link = x.s.link_client !== false;
+    const custom = (x.s.fields && typeof x.s.fields === 'object' ? x.s.fields : {}) as Record<string, unknown>;
+    if (x.test) return { message: `Would add the ${type.name.toLowerCase()} “${title}”` };
+    const links = link
+      ? [...(x.record.contact_id && type.link_contacts ? [{ kind: 'contact', id: x.record.contact_id }] : []), ...(x.record.company_id && type.link_companies ? [{ kind: 'company', id: x.record.company_id }] : [])]
+      : [];
+    const item = await this.items.create(this.ctx(x), type.id, { title, owner_id: owner, custom, links });
+    return { message: `Added the ${type.name.toLowerCase()} “${title}”`, result: { id: (item as { id: string }).id } };
+  }
+
+  private async itemId(x: X, raw: unknown): Promise<string> {
+    const id = String(raw ?? '');
+    if (!UUID.test(id)) fail('Choose the item (an item made by an earlier rule, or linked to this record)');
+    return id;
+  }
+
+  async r_spa_edit(x: X): Promise<Outcome> {
+    const id = await this.itemId(x, x.s.item_id);
+    const fields = (x.s.fields && typeof x.s.fields === 'object' ? x.s.fields : {}) as Record<string, unknown>;
+    const patch: { title?: string; custom?: Record<string, unknown> } = {};
+    const custom: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      if (k.startsWith('custom.')) custom[k.slice(7)] = v;
+      else if (k === 'title') patch.title = String(v);
+      else fail(`“${k}” cannot be changed by a rule`);
+    }
+    if (Object.keys(custom).length) patch.custom = custom;
+    if (!Object.keys(patch).length) fail('Choose at least one field');
+    if (x.test) return { message: 'Would change the item' };
+    await this.items.updateFields(this.ctx(x), id, patch);
+    return { message: 'Changed the item' };
+  }
+
+  async r_spa_get(x: X): Promise<Outcome> {
+    const type = await this.recordType(x, x.s.record_type);
+    const field = String(x.s.field ?? '').trim();
+    if (!field) fail('Choose the field to match');
+    const value = String(x.s.value ?? '');
+    const col = field === 'title' ? 'i.title' : field === 'owner_id' ? 'i.owner_id' : `i.custom->>'${field.replace(/[^a-z0-9_]/gi, '')}'`;
+    const r = (await this.q(x).query(`SELECT i.id, i.title AS name, i.owner_id FROM crm_items i WHERE i.record_type_id = $1 AND ${col}::text = $2 ORDER BY i.created_at LIMIT 1`, [type.id, value])).rows[0];
+    if (!r) return { message: `No ${type.name.toLowerCase()} matched`, result: { id: null, name: null, owner_id: null } };
+    return { message: `Found the ${type.name.toLowerCase()} “${r.name}”`, result: r };
+  }
+
+  async r_spa_delete(x: X): Promise<Outcome> {
+    const id = await this.itemId(x, x.s.item_id);
+    if (x.test) return { message: 'Would move it to the recycle bin' };
+    await this.items.remove(this.ctx(x), id);
+    return { message: 'Moved it to the recycle bin' };
   }
 }
 
