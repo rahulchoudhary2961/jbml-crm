@@ -33,6 +33,7 @@ import { SavedViewsModule } from './views/saved-views.module.js';
 import { RecurringDealsModule } from './recurring-deals/recurring-deals.module.js';
 import { DocumentsModule } from './documents/documents.module.js';
 import { RecordTypesModule } from './record-types/record-types.module.js';
+import { AutomationModule } from './automation/automation.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -75,6 +76,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     RecurringDealsModule,
     DocumentsModule,
     RecordTypesModule,
+    AutomationModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],

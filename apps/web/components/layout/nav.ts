@@ -63,7 +63,7 @@ export const navGroups: NavGroup[] = [
       { label: 'People', href: '/people', icon: Network },
       { label: 'Time & absence', href: '/time', icon: Clock },
       { label: 'Approvals & e-sign', href: '/approvals', icon: CircleCheck },
-      { label: 'Automation', href: '/automation', icon: Zap },
+      { label: 'Automation', href: '/automation', icon: Zap, built: true },
     ],
   },
   {

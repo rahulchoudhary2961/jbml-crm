@@ -14,6 +14,7 @@ import { Activities } from '@/components/crm/Activities';
 import { RecurringPanel } from '@/components/crm/RecurringPanel';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { LinkedItems } from '@/components/crm/LinkedItems';
+import { AutomationPanel } from '@/components/crm/AutomationPanel';
 import { can, useAccess } from '@/lib/access';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -378,6 +379,7 @@ export function DealPage({ id }: { id: string }) {
           )}
           <DocumentsPanel type="deal" id={id} onChanged={() => void load()} />
           <LinkedItems kind="deal" id={id} />
+          <AutomationPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />
           <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} onChanged={() => void load()} />
           {deal.lead_id && (
             <Link className="self-start text-sm text-primary hover:underline" href={`/leads?open=${deal.lead_id}`}>

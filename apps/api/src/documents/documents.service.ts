@@ -382,6 +382,8 @@ export class DocumentsService {
     const r = await this.db.queryNoContext(`SELECT out_name, out_content_type, out_data FROM public_document_file($1)`, [token]);
     const d = r.rows[0];
     if (!d) throw new NotFoundException('This document is not available');
+    // The client opened the link: the "Track entity view" trigger (CRM-45). It never stops the file being served.
+    await this.db.queryNoContext(`SELECT crm_automation_document_viewed($1)`, [token]).catch(() => undefined);
     const base = String(d.out_name).replace(/[^\p{L}\p{N}._ -]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 80) || 'document';
     return { data: d.out_data as Buffer, contentType: d.out_content_type as string, filename: `${base}.pdf` };
   }

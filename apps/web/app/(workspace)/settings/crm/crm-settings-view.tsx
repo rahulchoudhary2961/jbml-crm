@@ -102,6 +102,9 @@ export function CrmSettingsView() {
         </Link>
         <h1 className="text-3xl font-semibold">CRM settings</h1>
         <p className="text-base text-ink-500">How the CRM treats clients who come back, and what its counters count.</p>
+        <Link href="/automation?entity=hours" className="text-sm text-primary hover:underline">
+          Working hours and days off
+        </Link>
       </div>
 
       {data && !error && (

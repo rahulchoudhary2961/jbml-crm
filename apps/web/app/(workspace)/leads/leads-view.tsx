@@ -27,6 +27,7 @@ import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { useCrmMode } from '@/lib/crm-mode';
 import { LeadMoreFilters, NO_MORE, UtmFields, moreCount, moreFromView, moreParams, type LeadMore } from '@/components/crm/LeadMoreFilters';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
+import { AutomationPanel } from '@/components/crm/AutomationPanel';
 
 export interface Lead {
   id: string;
@@ -2140,6 +2141,7 @@ function LeadPanel({
       </form>
 
       <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => setTimelineKey((k) => k + 1)} />
+      <AutomationPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />
       <LeadTimeline key={timelineKey} lead={lead} />
 
       {taskOpen && (
