@@ -6,7 +6,7 @@ import { requestWho } from '../common/request-context.js';
 import { defOf, withDefaults, type AutoEntity } from './catalogue.js';
 import { meets, type Conditions } from './conditions.js';
 import { AutomationExecutors, type Outcome, type X } from './executors.js';
-import { JobWorker, PgJobQueue, type Job } from './queue.js';
+import { JobWorker, PgJobQueue, type Job, type JobHandler } from './queue.js';
 import { loadRecord, pipelineOf, related, stageOf, stagesOf, type Q } from './records.js';
 import { DEFAULT_SCHEDULE, dueAt, istParts, type Schedule, type Timing } from './timing.js';
 import { fill, type Scope } from './values.js';
@@ -55,6 +55,12 @@ export class AutomationEngine {
   /** Runs every due job, in every company or only in `tenants` (tests). `now` is the clock, so tests can move it. */
   sweep(now: Date = new Date(), tenants?: string[]): Promise<number> {
     return this.worker.drain(now, tenants);
+  }
+
+  /** Lets another module (workflows, CRM-46) add its own job kind to this one worker, so there is still a single sweep
+   * claiming crm_jobs: two independent workers claiming the same table would steal each other's jobs. */
+  register(kind: string, handler: JobHandler) {
+    this.worker.register(kind, handler);
   }
 
   /** For code the database cannot watch: website chat (CRM-14) and a document link being opened. */

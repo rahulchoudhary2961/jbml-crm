@@ -65,6 +65,11 @@ export class PgJobQueue implements JobQueue {
 export class JobWorker {
   constructor(private queue: JobQueue, private handlers: Record<string, JobHandler>) {}
 
+  /** Adds a kind's handler after construction (another module's engine, so there is still only one worker claiming this table). */
+  register(kind: string, handler: JobHandler) {
+    this.handlers[kind] = handler;
+  }
+
   async drain(now: Date, tenants?: string[], max = 500): Promise<number> {
     let done = 0;
     while (done < max) {

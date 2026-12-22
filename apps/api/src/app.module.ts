@@ -36,6 +36,7 @@ import { RecordTypesModule } from './record-types/record-types.module.js';
 import { AutomationModule } from './automation/automation.module.js';
 import { CurrenciesModule } from './currencies/currencies.module.js';
 import { ChannelsModule } from './channels/channels.module.js';
+import { WorkflowsModule } from './workflows/workflows.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -81,6 +82,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     AutomationModule,
     CurrenciesModule,
     ChannelsModule,
+    WorkflowsModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],
