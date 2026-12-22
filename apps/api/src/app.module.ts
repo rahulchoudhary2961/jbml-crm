@@ -33,6 +33,7 @@ import { SavedViewsModule } from './views/saved-views.module.js';
 import { RecurringDealsModule } from './recurring-deals/recurring-deals.module.js';
 import { DocumentsModule } from './documents/documents.module.js';
 import { CurrenciesModule } from './currencies/currencies.module.js';
+import { ChannelsModule } from './channels/channels.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -75,6 +76,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     RecurringDealsModule,
     DocumentsModule,
     CurrenciesModule,
+    ChannelsModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor }],
