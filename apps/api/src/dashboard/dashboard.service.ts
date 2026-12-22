@@ -53,12 +53,12 @@ export class DashboardService {
          GROUP BY 1 ORDER BY n DESC LIMIT 10`, [r.fromTs, r.toTs, owner], ctx),
       // Open pipeline right now (not date-filtered: it is what is in the pipeline today).
       this.db.query(
-        `SELECT count(*)::int AS n, COALESCE(sum(value), 0)::bigint AS value,
-                COALESCE(sum(round(value * win_probability / 100.0)), 0)::bigint AS weighted
+        `SELECT count(*)::int AS n, COALESCE(sum(crm_deal_inr(value, currency, status, status_updated_at)), 0)::bigint AS value,
+                COALESCE(sum(round(crm_deal_inr(value, currency, status, status_updated_at) * win_probability / 100.0)), 0)::bigint AS weighted
          FROM deals WHERE status = 'open' AND ($1::uuid IS NULL OR pipeline_id = $1) AND ($2::uuid IS NULL OR owner_id = $2)`,
         [pipeline, owner], ctx),
       this.db.query(
-        `SELECT p.name AS pipeline, s.name AS stage, s.position, count(d.id)::int AS n, COALESCE(sum(d.value), 0)::bigint AS value
+        `SELECT p.name AS pipeline, s.name AS stage, s.position, count(d.id)::int AS n, COALESCE(sum(crm_deal_inr(d.value, d.currency, d.status, d.status_updated_at)), 0)::bigint AS value
          FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id
          LEFT JOIN deals d ON d.stage_id = s.id AND d.status = 'open' AND ($2::uuid IS NULL OR d.owner_id = $2)
          WHERE ($1::uuid IS NULL OR p.id = $1)
@@ -66,7 +66,7 @@ export class DashboardService {
         [pipeline, owner], ctx),
       this.db.query(
         `SELECT count(*) FILTER (WHERE status = 'won')::int AS won, count(*) FILTER (WHERE status = 'lost')::int AS lost,
-                COALESCE(sum(value) FILTER (WHERE status = 'won'), 0)::bigint AS won_value
+                COALESCE(sum(crm_deal_inr(value, currency, status, status_updated_at)) FILTER (WHERE status = 'won'), 0)::bigint AS won_value
          FROM deals WHERE status IN ('won', 'lost') AND status_updated_at BETWEEN $1 AND $2
            AND ($3::uuid IS NULL OR pipeline_id = $3) AND ($4::uuid IS NULL OR owner_id = $4)`,
         [r.fromTs, r.toTs, pipeline, owner], ctx),
@@ -104,7 +104,7 @@ export class DashboardService {
         `SELECT o.owner_id,
            COALESCE((SELECT sum(total_in_paise) FROM invoices i WHERE i.owner_id = o.owner_id AND i.invoice_type = 'invoice'
                        AND i.status <> 'cancelled' AND i.invoice_date BETWEEN $1 AND $2), 0)::bigint AS invoiced,
-           COALESCE((SELECT sum(value) FROM deals d WHERE d.owner_id = o.owner_id AND d.status = 'won'
+           COALESCE((SELECT sum(crm_deal_inr(d.value, d.currency, d.status, d.status_updated_at)) FROM deals d WHERE d.owner_id = o.owner_id AND d.status = 'won'
                        AND d.status_updated_at BETWEEN $3 AND $4), 0)::bigint AS won_value,
            (SELECT count(*) FROM deals d WHERE d.owner_id = o.owner_id AND d.status = 'won' AND d.status_updated_at BETWEEN $3 AND $4)::int AS won,
            (SELECT count(*) FROM deals d WHERE d.owner_id = o.owner_id AND d.status = 'open')::int AS open

@@ -52,7 +52,7 @@ const LEAD_SOURCE = `
 
 const DEAL_SOURCE = `
   recs AS (
-    SELECT id, COALESCE(value, 0)::bigint AS value, stage_id, status, created_at, status_updated_at
+    SELECT id, COALESCE(crm_deal_inr(value, currency, status, status_updated_at), 0)::bigint AS value, stage_id, status, created_at, status_updated_at
       FROM deals WHERE deleted_at IS NULL AND pipeline_id = $4 AND ($3::uuid IS NULL OR owner_id = $3)),
   stages AS (SELECT id::text AS code, name, position, 'open'::text AS semantic FROM pipeline_stages WHERE pipeline_id = $4),
   tr AS (

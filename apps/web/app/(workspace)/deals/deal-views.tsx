@@ -6,7 +6,9 @@ import { ActivityColumns, BUCKETS, type Bucket, type ColumnData } from '@/compon
 import { MonthCalendar, istMonth, monthRange, type CalDay } from '@/components/crm/MonthCalendar';
 import { Modal } from '@/components/ui';
 import { api } from '@/lib/api';
-import { rupees, type Deal } from '@/lib/deals';
+import { type Deal } from '@/lib/deals';
+import { currencyOf, useCurrencies } from '@/lib/currencies';
+import { formatMoney } from '@/lib/format';
 import { formatDateTime, personById, type Person } from '@/lib/tasks';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 
@@ -33,6 +35,7 @@ export function DealActivityBoard({
   onNotice: (ok: boolean, text: string) => void;
   onChanged: () => void;
 }) {
+  const currencies = useCurrencies();
   const [cols, setCols] = useState<Record<Bucket, Page> | null>(null);
   const [error, setError] = useState<unknown>(null);
   // How many cards a column has shown, so a refresh keeps what "Show more" opened.
@@ -103,7 +106,7 @@ export function DealActivityBoard({
           </Link>
           <p className="text-xs text-ink-500">{d.company_name ?? d.contact_name ?? 'No contact yet'}</p>
           <p className="flex items-center justify-between text-xs">
-            <span className="font-semibold">{rupees(d.value)}</span>
+            <span className="font-semibold">{formatMoney(d.value, currencyOf(currencies, d.currency))}</span>
             {d.next_deadline && <span className="text-ink-700">Due {formatDateTime(d.next_deadline)}</span>}
           </p>
           <p className="flex flex-wrap items-center gap-1 text-xs text-ink-500">

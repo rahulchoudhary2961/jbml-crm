@@ -9,6 +9,8 @@ import { Button, Labeled, Modal, StatusChip, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { parseRupees, rupees } from '@/lib/deals';
+import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
+import { formatMoney } from '@/lib/format';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
 import { activePeople, formatDate, formatDateTime, personById, type Person } from '@/lib/tasks';
@@ -55,7 +57,9 @@ export interface Lead {
   city: string | null;
   state_code: string | null;
   /** Expected deal value in paise. */
+  /** Minor units of `currency` (paise for INR, CRM-42). */
   expected_value: number | null;
+  currency?: string;
   /** Why the lead was lost, when it sits in a "lost" stage. */
   lost_reason?: string | null;
   /** Set when the lead asked not to be contacted, or is spam (CRM-26). */
@@ -186,6 +190,7 @@ export function LeadsView() {
 /** The list itself. The server filters, sorts and pages. */
 function LeadsScreen() {
   const access = useAccess();
+  const currencies = useCurrencies();
   const canEditLeads = can(access, 'lead', 'edit');
   // Without leads (CRM-38) the company keeps the leads it has but adds no new ones.
   const noNewLeads = useCrmMode() === 'simple';
@@ -910,7 +915,7 @@ function LeadsScreen() {
                         <span className="flex items-center gap-1">
                           {o ? <PersonAvatar person={o} /> : 'Unassigned'}
                         </span>
-                        {l.expected_value ? <span>{rupees(l.expected_value)}</span> : <span>{formatDate(l.created_at)}</span>}
+                        {l.expected_value ? <span>{formatMoney(l.expected_value, currencyOf(currencies, l.currency))}</span> : <span>{formatDate(l.created_at)}</span>}
                       </div>
                       {l.status !== 'converted' && (
                         <label className="mt-1 flex items-center gap-1 text-xs text-ink-500">
@@ -1053,7 +1058,7 @@ function LeadsScreen() {
                       )}
                       {columns.includes('value') && (
                         <td className="whitespace-nowrap p-3 text-right text-ink-700">
-                          <InlineCell label="Expected value" kind="money" display={l.expected_value ? rupees(l.expected_value) : '—'} raw={l.expected_value} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { expected_value: v })} />
+                          <InlineCell label="Expected value" kind="money" display={l.expected_value ? formatMoney(l.expected_value, currencyOf(currencies, l.currency)) : '—'} raw={l.expected_value} canEdit={!!l.can_edit && canEditLeads && currencyOf(currencies, l.currency).decimals === 2} onSave={(v) => saveLead(l.id, { expected_value: v })} />
                         </td>
                       )}
                       {columns.includes('created') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDate(l.created_at)}</td>}
@@ -1841,8 +1846,11 @@ function LeadPanel({
   // A change to an activity writes a line on the timeline, so the timeline reloads.
   const [timelineKey, setTimelineKey] = useState(0);
   const { manual, byCode, name, tone } = useStages();
+  const currencies = useCurrencies();
   const [lostReason, setLostReason] = useState('');
+  const leadCurrency = lead.currency ?? 'INR';
   const [form, setForm] = useState({
+    currency: leadCurrency,
     salutation: lead.salutation ?? '',
     first_name: lead.first_name ?? lead.name,
     last_name: lead.last_name ?? '',
@@ -1858,7 +1866,7 @@ function LeadPanel({
     city: lead.city ?? '',
     source: lead.source ?? '',
     gstin: lead.gstin ?? '',
-    expected: lead.expected_value ? String(lead.expected_value / 100) : '',
+    expected: amountText(lead.expected_value, currencyOf(currencies, leadCurrency).decimals),
     status: lead.status,
     owner_id: lead.owner_id ?? '',
     notes: lead.notes ?? '',
@@ -1895,13 +1903,17 @@ function LeadPanel({
   const [, once] = useOnce();
   const save = async () => {
     setError('');
-    const { status, expected: expectedText, phones, emails, ...rest } = form;
-    const expected = expectedText.trim() ? parseRupees(expectedText) : null;
-    if (expectedText.trim() && expected === null) return setError('Enter the expected value in rupees, like 1,50,000');
+    const { status, expected: expectedText, phones, emails, currency, ...rest } = form;
+    const cur = currencyOf(currencies, currency);
+    const expected = expectedText.trim() ? parseAmount(expectedText, cur.decimals) : null;
+    if (expectedText.trim() && expected === null) return setError(cur.code === 'INR' ? 'Enter the expected value in rupees, like 1,50,000' : `Enter the expected value in ${cur.code}`);
+    // A new currency with the amount left as it was: the server converts it at today's rate (CRM-42).
+    const currencyChanged = currency !== leadCurrency;
+    const sameAmount = expectedText === amountText(lead.expected_value, currencyOf(currencies, leadCurrency).decimals);
     try {
       await api(`/leads/${lead.id}`, {
         method: 'PUT',
-        body: { ...rest, ...(converted ? {} : { status, ...(byCode.get(status)?.semantic === 'lost' && status !== lead.status ? { lost_reason: lostReason } : {}) }), expected_value: expected, owner_id: form.owner_id || null, gstin: form.gstin || null, phones: cleanPointList(phones), emails: cleanPointList(emails), custom: form.custom, contact_id: client.contact?.id ?? null, company_id: client.company?.id ?? null },
+        body: { ...rest, ...(converted ? {} : { status, ...(byCode.get(status)?.semantic === 'lost' && status !== lead.status ? { lost_reason: lostReason } : {}) }), ...(currencyChanged ? { currency } : {}), ...(currencyChanged && sameAmount ? {} : { expected_value: expected }), owner_id: form.owner_id || null, gstin: form.gstin || null, phones: cleanPointList(phones), emails: cleanPointList(emails), custom: form.custom, contact_id: client.contact?.id ?? null, company_id: client.company?.id ?? null },
       });
       onChanged('Lead saved.');
     } catch (err) {
@@ -2085,7 +2097,22 @@ function LeadPanel({
             source: { node: <Labeled label="Source"><ListSelect list="source" value={form.source} onChange={(v) => setForm({ ...form, source: v })} empty="Not set" className="w-full" /></Labeled> },
             source_description: { node: <Labeled label="Source description"><input className={cn(field, 'w-full')} value={form.source_description} onChange={set('source_description')} placeholder="Which campaign, who referred them…" /></Labeled> },
             gstin: { node: <Labeled label="GSTIN"><input className={cn(field, 'w-full uppercase')} value={form.gstin} onChange={set('gstin')} maxLength={15} /></Labeled> },
-            expected_value: { node: <Labeled label="Expected deal value (₹)"><input inputMode="decimal" className={cn(field, 'w-full')} value={form.expected} onChange={set('expected')} placeholder="1,50,000" /></Labeled> },
+            expected_value: {
+              node: (
+                <div className="flex gap-2">
+                  <Labeled label={`Expected deal value (${currencyOf(currencies, form.currency).symbol})`}>
+                    <input inputMode="decimal" className={cn(field, 'w-full')} value={form.expected} onChange={set('expected')} placeholder={form.currency === 'INR' ? '1,50,000' : '1,500'} />
+                  </Labeled>
+                  {(currencies?.currencies.filter((c) => c.is_active || c.code === leadCurrency).length ?? 0) > 1 && (
+                    <Labeled label="Currency">
+                      <select className={cn(field, 'w-24')} value={form.currency} onChange={set('currency')}>
+                        {currencies!.currencies.filter((c) => c.is_active || c.code === leadCurrency).map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+                      </select>
+                    </Labeled>
+                  )}
+                </div>
+              ),
+            },
             owner: {
               node: (
                 <Labeled label="Owner">

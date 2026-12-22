@@ -9,6 +9,7 @@ import { asSystem, canEditSql, companyWide, hasRight, refuseEdit, requireCan, re
 import { UUID } from '../common/list-sql.js';
 import { cleanDealQuery, dealCalendarDay, dealOrder, dealWhere, DEAL_COUNTER_SQL, DEAL_COUNTERS } from './deal-query.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
+import { CurrenciesService } from '../currencies/currencies.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -33,7 +34,9 @@ const DEFAULT_STAGES = [
   ['Proposal sent', 50],
   ['Negotiation', 75],
 ] as const;
-const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.win_probability,
+/** A deal's value in paise as totals and reports count it (CRM-42): another currency at the rate of the day it closed, or today's while open. */
+export const DEAL_INR = (a = 'd') => `crm_deal_inr(${a}.value, ${a}.currency, ${a}.status, ${a}.status_updated_at)`;
+const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.currency, ${DEAL_INR()} AS value_inr, d.win_probability,
   d.expected_close_date, d.owner_id, d.contact_id, d.status, d.lost_reason, d.created_at, d.updated_at,
   d.status_updated_at, d.source, d.deal_type, d.lead_id, c.first_name || COALESCE(' ' || c.last_name, '') AS contact_name,
   COALESCE(d.company_id, c.company_id) AS company_id, co.name AS company_name, co.gstin AS company_gstin,
@@ -332,7 +335,7 @@ export class DealsService {
       const sp: unknown[] = [];
       sums = (
         await this.db.query(
-          `SELECT COALESCE(sum(d.value), 0)::bigint AS value, COALESCE(sum(d.value * d.win_probability / 100), 0)::bigint AS weighted
+          `SELECT COALESCE(sum(${DEAL_INR()}), 0)::bigint AS value, COALESCE(sum(${DEAL_INR()} * d.win_probability / 100), 0)::bigint AS weighted
              FROM ${DealsService.FROM} WHERE ${dealWhere(q, sp, defs)}`,
           sp,
           ctx
@@ -358,7 +361,7 @@ export class DealsService {
          SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS},
                 row_number() OVER (PARTITION BY d.stage_id ORDER BY d.attention_at DESC NULLS LAST, d.updated_at DESC, d.id) AS rn,
                 count(*) OVER (PARTITION BY d.stage_id)::int AS stage_total,
-                sum(d.value) OVER (PARTITION BY d.stage_id)::bigint AS stage_value
+                sum(${DEAL_INR()}) OVER (PARTITION BY d.stage_id)::bigint AS stage_value
            FROM ${DealsService.FROM} WHERE ${where}
        ) x WHERE x.rn <= ${n} ORDER BY x.stage_id, x.rn`,
       params,
@@ -458,7 +461,7 @@ export class DealsService {
 
   async createDeal(
     ctx: Ctx,
-    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown> }
+    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown>; currency?: string }
   ) {
     const name = cleanName(data?.name, 'Deal name');
     if (!data.pipeline_id) throw new BadRequestException('pipeline_id is required');
@@ -482,20 +485,23 @@ export class DealsService {
         if (data.stage_id && !stage) throw new BadRequestException('That stage is not in this pipeline');
         stage = stage ?? { id: null, win_probability: 0 };
         const owner = data.owner_id || ctx.userId || null;
+        // The deal's amount is in this currency's minor units (CRM-42); INR unless another of the company's currencies is chosen.
+        const currency = data.currency ? await CurrenciesService.assertUsable(client, data.currency) : 'INR';
         // Custom fields: checked, and those required on every save or at this stage must be filled (ADM-13).
         const customClean = await this.cf.clean(ctx, 'deal', data.custom ?? undefined, { enforce: true, stageKey: stage.id, q: client });
         await this.checkRequired(client, stage.id, { value, expected_close_date: close, contact_id: data.contact_id ?? null, owner_id: owner, custom: customClean.custom }, ctx);
         // The person may give the deal to someone else, so the new row is written company-wide (the add right was checked above).
         const r = await withCompanyWide(client, () => client.query(
           `INSERT INTO deals (tenant_id, name, description, pipeline_id, stage_id, value, win_probability, owner_id,
-                              expected_close_date, contact_id, company_id, source, deal_type, status, custom)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open', $14) RETURNING id`,
+                              expected_close_date, contact_id, company_id, source, deal_type, status, custom, currency)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open', $14, $15) RETURNING id`,
           [
             ctx.tenantId, name, data.description?.trim() || null, data.pipeline_id, stage.id, value,
             data.win_probability !== undefined ? cleanProbability(data.win_probability) : stage.win_probability ?? 0,
             owner, close, data.contact_id || null, companyId, data.source?.trim().slice(0, 200) || null,
             data.deal_type?.trim().slice(0, 50) || null,
             JSON.stringify(customClean.custom),
+            currency,
           ]
         ));
         await this.log(client, ctx, r.rows[0].id, 'created', null, name);
@@ -544,9 +550,9 @@ export class DealsService {
   async updateDeal(
     ctx: Ctx,
     dealId: string,
-    data: Partial<{ name: string; description: string; stage_id: string; value: number; win_probability: number; owner_id: string; expected_close_date: string; contact_id: string; company_id: string; source: string; deal_type: string; status: string; lost_reason: string; custom: Record<string, unknown> }>
+    data: Partial<{ name: string; description: string; stage_id: string; value: number; win_probability: number; owner_id: string; expected_close_date: string; contact_id: string; company_id: string; source: string; deal_type: string; status: string; lost_reason: string; custom: Record<string, unknown>; currency: string }>
   ) {
-    const allowed = ['name', 'description', 'stage_id', 'value', 'win_probability', 'owner_id', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'status', 'lost_reason', 'custom'];
+    const allowed = ['name', 'description', 'stage_id', 'value', 'win_probability', 'owner_id', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'status', 'lost_reason', 'custom', 'currency'];
     const unknown = Object.keys(data ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     let customChanged: string[] = [];
@@ -559,6 +565,15 @@ export class DealsService {
         if (data.name !== undefined) next.name = cleanName(data.name, 'Deal name');
         if (data.description !== undefined) next.description = data.description?.trim() || null;
         if (data.value !== undefined) next.value = cleanValue(data.value);
+        if (data.currency !== undefined && String(data.currency).toUpperCase() !== cur.currency) {
+          // CRM-42. Product lines are priced in the deal's currency: change it while there are none (remove them, or keep the currency).
+          if (Number(cur.products_count) > 0) throw new BadRequestException('This deal has product lines priced in ' + cur.currency + '. Remove them before changing the currency.');
+          next.currency = await CurrenciesService.assertUsable(client, data.currency);
+          // As in Bitrix24, the amount is converted at today's rate unless a new amount is sent with the currency.
+          if (data.value === undefined && cur.value !== null) {
+            next.value = Number((await client.query(`SELECT crm_convert($1::bigint, $2, $3, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS v`, [cur.value, cur.currency, next.currency])).rows[0].v);
+          }
+        }
         if (data.win_probability !== undefined) next.win_probability = cleanProbability(data.win_probability);
         if (data.expected_close_date !== undefined) next.expected_close_date = cleanDate(data.expected_close_date);
         if (data.owner_id !== undefined) {
@@ -618,7 +633,7 @@ export class DealsService {
 
         // Every change is logged (CRM-06 "Every move is logged").
         const typeOf: Record<string, string> = {
-          stage_id: 'stage_change', value: 'value_change', owner_id: 'owner_change', status: 'status_change',
+          stage_id: 'stage_change', value: 'value_change', owner_id: 'owner_change', status: 'status_change', currency: 'currency_change',
           expected_close_date: 'close_date_change', win_probability: 'probability_change', name: 'renamed', contact_id: 'contact_change', company_id: 'company_change',
         };
         if (next.owner_id && next.owner_id !== cur.owner_id) {

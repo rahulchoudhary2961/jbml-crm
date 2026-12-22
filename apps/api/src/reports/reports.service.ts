@@ -61,7 +61,7 @@ export class ReportsService {
         SELECT owner_id, count(*)::int AS n FROM deals
          WHERE deleted_at IS NULL AND created_at >= $1 AND created_at < $2 GROUP BY owner_id),
       d_closed AS (
-        SELECT owner_id, status, count(*)::int AS n, COALESCE(sum(value), 0)::bigint AS value FROM deals
+        SELECT owner_id, status, count(*)::int AS n, COALESCE(sum(crm_deal_inr(value, currency, status, status_updated_at)), 0)::bigint AS value FROM deals
          WHERE deleted_at IS NULL AND status IN ('won', 'lost') AND status_updated_at >= $1 AND status_updated_at < $2
          GROUP BY owner_id, status),
       a_new AS (SELECT responsible_id AS owner_id, count(*)::int AS n FROM crm_activities WHERE created_at >= $1 AND created_at < $2 GROUP BY 1),
@@ -112,7 +112,7 @@ export class ReportsService {
         `WITH months AS (SELECT to_char(g, 'YYYY-MM-DD') AS month, g AS first_day FROM generate_series($1::date, $2::date, interval '1 month') g),
               won AS (
                 SELECT owner_id, to_char(status_updated_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-01') AS month,
-                       COALESCE(sum(value), 0)::bigint AS value, count(*)::int AS n
+                       COALESCE(sum(crm_deal_inr(value, currency, status, status_updated_at)), 0)::bigint AS value, count(*)::int AS n
                   FROM deals
                  WHERE deleted_at IS NULL AND status = 'won' AND owner_id IS NOT NULL
                    AND status_updated_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Kolkata')

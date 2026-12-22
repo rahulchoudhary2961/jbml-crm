@@ -17,3 +17,27 @@ export function formatCompactINR(amount: number): string {
   if (amount >= 10_000_000) return `₹${(amount / 10_000_000).toFixed(2)} Cr`;
   return `₹${(amount / 100_000).toFixed(1)} L`;
 }
+
+/** A currency as amounts are shown in it (CRM-42). */
+export interface MoneyCurrency {
+  code: string;
+  symbol: string;
+  decimals: number;
+}
+export const INR: MoneyCurrency = { code: 'INR', symbol: '₹', decimals: 2 };
+
+/**
+ * An amount in a currency's minor units, as people read it: ₹1,67,880 (lakh and crore grouping) for rupees, $1,250.50 or AED 1,250
+ * (international grouping) for others. The fraction shows only when there is one. Same rule as the API's common/money.ts.
+ */
+export function formatMoney(minor: number | null | undefined, cur: MoneyCurrency = INR): string {
+  const n = Number(minor ?? 0);
+  const d = cur.decimals;
+  const hasFraction = d > 0 && n % 10 ** d !== 0;
+  const digits = new Intl.NumberFormat(cur.code === 'INR' ? 'en-IN' : 'en-US', {
+    minimumFractionDigits: hasFraction ? d : 0,
+    maximumFractionDigits: hasFraction ? d : 0,
+  }).format(Math.abs(n / 10 ** d));
+  const sym = /^[A-Za-z]+$/.test(cur.symbol) ? `${cur.symbol} ` : cur.symbol;
+  return `${n < 0 ? '-' : ''}${sym}${digits}`;
+}

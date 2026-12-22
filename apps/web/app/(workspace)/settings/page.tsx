@@ -18,6 +18,8 @@ const sections = [
   { href: '/settings/documents', title: 'Document templates', text: 'Templates for quotes, invoices and proposals as PDF or Word files: which company details, bank accounts, stamp and UPI QR code they print.' },
   { href: '/settings/lead-stages', title: 'Lead stages', text: 'Name the steps a lead goes through, mark lost stages, and choose what a lead needs before each step.' },
   { href: '/settings/document-stages', title: 'Quote and invoice stages', text: 'Name the steps of quotes and invoices, colour them and order them. They are the columns of the board.' },
+  { href: '/settings/currencies', title: 'Currencies', text: 'Currencies your deals and leads can be in, with rates to the rupee by date. Reports add up in ₹.' },
+  { href: '/settings/units', title: 'Units of measurement', text: 'The units your catalogue and product lines use, like piece, kg, metre or hour.' },
   { href: '/settings/billing', title: 'Billing and plan', text: 'Your plan, its limits, and adding seats.' },
 ];
 

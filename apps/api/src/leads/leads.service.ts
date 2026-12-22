@@ -6,6 +6,7 @@ import { normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 import { cleanStateCode } from '../common/gst.js';
 import { refreshTotals } from '../record-products/record-products.service.js';
 import { cleanPoints, mergePoints, type Point } from '../common/contact-points.js';
+import { CurrenciesService } from '../currencies/currencies.service.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
 import { asSystem, canEditSql, lockInScope, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
@@ -17,7 +18,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PERSON_COUNTERS = ['incoming', 'current', 'overdue', 'idle'] as const;
 const GSTIN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const LEAD_COLUMNS = `id, tenant_id, name, email, phone, source, status, gstin, owner_id, assigned_rule, notes,
-                      company_name, title, website, city, state_code, expected_value,
+                      company_name, title, website, city, state_code, expected_value, currency,
                       converted_at, converted_contact_id, converted_company_id, converted_deal_id,
                       created_at, updated_at, lost_reason, excluded_at, contact_id, company_id,
                       salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom, attention_at,
@@ -75,8 +76,10 @@ type LeadInput = {
   website?: string;
   city?: string;
   state_code?: string;
-  /** Expected deal value in paise. */
+  /** Expected deal value in minor units of its currency (paise for INR). */
   expected_value?: number | null;
+  /** One of the company's currencies (CRM-42); INR when not given. */
+  currency?: string;
   utm_source?: string | null;
   utm_medium?: string | null;
   utm_campaign?: string | null;
@@ -189,6 +192,7 @@ export class LeadsService {
     if (data.visible_to_all !== undefined && typeof data.visible_to_all !== 'boolean') throw new BadRequestException('Visible to everyone must be yes or no');
     const gstin = cleanGstin(data.gstin);
     await this.assertActiveMember(tenantId, data.owner_id);
+    const currency = data.currency ? await this.db.transaction((t) => CurrenciesService.assertUsable(t, data.currency), { tenantId }) : 'INR';
     // A chosen client fills the details the form left empty, as Bitrix24’s client field does.
     const client = await this.resolveClient(tenantId, data.contact_id, data.company_id);
     // Custom fields are checked, and those required on every save or at the first stage must be filled (ADM-13).
@@ -218,9 +222,9 @@ export class LeadsService {
                           source, gstin, owner_id, assigned_at, notes, status, created_at,
                           company_name, title, website, city, state_code, expected_value, contact_id, company_id,
                           salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom,
-                          utm_source, utm_medium, utm_campaign, utm_content, utm_term, created_by)
+                          utm_source, utm_medium, utm_campaign, utm_content, utm_term, created_by, currency)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $9::uuid IS NOT NULL THEN now() END, $10, 'new', now(),
-               $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
+               $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
        RETURNING ${LEAD_COLUMNS}`,
       [
         tenantId,
@@ -254,6 +258,7 @@ export class LeadsService {
         ...UTM_FIELDS.map((k) => cleanText(data[k])),
         // The insert runs as the system (the lead may go to someone else), so the person is named here, not read from the session.
         creatorId ?? null,
+        currency,
       ],
       { tenantId }
     );
@@ -516,6 +521,10 @@ export class LeadsService {
       const dupes = rows.filter((r) => r.id !== keepId);
       if (!keep || dupes.length !== others.length) throw new NotFoundException('One of the leads was not found');
       if ([keep, ...dupes].some((r) => r.status === 'converted')) throw new BadRequestException('A converted lead cannot be merged; work on its contact and deal instead');
+      // CRM-42: amounts and product lines in another currency would be counted in the kept lead's currency.
+      if (dupes.some((d) => d.currency !== keep.currency && (Number(d.expected_value ?? 0) > 0 || Number(d.products_count ?? 0) > 0))) {
+        throw new BadRequestException('These leads have amounts in different currencies. Change them to one currency before merging.');
+      }
 
       const fill: Record<string, unknown> = {};
       for (const f of MERGE_FIELDS) {
@@ -608,7 +617,7 @@ export class LeadsService {
   }
 
   async updateLead(tenantId: string, leadId: string, data: Partial<LeadInput & { status: string; lost_reason: string }>, actorId?: string) {
-    const allowed = ['name', 'email', 'phone', 'source', 'status', 'lost_reason', 'gstin', 'owner_id', 'notes', ...TEXT_FIELDS, 'state_code', 'expected_value', 'contact_id', 'company_id', 'salutation', 'first_name', 'last_name', 'address', 'source_description', 'visible_to_all', 'phones', 'emails', 'custom', ...UTM_FIELDS];
+    const allowed = ['name', 'email', 'phone', 'source', 'status', 'lost_reason', 'gstin', 'owner_id', 'notes', ...TEXT_FIELDS, 'state_code', 'expected_value', 'contact_id', 'company_id', 'salutation', 'first_name', 'last_name', 'address', 'source_description', 'visible_to_all', 'phones', 'emails', 'custom', 'currency', ...UTM_FIELDS];
     const unknown = Object.keys(data ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     const before = await this.getLead(tenantId, leadId);
@@ -658,6 +667,17 @@ export class LeadsService {
     if (data.notes !== undefined) set('notes = ?', data.notes?.trim() || null);
     for (const k of TEXT_FIELDS) if (data[k] !== undefined) set(`${k} = ?`, cleanText(data[k], k === 'title' || k === 'city' ? 100 : 200));
     if (data.expected_value !== undefined) set('expected_value = ?', cleanExpected(data.expected_value));
+    if (data.currency !== undefined && String(data.currency).toUpperCase() !== before?.currency) {
+      // CRM-42. Product lines are priced in the lead's currency, so it changes only while there are none; the amount is converted at today's rate.
+      const cur = (await this.db.query('SELECT products_count, expected_value, currency FROM leads WHERE id = $1', [leadId], { tenantId })).rows[0];
+      if (cur && Number(cur.products_count) > 0) throw new BadRequestException('This lead has product lines priced in ' + cur.currency + '. Remove them before changing the currency.');
+      const code = await this.db.transaction((t) => CurrenciesService.assertUsable(t, data.currency), { tenantId });
+      set('currency = ?', code);
+      if (data.expected_value === undefined && cur && cur.expected_value !== null) {
+        const v = (await this.db.query("SELECT crm_convert($1::bigint, $2, $3, (now() AT TIME ZONE 'Asia/Kolkata')::date) AS v", [cur.expected_value, cur.currency, code], { tenantId })).rows[0].v;
+        set('expected_value = ?', Number(v));
+      }
+    }
     for (const k of UTM_FIELDS) if (data[k] !== undefined) set(`${k} = ?`, cleanText(data[k]));
     if (data.gstin !== undefined) {
       const g = cleanGstin(data.gstin);

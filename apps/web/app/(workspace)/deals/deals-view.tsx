@@ -13,6 +13,8 @@ import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/component
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { currencyOf, money, useCurrencies } from '@/lib/currencies';
+import { formatMoney } from '@/lib/format';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { downloadExport } from '@/lib/csv';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
@@ -70,6 +72,7 @@ const DEAL_COUNTERS: { id: DealCounter; label: string; tone?: 'good' | 'danger';
 export function DealsView() {
   const access = useAccess();
   const router = useRouter();
+  const currencies = useCurrencies();
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
@@ -624,7 +627,7 @@ export function DealsView() {
                       {columns.includes('stage') && <td className="whitespace-nowrap p-3 text-ink-700">{stageName(d.stage_id)}</td>}
                       {columns.includes('value') && (
                         <td className="whitespace-nowrap p-3 text-right font-medium">
-                          <InlineCell label="Value" kind="money" display={rupees(d.value)} raw={d.value} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { value: v ?? 0 })} />
+                          <InlineCell label="Value" kind="money" display={formatMoney(d.value, currencyOf(currencies, d.currency))} raw={d.value} canEdit={!!d.can_edit && canEditDeals && currencyOf(currencies, d.currency).decimals === 2} onSave={(v) => saveDeal(d.id, { value: v ?? 0 })} />
                         </td>
                       )}
                       {columns.includes('probability') && (
@@ -744,7 +747,7 @@ export function DealsView() {
                     {d.attention_at && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">needs attention</span>}
                     {d.repeat_kind && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">{REPEAT_LABEL[d.repeat_kind]}</span>}
                     <div className="flex items-center justify-between text-sm">
-                      <span className="font-semibold">{rupees(d.value)}</span>
+                      <span className="font-semibold" title={d.currency && d.currency !== 'INR' ? money(currencies, d.value, d.currency, d.value_inr) : undefined}>{formatMoney(d.value, currencyOf(currencies, d.currency))}</span>
                       <span className="flex items-center gap-1 text-ink-500">
                         {d.expected_close_date && formatDay(d.expected_close_date)}
                         <PersonAvatar person={personById(people, d.owner_id)} />
