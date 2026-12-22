@@ -1,3 +1,4 @@
+import { TasksModule } from '../tasks/tasks.module.js';
 import { Module } from '@nestjs/common';
 import { NotificationsModule } from '../collab/notifications.module.js';
 import { DealsController } from './deals.controller.js';
@@ -6,7 +7,7 @@ import { DatabaseModule } from '../database/database.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, NotificationsModule],
+  imports: [TasksModule, DatabaseModule, AuthModule, NotificationsModule],
   controllers: [DealsController],
   providers: [DealsService],
   exports: [DealsService],

@@ -781,7 +781,7 @@ export class LeadsService {
    */
   async bulk(
     tenantId: string,
-    body: { ids?: string[]; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; status?: string; lost_reason?: string; user_ids?: string[] },
+    body: { ids?: string[]; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; status?: string; lost_reason?: string; user_ids?: string[]; visible_to_all?: boolean },
     actorId?: string
   ) {
     const ctx: Ctx = { tenantId, userId: actorId };
@@ -876,6 +876,22 @@ export class LeadsService {
         }
         break;
       }
+      case 'visibility': {
+        // "Visible to everyone" for many leads at once (Bitrix24's "make public"). Hiding can take a lead out of the person's own
+        // reach, so it locks under their scope first and then writes company-wide, like a hand-over.
+        const visible = body.visible_to_all;
+        if (typeof visible !== 'boolean') throw new BadRequestException('Visible to everyone must be yes or no');
+        result = await this.db.transaction(async (client) => {
+          const mine = await lockInScope(client, 'leads', ids);
+          return withCompanyWide(client, () => client.query(
+            `WITH upd AS (UPDATE leads SET visible_to_all = $2, updated_at = now() WHERE id = ANY($1::uuid[]) AND visible_to_all <> $2 RETURNING id),
+                  log AS (INSERT INTO lead_activities (tenant_id, lead_id, activity_type, body, user_id) SELECT $3, id, 'updated', $4, $5 FROM upd)
+             SELECT id FROM upd`,
+            [mine, visible, tenantId, visible ? 'Made visible to everyone' : 'Hidden from people who only see shared records', actorId ?? null]
+          ));
+        }, ctx);
+        break;
+      }
       case 'observers': {
         const users = [...new Set((Array.isArray(body.user_ids) ? body.user_ids : []).filter((x) => typeof x === 'string'))];
         if (users.length === 0) throw new BadRequestException('Choose at least one person to add as an observer');
@@ -898,7 +914,7 @@ export class LeadsService {
         result = { rows: (await this.db.transaction((client) => moveToBin(client, 'leads', ids, actorId), { tenantId, userId: actorId })).map((id) => ({ id })) };
         break;
       default:
-        throw new BadRequestException('action must be assign, status, exclude, include, observers or delete');
+        throw new BadRequestException('action must be assign, status, exclude, include, visibility, observers or delete');
     }
     return { updated: result.rows.length };
   }

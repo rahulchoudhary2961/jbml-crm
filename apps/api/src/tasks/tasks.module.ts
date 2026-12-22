@@ -1,3 +1,4 @@
+import { RecordTasksService } from './record-tasks.service.js';
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module.js';
 import { AuthModule } from '../auth/auth.module.js';
@@ -10,8 +11,8 @@ import { PeopleController, ProjectsController, TasksController } from './tasks.c
 /** Tasks and projects (TSK-01 to TSK-05). */
 @Module({
   imports: [DatabaseModule, AuthModule, NotificationsModule],
-  providers: [TasksService, ProjectsService, PeopleService],
+  providers: [TasksService, ProjectsService, PeopleService, RecordTasksService],
   controllers: [PeopleController, TasksController, ProjectsController],
-  exports: [TasksService, PeopleService],
+  exports: [TasksService, PeopleService, RecordTasksService],
 })
 export class TasksModule {}

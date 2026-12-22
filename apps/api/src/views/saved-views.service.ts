@@ -12,7 +12,7 @@ const SPEC: Record<Entity, { filters: readonly string[]; columns: readonly strin
     columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign'],
   },
   deals: {
-    filters: ['pipeline_id', 'status', 'search', 'owner', 'stage', 'close_from', 'close_to', 'counter', 'repeat'],
+    filters: ['pipeline_id', 'status', 'search', 'owner', 'stage', 'close_from', 'close_to', 'counter', 'repeat', 'sort', 'dir'],
     columns: ['company', 'contact', 'stage', 'value', 'probability', 'owner', 'close', 'source', 'updated'],
   },
   contacts: {
