@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { DealActivityBoard, DealCalendar } from './deal-views';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
-import { formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
+import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
@@ -20,6 +20,11 @@ import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
 import type { Contact } from '../contacts/contacts-view';
 import { useOnce } from '@/lib/use-once';
+import { RowMenu } from '@/components/crm/RowMenu';
+import { PersonFilter } from '@/components/crm/PersonFilter';
+import { HoverCard } from '@/components/crm/HoverCard';
+import { useListChannel } from '@/components/crm/useListChannel';
+import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
 
 type View = 'open' | 'won' | 'lost';
 type BulkAction = 'assign' | 'stage' | 'won' | 'lost' | 'open' | 'delete';
@@ -81,6 +86,9 @@ export function DealsView() {
   const saveDeal = async (id: string, body: Record<string, unknown>) => {
     const next = await api<Deal>(`/deals/${id}`, { method: 'PUT', body });
     setListData((d) => (d ? { ...d, deals: d.deals.map((x) => (x.id === id ? { ...x, ...next, can_edit: x.can_edit } : x)) } : d));
+    // The counts, totals and chips follow the change, here and in other tabs.
+    void loadBoard();
+    announce();
   };
   const [boardData, setBoardData] = useState<Record<string, StageData> | null>(null);
   const [allMatching, setAllMatching] = useState(false);
@@ -90,6 +98,20 @@ export function DealsView() {
   const [view, setView] = useState<View>('open');
   const [query, setQuery] = useState('');
   const [owner, setOwner] = useState('any');
+  /** The Owner filter as it was before a chip chose a person, so turning the chip off brings it back. */
+  const ownerBefore = useRef<string | null>(null);
+  const chooseOwner = (v: string) => {
+    ownerBefore.current = null;
+    setOwner(v);
+    setPage(0);
+  };
+  /** The list's order (CRM-03). Empty is the default, which puts deals in focus first. */
+  const [sort, setSort] = useState<{ by: string; dir: 'asc' | 'desc' } | null>(null);
+  const sortBy = (by: string) => {
+    setSort((s) => (s?.by === by ? { by, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { by, dir: ['value', 'probability', 'updated'].includes(by) ? 'desc' : 'asc' }));
+    setPage(0);
+  };
+  const [taskFor, setTaskFor] = useState(false);
   const [stageFilter, setStageFilter] = useState('any');
   const [repeat, setRepeat] = useState('any');
   const [counter, setCounter] = useState<DealCounter | ''>('');
@@ -143,7 +165,7 @@ export function DealsView() {
       // The list call also carries the chips' counts and the totals, so it runs for every layout; only the list needs a full page.
       const [p, l, b] = await Promise.all([
         api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${pipelineId}`),
-        api<DealList>(`/deals?${filterQs}&take=${asListLayout ? PAGE : 1}&skip=${asListLayout ? page * PAGE : 0}`),
+        api<DealList>(`/deals?${filterQs}${asListLayout && sort ? `&sort=${sort.by}&dir=${sort.dir}` : ''}&take=${asListLayout ? PAGE : 1}&skip=${asListLayout ? page * PAGE : 0}`),
         wantBoard ? api<{ stages: Record<string, StageData> }>(`/deals/board?${filterQs}&take=${stageTake.current}`) : Promise.resolve(null),
       ]);
       setPipeline(p);
@@ -155,7 +177,10 @@ export function DealsView() {
     } finally {
       setLoading(false);
     }
-  }, [pipelineId, view, layout, page, filterQs, asListLayout]);
+  }, [pipelineId, view, layout, page, filterQs, asListLayout, sort]);
+  // Other open tabs say when a deal changed (crm-modules.md §3.6).
+  const reload = useCallback(() => void loadBoard(), [loadBoard]);
+  const announce = useListChannel('crm-deals', reload);
 
   useEffect(() => {
     // Loading data from the API when the page opens is what this effect is for.
@@ -176,7 +201,13 @@ export function DealsView() {
   const shown = useMemo(() => (layout === 'board' && view === 'open' ? Object.values(boardData ?? {}).flatMap((st) => st.deals) : (listData?.deals ?? [])), [layout, view, boardData, listData]);
   const pickCounter = (c: DealCounter | '') => {
     setCounter(c);
-    if (c && countersFor && !PERSON.test(owner)) setOwner(countersFor);
+    if (c && countersFor && !PERSON.test(owner)) {
+      ownerBefore.current ??= owner;
+      setOwner(countersFor);
+    } else if (!c && ownerBefore.current !== null) {
+      setOwner(ownerBefore.current);
+      ownerBefore.current = null;
+    }
     setPage(0);
   };
 
@@ -208,6 +239,7 @@ export function DealsView() {
   }, [filterQs, page, layout]);
 
   const resetFilters = () => {
+    ownerBefore.current = null;
     setQuery('');
     setOwner('any');
     setStageFilter('any');
@@ -222,6 +254,8 @@ export function DealsView() {
     if (f.pipeline_id && pipelines.some((p) => p.id === f.pipeline_id)) setPipelineId(f.pipeline_id);
     setView(f.status === 'won' || f.status === 'lost' ? f.status : 'open');
     setQuery(f.search ?? '');
+    ownerBefore.current = null;
+    setSort(f.sort ? { by: f.sort, dir: f.dir === 'desc' ? 'desc' : 'asc' } : null);
     setOwner(f.owner ?? 'any');
     setStageFilter(f.stage ?? 'any');
     setCloseFrom(f.close_from ?? '');
@@ -243,6 +277,7 @@ export function DealsView() {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not move the deal' });
     }
     await loadBoard();
+    announce();
   };
 
   const runBulk = async () => {
@@ -276,6 +311,34 @@ export function DealsView() {
       setBulkBusy(false);
     }
     await loadBoard();
+    announce();
+  };
+
+  /** "Visible to everyone" for the ticked deals, or all matching (Bitrix24's "make public"). */
+  const setVisible = async (visible: boolean) => {
+    const which = allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: visibleSelected };
+    try {
+      const r = await api<{ updated: number }>('/deals/bulk', { method: 'POST', body: { ...which, action: 'visibility', visible_to_all: visible } });
+      setNotice({ ok: true, text: `${r.updated} deal${r.updated === 1 ? '' : 's'} ${visible ? 'made visible to everyone' : 'hidden from people who only see shared records'}.` });
+      setSelected(new Set());
+      setAllMatching(false);
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not update the deals' });
+    }
+    await loadBoard();
+    announce();
+  };
+
+  const deleteRow = async (deal: Deal) => {
+    if (!confirm(`Delete ${deal.name}? It moves to the recycle bin for 30 days.`)) return;
+    try {
+      await api(`/deals/${deal.id}`, { method: 'DELETE' });
+      setNotice({ ok: true, text: 'Deal moved to the recycle bin.' });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not delete the deal' });
+    }
+    await loadBoard();
+    announce();
   };
 
   const exportCsv = async () => {
@@ -377,7 +440,7 @@ export function DealsView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SavedViewsBar
           entity="deals"
-          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter }, columns, layout }}
+          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter, sort: sort?.by ?? '', dir: sort?.dir ?? '' }, columns, layout }}
           columns={allColumns}
           onApply={applyView}
           onColumns={setColumns}
@@ -401,7 +464,7 @@ export function DealsView() {
         {seeEveryone ? (
           <label className="flex items-center gap-1 text-sm text-ink-500">
             Items of
-            <select aria-label="Counters for" className={cn(fieldBase, 'w-48')} value={countersFor} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
+            <select aria-label="Counters for" className={cn(fieldBase, 'w-48')} value={countersFor} onChange={(e) => chooseOwner(e.target.value)}>
               {activePeople(people).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.id === me ? `${p.name} (me)` : p.name}
@@ -452,7 +515,7 @@ export function DealsView() {
         />
         <div className="flex flex-wrap items-center gap-2">
           <input type="search" aria-label="Search deals" placeholder="Search deal, contact, company, source" value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} className={cn(fieldBase, 'w-64')} />
-          <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
+          <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => chooseOwner(e.target.value)}>
             <option value="any">Owner: anyone</option>
             <option value="none">No owner</option>
             {people.map((p) => (
@@ -507,6 +570,9 @@ export function DealsView() {
           {view !== 'won' && <Button size="sm" onClick={() => setBulk('won')}>Mark won</Button>}
           {view !== 'lost' && <Button size="sm" onClick={() => { setBulk('lost'); setBulkValue(''); }}>Mark lost</Button>}
           {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
+          <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
+          <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
+          <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
           {visibleSelected.length === 1 && !allMatching && can(access, 'quote', 'add') && (
             <Link href={`/invoices?new=quote&deal=${visibleSelected[0]}`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
@@ -587,12 +653,22 @@ export function DealsView() {
                       onChange={(e) => setSelected(e.target.checked ? new Set(shown.map((d) => d.id)) : new Set())}
                     />
                   </th>
-                  <th className="p-3 text-left">Deal</th>
-                  {allColumns.filter((c) => columns.includes(c.id)).map((c) => (
-                    <th key={c.id} className={cn('p-3', c.id === 'value' || c.id === 'probability' ? 'text-right' : 'text-left')}>
-                      {c.label}
-                    </th>
-                  ))}
+                  <SortHead id="name" label="Deal" sort={sort} onSort={sortBy} />
+                  {allColumns.filter((c) => columns.includes(c.id)).map((c) => {
+                    const custom = cfs.find((x) => x.code === c.id);
+                    // A custom field the server cannot sort by gets a plain heading.
+                    if (custom && !SORTABLE_TYPES.includes(custom.type)) {
+                      return (
+                        <th key={c.id} scope="col" className="p-3 text-left font-medium">
+                          {c.label}
+                        </th>
+                      );
+                    }
+                    return <SortHead key={c.id} id={c.id} label={c.label} sort={sort} onSort={sortBy} right={c.id === 'value' || c.id === 'probability'} />;
+                  })}
+                  <th scope="col" className="w-10 p-3">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -614,14 +690,32 @@ export function DealsView() {
                         />
                       </td>
                       <td className="p-3">
-                        <Link href={`/deals/${d.id}`} className="font-medium text-ink hover:underline">
-                          {d.name}
-                        </Link>
+                        <HoverCard
+                          rows={[
+                            ['Company', d.company_name],
+                            ['Contact', d.contact_name],
+                            ['Stage', stageName(d.stage_id)],
+                            ['Value', rupees(d.value)],
+                            ['Win %', `${d.win_probability}%`],
+                            ['Owner', o?.name ?? 'No owner'],
+                            ['Expected close', d.expected_close_date ? formatDay(d.expected_close_date) : null],
+                            ['Source', d.source],
+                          ]}
+                        >
+                          <Link href={`/deals/${d.id}`} className="font-medium text-ink hover:underline">
+                            {d.name}
+                          </Link>
+                        </HoverCard>
                         {d.status === 'lost' && d.lost_reason && <p className="text-xs text-ink-500">Reason: {d.lost_reason}</p>}
                       </td>
                       {columns.includes('company') && <td className="p-3 text-ink-700">{d.company_name ?? '—'}</td>}
                       {columns.includes('contact') && <td className="p-3 text-ink-700">{d.contact_name ?? '—'}</td>}
-                      {columns.includes('stage') && <td className="whitespace-nowrap p-3 text-ink-700">{stageName(d.stage_id)}</td>}
+                      {columns.includes('stage') && (
+                        <td className="whitespace-nowrap p-3 text-ink-700">
+                          {/* The server applies the stage's rules (required fields), and its reason shows under the cell. */}
+                          <InlineCell label="Stage" kind="select" options={pipeline.stages.map((s) => ({ value: s.id, label: s.name }))} raw={d.stage_id} display={stageName(d.stage_id)} canEdit={!!d.can_edit && canEditDeals && d.status === 'open'} onSave={(v) => saveDeal(d.id, { stage_id: v })} />
+                        </td>
+                      )}
                       {columns.includes('value') && (
                         <td className="whitespace-nowrap p-3 text-right font-medium">
                           <InlineCell label="Value" kind="money" display={rupees(d.value)} raw={d.value} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { value: v ?? 0 })} />
@@ -643,10 +737,10 @@ export function DealsView() {
                             onSave={(v) => saveDeal(d.id, { owner_id: v })}
                             display={
                               o ? (
-                                <span className="flex items-center gap-2">
+                                <PersonFilter name={o.name} onFilter={() => chooseOwner(o.id)}>
                                   <PersonAvatar person={o} />
                                   {o.name}
-                                </span>
+                                </PersonFilter>
                               ) : (
                                 <span className="text-ink-500">No owner</span>
                               )
@@ -670,6 +764,15 @@ export function DealsView() {
                           })()}
                         </td>
                       ))}
+                      <td className="p-1">
+                        <RowMenu
+                          name={d.name}
+                          actions={[
+                            { label: 'Open', onSelect: () => router.push(`/deals/${d.id}`) },
+                            ...(can(access, 'deal', 'delete') ? [{ label: 'Delete', danger: true, onSelect: () => void deleteRow(d) }] : []),
+                          ]}
+                        />
+                      </td>
                     </tr>
                   );
                 })}
@@ -779,6 +882,21 @@ export function DealsView() {
           people={people}
           onClose={() => setNewOpen(false)}
           onCreated={(d) => router.push(`/deals/${d.id}`)}
+        />
+      )}
+      {taskFor && (
+        <BulkTaskDialog
+          kind="deals"
+          target={allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: visibleSelected }}
+          count={bulkCount}
+          people={people}
+          onClose={() => setTaskFor(false)}
+          onDone={(msg) => {
+            setTaskFor(false);
+            setSelected(new Set());
+            setAllMatching(false);
+            setNotice({ ok: true, text: msg });
+          }}
         />
       )}
       {editStages && (
@@ -1023,5 +1141,20 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
         </>
       )}
     </Modal>
+  );
+}
+
+/** A sortable column heading: click to sort, click again to reverse. */
+function SortHead({ id, label, sort, onSort, right }: { id: string; label: string; sort: { by: string; dir: 'asc' | 'desc' } | null; onSort: (id: string) => void; right?: boolean }) {
+  const on = sort?.by === id;
+  return (
+    <th scope="col" aria-sort={on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'} className={cn('p-3', right ? 'text-right' : 'text-left')}>
+      <button type="button" onClick={() => onSort(id)} className="inline-flex items-center gap-1 font-medium hover:text-ink">
+        {label}
+        <span aria-hidden className={on ? 'text-ink' : 'text-line'}>
+          {on ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}
+        </span>
+      </button>
+    </th>
   );
 }

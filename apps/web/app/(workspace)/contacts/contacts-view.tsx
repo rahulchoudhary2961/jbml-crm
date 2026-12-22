@@ -20,6 +20,10 @@ import { CompanySelect } from '@/components/crm/CompanySelect';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
 import { InlineCell } from '@/components/crm/InlineCell';
+import { RowMenu } from '@/components/crm/RowMenu';
+import { PersonFilter } from '@/components/crm/PersonFilter';
+import { useListChannel } from '@/components/crm/useListChannel';
+import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
 
 export interface Contact {
   id: string;
@@ -180,6 +184,10 @@ export function ContactsView() {
       setLoading(false);
     }
   }, [tab, filterQs, page]);
+  // Other open tabs say when a contact or company changed (crm-modules.md §3.6).
+  const reload = useCallback(() => void load(), [load]);
+  const announce = useListChannel('crm-contacts', reload);
+  const [taskFor, setTaskFor] = useState(false);
   useEffect(() => {
     // Loading data from the API when the filters change is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -242,6 +250,7 @@ export function ContactsView() {
     setNotice({ ok: true, text: msg });
     setVersion((v) => v + 1);
     void load();
+    announce();
   };
   const switchTab = (t: Tab) => {
     setTab(t);
@@ -291,10 +300,39 @@ export function ContactsView() {
       setBulkOwner('');
       if (selected && bulk === 'delete') setSelected(null);
       await load();
+      announce();
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not update them' });
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  /** "Visible to everyone" for the ticked records, or all matching (Bitrix24's "make public"). */
+  const setVisible = async (visible: boolean) => {
+    const which = allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked };
+    try {
+      const r = await api<{ updated: number; skipped: { id: string }[] }>(`/${tab === 'people' ? 'contacts' : 'companies'}/bulk`, { method: 'POST', body: { ...which, action: 'visibility', visible_to_all: visible } });
+      setNotice({ ok: r.skipped.length === 0, text: `${r.updated} ${visible ? 'made visible to everyone' : 'hidden from people who only see shared records'}.${r.skipped.length ? ` ${r.skipped.length} left as they were (not yours to change).` : ''}` });
+      setTicked(new Set());
+      setAllMatching(false);
+      await load();
+      announce();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not update them' });
+    }
+  };
+
+  const deleteRow = async (id: string, name: string) => {
+    if (!confirm(`Delete ${name}? It moves to the recycle bin for 30 days.`)) return;
+    try {
+      await api(`/${tab === 'people' ? 'contacts' : 'companies'}/bulk`, { method: 'POST', body: { ids: [id], action: 'delete' } });
+      setNotice({ ok: true, text: `${name} moved to the recycle bin.` });
+      if (selected?.id === id) setSelected(null);
+      await load();
+      announce();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not delete it' });
     }
   };
 
@@ -312,20 +350,32 @@ export function ContactsView() {
   const selCompany = detailCompany ?? undefined;
   const ownerName = (id: string | null | undefined) => (id ? (personById(team, id)?.name ?? '—') : '—');
   const ownerOptions = activePeople(team).map((p) => ({ value: p.id, label: p.name }));
+  /** An owner's name filters the list to their records when clicked. */
+  const ownerCell = (id: string | null | undefined) =>
+    id && personById(team, id) ? (
+      <PersonFilter name={ownerName(id)} onFilter={() => { setOwner(id); setPage(0); }}>
+        {ownerName(id)}
+      </PersonFilter>
+    ) : (
+      ownerName(id)
+    );
 
   /** Inline edit (CRM-34): one field through the record's own update, then that row is patched in place. */
   const savePerson = async (id: string, body: Record<string, unknown>) => {
     const next = await api<Contact>(`/contacts/${id}`, { method: 'PUT', body });
     setPdata((d) => (d ? { ...d, contacts: d.contacts.map((c) => (c.id === id ? { ...c, ...next, can_edit: c.can_edit } : c)) } : d));
+    announce();
   };
   const saveCompany = async (id: string, body: Record<string, unknown>) => {
     const next = await api<Company>(`/companies/${id}`, { method: 'PUT', body });
     setOdata((d) => (d ? { ...d, companies: d.companies.map((c) => (c.id === id ? { ...c, ...next, contact_count: c.contact_count, can_edit: c.can_edit } : c)) } : d));
+    announce();
   };
   /** Handing one record over goes through the same check as handing many (bulk assign). */
   const handOver = async (kind: 'contacts' | 'companies', id: string, owner: string | number | null) => {
     const r = await api<{ updated: number }>(`/${kind}/bulk`, { method: 'POST', body: { ids: [id], action: 'assign', owner_id: owner } });
     if (r.updated === 0) throw new Error('Your role does not let you hand this over');
+    announce();
     if (kind === 'contacts') setPdata((d) => (d ? { ...d, contacts: d.contacts.map((c) => (c.id === id ? { ...c, owner_id: (owner as string) ?? null } : c)) } : d));
     else setOdata((d) => (d ? { ...d, companies: d.companies.map((c) => (c.id === id ? { ...c, owner_id: (owner as string) ?? null } : c)) } : d));
   };
@@ -407,6 +457,9 @@ export function ContactsView() {
             </Button>
           )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
+          <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
+          <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
+          <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
           {pageTicked.length === 1 && !allMatching && can(access, 'quote', 'add') && (
             <Link href={`/invoices?new=quote&${tab === 'people' ? 'contact' : 'company'}=${pageTicked[0]}`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-subtle">
@@ -501,6 +554,9 @@ export function ContactsView() {
                         <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
                       </>
                     )}
+                    <th scope="col" className="w-10 p-3">
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -517,13 +573,22 @@ export function ContactsView() {
                             </button>
                           </td>
                           <td className="p-3 text-ink-700">{p.company_name ?? '—'}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ?? '—'}</td>
-                          <td className="p-3 text-ink-700">{p.email ?? '—'}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ? <a href={`tel:${p.phone_normalized}`} className="hover:underline">{p.phone_normalized}</a> : '—'}</td>
+                          <td className="p-3 text-ink-700">{p.email ? <a href={`mailto:${p.email}`} className="hover:underline">{p.email}</a> : '—'}</td>
                           <td className="p-3 text-ink-700">
                             <InlineCell label="Title" display={p.title ?? '—'} raw={p.title} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => savePerson(p.id, { title: v })} />
                           </td>
                           <td className="whitespace-nowrap p-3 text-ink-700">
-                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerName(p.owner_id)} raw={p.owner_id} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => handOver('contacts', p.id, v)} />
+                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerCell(p.owner_id)} raw={p.owner_id} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => handOver('contacts', p.id, v)} />
+                          </td>
+                          <td className="p-1">
+                            <RowMenu
+                              name={fullName(p)}
+                              actions={[
+                                { label: 'Open', onSelect: () => setSelected({ type: 'person', id: p.id }) },
+                                ...(can(access, 'contact', 'delete') ? [{ label: 'Delete', danger: true, onSelect: () => void deleteRow(p.id, fullName(p)) }] : []),
+                              ]}
+                            />
                           </td>
                         </tr>
                       ))
@@ -548,7 +613,16 @@ export function ContactsView() {
                           </td>
                           <td className="p-3 text-ink-700">{c.contact_count}</td>
                           <td className="whitespace-nowrap p-3 text-ink-700">
-                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerName(c.owner_id)} raw={c.owner_id} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => handOver('companies', c.id, v)} />
+                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerCell(c.owner_id)} raw={c.owner_id} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => handOver('companies', c.id, v)} />
+                          </td>
+                          <td className="p-1">
+                            <RowMenu
+                              name={c.name}
+                              actions={[
+                                { label: 'Open', onSelect: () => setSelected({ type: 'company', id: c.id }) },
+                                ...(can(access, 'company', 'delete') ? [{ label: 'Delete', danger: true, onSelect: () => void deleteRow(c.id, c.name) }] : []),
+                              ]}
+                            />
                           </td>
                         </tr>
                       ))}
@@ -611,6 +685,21 @@ export function ContactsView() {
             switchTab('companies');
             setSelected({ type: 'company', id: c.id });
             changed(isNew ? `${c.name} added.` : 'Company saved.');
+          }}
+        />
+      )}
+      {taskFor && (
+        <BulkTaskDialog
+          kind={tab === 'people' ? 'contacts' : 'companies'}
+          target={allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked }}
+          count={bulkCount}
+          people={team}
+          onClose={() => setTaskFor(false)}
+          onDone={(msg) => {
+            setTaskFor(false);
+            setTicked(new Set());
+            setAllMatching(false);
+            setNotice({ ok: true, text: msg });
           }}
         />
       )}

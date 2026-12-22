@@ -27,6 +27,12 @@ import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { useCrmMode } from '@/lib/crm-mode';
 import { LeadMoreFilters, NO_MORE, UtmFields, moreCount, moreFromView, moreParams, type LeadMore } from '@/components/crm/LeadMoreFilters';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
+import { RowMenu } from '@/components/crm/RowMenu';
+import { PersonFilter } from '@/components/crm/PersonFilter';
+import { HoverCard } from '@/components/crm/HoverCard';
+import { useListChannel } from '@/components/crm/useListChannel';
+import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelect';
+import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
 
 export interface Lead {
   id: string;
@@ -206,11 +212,7 @@ function LeadsScreen() {
   const [cfFilter, setCfFilter] = useState<Record<string, string>>({});
   const [cfNames, setCfNames] = useState<Record<string, string>>({});
   const [data, setData] = useState<ListResponse | null>(null);
-  /** Inline edit (CRM-34): one field through the lead's own update, then that row is patched in place. The stage keeps its own bar. */
-  const saveLead = async (id: string, body: Record<string, unknown>) => {
-    const next = await api<Lead>(`/leads/${id}`, { method: 'PUT', body });
-    setData((d) => (d ? { ...d, leads: d.leads.map((x) => (x.id === id ? { ...x, ...next, can_edit: x.can_edit } : x)) } : d));
-  };
+
   const [people, setPeople] = useState<Person[]>([]);
   const [me, setMe] = useState('');
   const [loading, setLoading] = useState(true);
@@ -251,7 +253,8 @@ function LeadsScreen() {
   const [formsOpen, setFormsOpen] = useState(false);
   const latest = useRef(0);
   const known = useRef(0);
-  const channel = useRef<BroadcastChannel | null>(null);
+  /** The Owner filter as it was before a chip chose a person, so turning the chip off brings it back. */
+  const ownerBefore = useRef<string | null>(null);
 
   // The search box waits for a pause in typing before asking the server.
   useEffect(() => {
@@ -267,7 +270,8 @@ function LeadsScreen() {
     [tab, q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, more, cfFilter],
   );
 
-  const load = useCallback(async () => {
+  /** quiet: a refresh nobody asked for. It updates the counts, but never slips leads added by others under the reader: the banner does. */
+  const load = useCallback(async (quiet?: boolean) => {
     const mine = ++latest.current;
     try {
       const qs = new URLSearchParams();
@@ -282,10 +286,15 @@ function LeadsScreen() {
       // A slower, older answer must not replace a newer one.
       if (mine !== latest.current) return;
       if (d.leads.length === 0 && page > 0 && d.total > 0) return setPage(Math.max(0, Math.ceil(d.total / PAGE) - 1));
+      setError(null);
+      if (quiet && (layout === 'list' || layout === 'board') && known.current && d.all_count > known.current) {
+        setData((prev) => (prev ? { ...d, leads: prev.leads } : d));
+        setFresh(d.all_count - known.current);
+        return;
+      }
       setData(d);
       known.current = d.all_count;
       setFresh(0);
-      setError(null);
     } catch (err) {
       if (mine === latest.current) setError(err);
     } finally {
@@ -296,7 +305,7 @@ function LeadsScreen() {
   // The chips and the list follow what happens elsewhere (an enquiry, a reminder): refresh every minute and when the tab comes back.
   useEffect(() => {
     const tick = () => {
-      if (document.visibilityState === 'visible') void load();
+      if (document.visibilityState === 'visible') void load(true);
     };
     const timer = setInterval(tick, 60_000);
     document.addEventListener('visibilitychange', tick);
@@ -345,16 +354,8 @@ function LeadsScreen() {
   const total = data?.total ?? 0;
 
   // Other open tabs tell this one when a lead changed, so a list never goes stale beside a panel (Bitrix24 does the same through localStorage, §3.6).
-  useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return;
-    const ch = new BroadcastChannel('crm-leads');
-    channel.current = ch;
-    ch.onmessage = () => void load();
-    return () => {
-      ch.close();
-      channel.current = null;
-    };
-  }, [load]);
+  const reload = useCallback(() => void load(), [load]);
+  const announce = useListChannel('crm-leads', reload);
 
   // Leads added by others show as a banner you click, never by rows jumping while you read (§9.4).
   useEffect(() => {
@@ -380,8 +381,17 @@ function LeadsScreen() {
   /** Reload this list and tell other open tabs. */
   const afterChange = useCallback(async () => {
     await Promise.all([load(), refreshOpen()]);
-    channel.current?.postMessage('changed');
-  }, [load, refreshOpen]);
+    announce();
+  }, [load, refreshOpen, announce]);
+
+  /** Inline edit (CRM-34): one field through the lead's own update, then that row is patched in place. The stage keeps its own bar. */
+  const saveLead = async (id: string, body: Record<string, unknown>) => {
+    const next = await api<Lead>(`/leads/${id}`, { method: 'PUT', body });
+    setData((d) => (d ? { ...d, leads: d.leads.map((x) => (x.id === id ? { ...x, ...next, can_edit: x.can_edit } : x)) } : d));
+    // The counts and chips follow the change, here and in other tabs.
+    void load(true);
+    announce();
+  };
 
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const safePage = Math.min(page, pages - 1);
@@ -401,13 +411,26 @@ function LeadsScreen() {
   /** A chip counts one person's leads, so choosing it also chooses that person: then the list is exactly what the chip counted. */
   const pickCounter = (c: Counter | '', person: string | null | undefined, force = false) => {
     setCounter(c);
-    if (c && person && (force || !PERSON.test(owner))) setOwner(person);
+    if (c && person && (force || !PERSON.test(owner))) {
+      ownerBefore.current ??= owner;
+      setOwner(person);
+    } else if (!c && ownerBefore.current !== null) {
+      setOwner(ownerBefore.current);
+      ownerBefore.current = null;
+    }
     setPage(0);
     setSelected(new Set());
     setAllMatching(false);
   };
 
+  /** The Owner filter chosen by hand (the box, "Items of", or a click on a name). */
+  const chooseOwner = (v: string) => {
+    ownerBefore.current = null;
+    refilter(setOwner)(v);
+  };
+
   const resetFilters = () => {
+    ownerBefore.current = null;
     setTab('all');
     setSearch('');
     setQ('');
@@ -428,6 +451,7 @@ function LeadsScreen() {
 
   /** Show a saved view (or the plain list when null). Unknown values fall back to "any". */
   const applyView = (v: SavedView | null) => {
+    ownerBefore.current = null;
     const f = v?.filters ?? {};
     const tabs: Tab[] = ['all', 'my', 'unassigned', 'in_work', 'closed', 'duplicates'];
     const sorts: SortKey[] = ['name', 'phone', 'email', 'company', 'city', 'source', 'status', 'owner', 'value', 'created'];
@@ -476,7 +500,11 @@ function LeadsScreen() {
     const stage = stages.find((x) => x.code === next);
     if (!lead || !stage || lead.status === next) return;
     if (lead.status === 'converted') return setNotice({ tone: 'error', text: `${lead.name} is converted; its stage cannot change.` });
-    if (next === 'converted') return setNotice({ tone: 'error', text: 'To convert a lead, open it and use Convert, so a contact and deal are made.' });
+    // Moving to "converted" is converting: open the lead with the convert form (Bitrix24's last step on the stage bar, §3.5).
+    if (next === 'converted') {
+      setConvertOnOpen(true);
+      return setOpenId(id);
+    }
     if (stage.semantic === 'lost' || missingFields(stage, lead).length) return setMoveDialog({ lead, stage });
     setData((d) => (d ? { ...d, leads: d.leads.map((l) => (l.id === id ? { ...l, status: next } : l)) } : d));
     try {
@@ -491,10 +519,12 @@ function LeadsScreen() {
   const bulkTarget = () => (allMatching ? { filter: { ...filterParams(), sort: undefined, dir: undefined } } : { ids: selectedIds });
 
   /** Actions with no questions to ask: do not contact (CRM-26). */
-  const runDirect = async (action: 'exclude' | 'include', ids?: string[]) => {
+  const runDirect = async (action: 'exclude' | 'include' | 'show' | 'hide', ids?: string[]) => {
     try {
-      const r = await api<{ updated: number }>('/leads/bulk', { method: 'POST', body: { ...(ids ? { ids } : bulkTarget()), action } });
-      setNotice({ tone: 'ok', text: `${r.updated} lead${r.updated === 1 ? '' : 's'} ${action === 'exclude' ? 'marked do not contact' : 'allowed to be contacted again'}.` });
+      const body = action === 'show' || action === 'hide' ? { action: 'visibility', visible_to_all: action === 'show' } : { action };
+      const r = await api<{ updated: number }>('/leads/bulk', { method: 'POST', body: { ...(ids ? { ids } : bulkTarget()), ...body } });
+      const done = { exclude: 'marked do not contact', include: 'allowed to be contacted again', show: 'made visible to everyone', hide: 'hidden from people who only see shared records' }[action];
+      setNotice({ tone: 'ok', text: `${r.updated} lead${r.updated === 1 ? '' : 's'} ${done}.` });
       if (!ids) setSelected(new Set());
       setAllMatching(false);
     } catch (err) {
@@ -644,7 +674,7 @@ function LeadsScreen() {
         {seeEveryone ? (
           <label className="flex items-center gap-1 text-sm text-ink-500">
             Items of
-            <select aria-label="Counters for" className={field} value={countersFor ?? ''} onChange={(e) => refilter(setOwner)(e.target.value)}>
+            <select aria-label="Counters for" className={field} value={countersFor ?? ''} onChange={(e) => chooseOwner(e.target.value)}>
               {activePeople(people).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.id === me ? `${p.name} (me)` : p.name}
@@ -696,7 +726,7 @@ function LeadsScreen() {
             </option>
           ))}
         </select>
-        <select aria-label="Owner" className={field} value={owner} onChange={(e) => refilter(setOwner)(e.target.value)}>
+        <select aria-label="Owner" className={field} value={owner} onChange={(e) => chooseOwner(e.target.value)}>
           <option value="any">Owner: anyone</option>
           <option value="none">Unassigned</option>
           {people.map((p) => (
@@ -765,6 +795,12 @@ function LeadsScreen() {
           </Button>
           <Button size="sm" onClick={() => void runDirect('include')}>
             Allow contact
+          </Button>
+          <Button size="sm" onClick={() => void runDirect('show')}>
+            Visible to everyone
+          </Button>
+          <Button size="sm" onClick={() => void runDirect('hide')}>
+            Hide from others
           </Button>
           <Button size="sm" onClick={() => setBulk('delete')}>
             Delete
@@ -925,6 +961,7 @@ function LeadsScreen() {
                                 {s.name}
                               </option>
                             ))}
+                            {canEditLeads && <option value="converted">Convert…</option>}
                           </select>
                         </label>
                       )}
@@ -995,9 +1032,23 @@ function LeadsScreen() {
                         />
                       </td>
                       <td className="p-3">
-                        <button type="button" onClick={() => setOpenId(l.id)} className="text-left font-medium text-ink hover:underline">
-                          {l.name}
-                        </button>
+                        <HoverCard
+                          rows={[
+                            ['Company', l.company_name],
+                            ['Phone', l.phone],
+                            ['Email', l.email],
+                            ['Stage', stageName(l.status)],
+                            ['Owner', o?.name ?? 'Unassigned'],
+                            ['Value', l.expected_value ? rupees(l.expected_value) : null],
+                            ['Next to-do', l.next_deadline ? formatDate(l.next_deadline) : null],
+                            ['Source', l.source],
+                            ['Created', formatDate(l.created_at)],
+                          ]}
+                        >
+                          <button type="button" onClick={() => setOpenId(l.id)} className="text-left font-medium text-ink hover:underline">
+                            {l.name}
+                          </button>
+                        </HoverCard>
                         <p className="text-xs text-ink-500">
                           {[l.company_name, l.email].filter(Boolean).join(' · ')}
                           {l.attention_at && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-info-strong">needs attention</span>}
@@ -1011,8 +1062,8 @@ function LeadsScreen() {
                           )}
                         </p>
                       </td>
-                      {columns.includes('phone') && <td className="whitespace-nowrap p-3 text-ink-700">{l.phone ?? '—'}</td>}
-                      {columns.includes('email') && <td className="p-3 text-ink-700">{l.email ?? '—'}</td>}
+                      {columns.includes('phone') && <td className="whitespace-nowrap p-3 text-ink-700">{l.phone ? <a href={`tel:${l.phone}`} className="hover:underline">{l.phone}</a> : '—'}</td>}
+                      {columns.includes('email') && <td className="p-3 text-ink-700">{l.email ? <a href={`mailto:${l.email}`} className="hover:underline">{l.email}</a> : '—'}</td>}
                       {columns.includes('company') && (
                         <td className="p-3 text-ink-700">
                           <InlineCell label="Company" display={l.company_name ?? '—'} raw={l.company_name} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { company_name: v })} />
@@ -1026,7 +1077,7 @@ function LeadsScreen() {
                       {columns.includes('source') && <td className="p-3 text-ink-700">{l.source ?? '—'}</td>}
                       {columns.includes('status') && (
                         <td className="p-3">
-                          <StageBar lead={l} onMove={(id, st) => void moveTo(id, st)} />
+                          <StageBar lead={l} canConvert={canEditLeads} onMove={(id, st) => void moveTo(id, st)} />
                         </td>
                       )}
                       {columns.includes('owner') && (
@@ -1040,10 +1091,10 @@ function LeadsScreen() {
                             onSave={(v) => saveLead(l.id, { owner_id: v })}
                             display={
                               o ? (
-                                <span className="flex items-center gap-2">
+                                <PersonFilter name={o.name} onFilter={() => chooseOwner(o.id)}>
                                   <PersonAvatar person={o} />
                                   {o.name}
-                                </span>
+                                </PersonFilter>
                               ) : (
                                 <span className="text-ink-500">Unassigned</span>
                               )
@@ -1057,8 +1108,18 @@ function LeadsScreen() {
                         </td>
                       )}
                       {columns.includes('created') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDate(l.created_at)}</td>}
-                      {columns.includes('created_by') && <td className="whitespace-nowrap p-3 text-ink-700">{personById(people, l.created_by)?.name ?? '—'}</td>}
-                      {columns.includes('updated_by') && <td className="whitespace-nowrap p-3 text-ink-700">{personById(people, l.updated_by)?.name ?? '—'}</td>}
+                      {(['created_by', 'updated_by'] as const).filter((k) => columns.includes(k)).map((k) => {
+                        const who = personById(people, l[k]);
+                        return (
+                          <td key={k} className="whitespace-nowrap p-3 text-ink-700">
+                            {who ? (
+                              <PersonFilter name={who.name} onFilter={() => { setMore((m) => ({ ...m, [k]: who.id })); setPage(0); setSelected(new Set()); setAllMatching(false); }}>
+                                {who.name}
+                              </PersonFilter>
+                            ) : '—'}
+                          </td>
+                        );
+                      })}
                       {columns.includes('utm_source') && <td className="p-3 text-ink-700">{l.utm_source ?? '—'}</td>}
                       {columns.includes('utm_medium') && <td className="p-3 text-ink-700">{l.utm_medium ?? '—'}</td>}
                       {columns.includes('utm_campaign') && <td className="p-3 text-ink-700">{l.utm_campaign ?? '—'}</td>}
@@ -1073,15 +1134,14 @@ function LeadsScreen() {
                       ))}
                       <td className="p-1">
                         <RowMenu
-                          lead={l}
-                          onOpen={() => setOpenId(l.id)}
-                          onCopy={() => setCopyFrom(l)}
-                          onConvert={() => {
-                            setConvertOnOpen(true);
-                            setOpenId(l.id);
-                          }}
-                          onExclude={() => void runDirect(l.excluded_at ? 'include' : 'exclude', [l.id])}
-                          onDelete={() => void deleteRow(l)}
+                          name={l.name}
+                          actions={[
+                            { label: 'Open', onSelect: () => setOpenId(l.id) },
+                            { label: 'Copy lead', onSelect: () => setCopyFrom(l) },
+                            ...(l.status !== 'converted' ? [{ label: 'Convert…', onSelect: () => { setConvertOnOpen(true); setOpenId(l.id); } }] : []),
+                            { label: l.excluded_at ? 'Allow contact' : 'Do not contact', onSelect: () => void runDirect(l.excluded_at ? 'include' : 'exclude', [l.id]) },
+                            { label: 'Delete', danger: true, onSelect: () => void deleteRow(l) },
+                          ]}
                         />
                       </td>
                     </tr>
@@ -1327,39 +1387,6 @@ function LeadTimeline({ lead }: { lead: Lead }) {
   );
 }
 
-/** The "⋯" menu on each row: open, copy, convert, do not contact, delete (Bitrix24's row menu, crm-modules.md §2.0). */
-function RowMenu({ lead, onOpen, onCopy, onConvert, onExclude, onDelete }: { lead: Lead; onOpen: () => void; onCopy: () => void; onConvert: () => void; onExclude: () => void; onDelete: () => void }) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    // Close when clicking anywhere else.
-    const h = (e: MouseEvent) => {
-      if (ref.current?.open && !ref.current.contains(e.target as Node)) ref.current.open = false;
-    };
-    document.addEventListener('click', h);
-    return () => document.removeEventListener('click', h);
-  }, []);
-  const item = 'block w-full rounded px-2 py-1.5 text-left hover:bg-surface-subtle';
-  const run = (fn: () => void) => () => {
-    if (ref.current) ref.current.open = false;
-    fn();
-  };
-  return (
-    <details ref={ref} className="relative">
-      <summary aria-label={`Actions for ${lead.name}`} className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded hover:bg-surface-subtle">
-        <span aria-hidden>⋯</span>
-      </summary>
-      <ul className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-line bg-surface p-1 text-sm shadow-md">
-        <li><button type="button" className={item} onClick={run(onOpen)}>Open</button></li>
-        <li><button type="button" className={item} onClick={run(onCopy)}>Copy lead</button></li>
-        {lead.status !== 'converted' && (
-          <li><button type="button" className={item} onClick={run(onConvert)}>Convert…</button></li>
-        )}
-        <li><button type="button" className={item} onClick={run(onExclude)}>{lead.excluded_at ? 'Allow contact' : 'Do not contact'}</button></li>
-        <li><button type="button" className={cn(item, 'text-danger-text')} onClick={run(onDelete)}>Delete</button></li>
-      </ul>
-    </details>
-  );
-}
 
 type BulkTarget = { ids?: string[]; filter?: Record<string, unknown> };
 
@@ -1383,6 +1410,12 @@ function BulkActionDialog({ kind, target, count, people, me, picked, onClose, on
   const [task, setTask] = useState({ title: '', date: '', responsible_id: '' });
   const [watchers, setWatchers] = useState<Set<string>>(new Set());
   const [keep, setKeep] = useState(picked[0]?.id ?? '');
+  // Which pipeline the new deals go to; empty is the company's default.
+  const [pipelines, setPipelines] = useState<{ id: string; name: string; access?: { add?: string } }[]>([]);
+  const [pipelineId, setPipelineId] = useState('');
+  useEffect(() => {
+    if (kind === 'convert') api<typeof pipelines>('/deals/pipelines').then(setPipelines).catch(() => setPipelines([]));
+  }, [kind]);
   const plural = (n: number, w: string) => `${n.toLocaleString('en-IN')} ${w}${n === 1 ? '' : 's'}`;
 
   const submit = async () => {
@@ -1390,7 +1423,7 @@ function BulkActionDialog({ kind, target, count, people, me, picked, onClose, on
     try {
       if (kind === 'convert') {
         if (!make.create_contact && !make.create_company && !make.create_deal) return setError('Choose at least one of contact, company or deal to create.');
-        const r = await api<{ converted: number; skipped: { id: string; name: string; reason: string }[] }>('/leads/bulk-convert', { method: 'POST', body: { ...target, options: make } });
+        const r = await api<{ converted: number; skipped: { id: string; name: string; reason: string }[] }>('/leads/bulk-convert', { method: 'POST', body: { ...target, options: { ...make, pipeline_id: (make.create_deal && pipelineId) || undefined } } });
         const left = r.skipped.length ? ` Left alone: ${r.skipped.slice(0, 5).map((x) => `${x.name} (${x.reason})`).join('; ')}${r.skipped.length > 5 ? ` and ${r.skipped.length - 5} more` : ''}` : '';
         return onDone(`${plural(r.converted, 'lead')} converted.${left}`, r.skipped.length ? 'error' : 'ok');
       }
@@ -1429,7 +1462,19 @@ function BulkActionDialog({ kind, target, count, people, me, picked, onClose, on
                 </label>
               ))}
             </fieldset>
-            <p className="text-sm text-ink-500">Each lead uses its own details and the default pipeline. A lead that may already be in your CRM, or whose first deal stage needs a value or close date, is left alone and named, so you can convert it on its own.</p>
+            {make.create_deal && pipelines.length > 1 && (
+              <Labeled label="Pipeline">
+                <select className={cn(field, 'w-full')} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
+                  <option value="">Default pipeline</option>
+                  {pipelines.filter((p) => p.access?.add !== 'none').map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </Labeled>
+            )}
+            <p className="text-sm text-ink-500">Each lead uses its own details. A lead that may already be in your CRM, or whose first deal stage needs a value or close date, is left alone and named, so you can convert it on its own.</p>
           </>
         )}
         {kind === 'task' && (
@@ -1582,7 +1627,7 @@ function SortHead({ id, label, sort, dir, onSort, right }: { id: SortKey; label:
 }
 
 /** The lead's stages as clickable steps on each row, like Bitrix24's stage bar (crm-modules.md §2.6). */
-function StageBar({ lead, onMove }: { lead: Lead; onMove: (id: string, status: LeadStatus) => void }) {
+function StageBar({ lead, canConvert, onMove }: { lead: Lead; canConvert: boolean; onMove: (id: string, status: LeadStatus) => void }) {
   const { manual, name, tone } = useStages();
   if (lead.status === 'converted') return <StatusChip tone={tone('converted')}>{name('converted')}</StatusChip>;
   // Many stages do not fit as a row of buttons: use a menu then.
@@ -1594,6 +1639,7 @@ function StageBar({ lead, onMove }: { lead: Lead; onMove: (id: string, status: L
             {s.name}
           </option>
         ))}
+        {canConvert && <option value="converted">Convert…</option>}
       </select>
     );
   }
@@ -1610,6 +1656,11 @@ function StageBar({ lead, onMove }: { lead: Lead; onMove: (id: string, status: L
           {s.name}
         </button>
       ))}
+      {canConvert && (
+        <button type="button" onClick={() => onMove(lead.id, 'converted')} className="h-6 whitespace-nowrap rounded border border-success-line bg-surface px-1.5 text-xs text-success-strong hover:bg-surface-subtle">
+          Convert…
+        </button>
+      )}
     </div>
   );
 }
@@ -2139,7 +2190,7 @@ function LeadPanel({
         </div>
       </form>
 
-      <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => setTimelineKey((k) => k + 1)} />
+      <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => { setTimelineKey((k) => k + 1); onChanged(); }} />
       <LeadTimeline key={timelineKey} lead={lead} />
 
       {taskOpen && (
@@ -2186,6 +2237,9 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
   const [error, setError] = useState('');
   const [contactChoice, setContactChoice] = useState<string>('new');
   const [companyChoice, setCompanyChoice] = useState<string>('new');
+  /** A record chosen by search, when the one wanted is not among the likely matches (Bitrix24's "select from list"). */
+  const [pickedContact, setPickedContact] = useState<ContactChoice | null>(null);
+  const [pickedCompany, setPickedCompany] = useState<CompanyChoice | null>(null);
   const me = useMe();
   const [createFields, setCreateFields] = useState(false);
   const [conv, setConv] = useState({ company_name: '', create_contact: true, create_company: true, create_deal: true, deal_name: '', value: '', pipeline_id: '', close: '' });
@@ -2237,12 +2291,15 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
     }
     if (conv.create_deal && required.includes('expected_close_date') && !conv.close) return setError('This pipeline needs an expected close date for new deals.');
     if (conv.create_deal && required.includes('value') && !value) return setError('This pipeline needs a deal value for new deals.');
-    const contact = preview?.matches.contacts.find((c) => c.id === contactChoice);
-    const company = preview?.matches.companies.find((c) => c.id === companyChoice);
+    if (conv.create_contact && contactChoice === 'pick' && !pickedContact) return setError('Choose the contact to use, or create a new one.');
+    if (conv.create_company && companyChoice === 'pick' && !pickedCompany) return setError('Choose the company to use, or create a new one.');
+    const match = preview?.matches.contacts.find((c) => c.id === contactChoice);
+    const contact = !conv.create_contact ? undefined : contactChoice === 'pick' && pickedContact ? { id: pickedContact.id, first_name: pickedContact.name.split(' · ')[0] } : match;
+    const company = !conv.create_company ? undefined : companyChoice === 'pick' && pickedCompany ? pickedCompany : preview?.matches.companies.find((c) => c.id === companyChoice);
     try {
       // A company name typed here was not part of the check above: look it up before creating it.
       const typed = conv.company_name.trim();
-      if (!company && typed && preview && !preview.matches.companies.some((c) => c.name.toLowerCase() === typed.toLowerCase())) {
+      if (!company && conv.create_company && typed && preview && !preview.matches.companies.some((c) => c.name.toLowerCase() === typed.toLowerCase())) {
         const found = (await api<{ duplicates: MatchCompany[] }>(`/companies/check-duplicates?${new URLSearchParams({ name: typed })}`)).duplicates;
         if (found.length) {
           setPreview({ ...preview, matches: { ...preview.matches, companies: [...found, ...preview.matches.companies] } });
@@ -2253,11 +2310,12 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
       const r = await api<{ deal: { id: string } | null; company_created: boolean }>(`/leads/${lead.id}/convert`, {
         method: 'POST',
         body: {
-          contact_id: conv.create_contact ? contact?.id : undefined,
-          company_id: conv.create_company ? company?.id : undefined,
-          company_name: company || !conv.create_company ? undefined : conv.company_name.trim(),
+          contact_id: contact?.id,
+          company_id: company?.id,
+          // With an existing contact and no company typed, the contact's own company is used.
+          company_name: company || !conv.create_company || (contact && !typed) ? undefined : typed,
           create_contact: conv.create_contact,
-          create_company: conv.create_company,
+          create_company: conv.create_company && !(contact && !typed && !company),
           create_deal: conv.create_deal,
           deal_name: conv.deal_name,
           deal_value_in_paise: value,
@@ -2301,9 +2359,9 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
         ))}
       </fieldset>
 
-      {conv.create_contact && contacts.length > 0 && (
-        <fieldset className="flex flex-col gap-1 rounded-md border border-warning-line bg-warning-faint p-2">
-          <legend className="px-1 text-sm font-medium text-warning-strong">This person may already be a contact</legend>
+      {conv.create_contact && (
+        <fieldset className={cn('flex flex-col gap-1 rounded-md border p-2', contacts.length > 0 ? 'border-warning-line bg-warning-faint' : 'border-line')}>
+          <legend className={cn('px-1 text-sm font-medium', contacts.length > 0 ? 'text-warning-strong' : 'text-ink-500')}>{contacts.length > 0 ? 'This person may already be a contact' : 'Contact'}</legend>
           {contacts.map((c) => (
             <label key={c.id} className={radio}>
               <input type="radio" name="contact" checked={contactChoice === c.id} onChange={() => setContactChoice(c.id)} />
@@ -2317,12 +2375,17 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
             <input type="radio" name="contact" checked={contactChoice === 'new'} onChange={() => setContactChoice('new')} />
             Create a new contact
           </label>
+          <label className={radio}>
+            <input type="radio" name="contact" checked={contactChoice === 'pick'} onChange={() => setContactChoice('pick')} />
+            Use another existing contact
+          </label>
+          {contactChoice === 'pick' && <ContactSelect value={pickedContact} onChange={setPickedContact} />}
         </fieldset>
       )}
 
-      {!conv.create_company ? null : companies.length > 0 ? (
-        <fieldset className="flex flex-col gap-1 rounded-md border border-warning-line bg-warning-faint p-2">
-          <legend className="px-1 text-sm font-medium text-warning-strong">This company may already exist</legend>
+      {conv.create_company && (
+        <fieldset className={cn('flex flex-col gap-1 rounded-md border p-2', companies.length > 0 ? 'border-warning-line bg-warning-faint' : 'border-line')}>
+          <legend className={cn('px-1 text-sm font-medium', companies.length > 0 ? 'text-warning-strong' : 'text-ink-500')}>{companies.length > 0 ? 'This company may already exist' : 'Company'}</legend>
           {companies.map((c) => (
             <label key={c.id} className={radio}>
               <input type="radio" name="company" checked={companyChoice === c.id} onChange={() => setCompanyChoice(c.id)} />
@@ -2337,13 +2400,14 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
             Create a new company
           </label>
           {companyChoice === 'new' && (
-            <input aria-label="New company name" className={cn(field, 'w-full')} value={conv.company_name} onChange={(e) => setConv({ ...conv, company_name: e.target.value })} />
+            <input aria-label="New company name" placeholder="Leave empty for none" className={cn(field, 'w-full')} value={conv.company_name} onChange={(e) => setConv({ ...conv, company_name: e.target.value })} />
           )}
+          <label className={radio}>
+            <input type="radio" name="company" checked={companyChoice === 'pick'} onChange={() => setCompanyChoice('pick')} />
+            Use another existing company
+          </label>
+          {companyChoice === 'pick' && <CompanySelect value={pickedCompany} onChange={setPickedCompany} />}
         </fieldset>
-      ) : (
-        <Labeled label="Company name (leave empty for none)">
-          <input className={cn(field, 'w-full')} value={conv.company_name} onChange={(e) => setConv({ ...conv, company_name: e.target.value })} />
-        </Labeled>
       )}
       {lead.gstin && companyChoice === 'new' && conv.company_name.trim() && (
         <p className="text-sm text-ink-500">The company gets the lead’s GSTIN {lead.gstin}, its state and PAN.</p>
