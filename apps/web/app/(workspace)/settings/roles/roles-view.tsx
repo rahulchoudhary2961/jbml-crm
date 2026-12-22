@@ -349,7 +349,7 @@ export function RolesView() {
             {(data.record_types ?? []).length > 0 && (
               <section aria-label="Record types" className="flex flex-col gap-2">
                 <h3 className="text-md font-semibold">Record types</h3>
-                <p className="text-sm text-ink-500">Each of the company's own record types has its own levels: there's no general row above these, so a type left blank here is "none" for this role.</p>
+                <p className="text-sm text-ink-500">Each of the company’s own record types has its own levels: there’s no general row above these, so a type left blank here is “none” for this role.</p>
                 <div className="overflow-x-auto rounded-lg border border-line bg-surface">
                   <table className="w-full min-w-[40rem] text-left text-base">
                     <caption className="sr-only">What {active.name} may do with each record type</caption>
