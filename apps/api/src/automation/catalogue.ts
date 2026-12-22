@@ -1,17 +1,22 @@
 /**
  * Every rule and trigger in Bitrix24's catalogue (CRM-44, CRM-45, CRM-36), with Bitrix24's names and groups. What can run now is
- * "ready"; what waits on a provider (email, SMS, WhatsApp, calls, e-signature, payment links, ads) is listed and cannot be added;
- * custom record types come with CRM-47.
+ * "ready"; what waits on a provider (email, SMS, WhatsApp, calls, e-signature, payment links, ads) is listed and cannot be added.
+ *
+ * "item" (CRM-47) is a company's own record type: a rule or trigger sits on one type's stage exactly as one sits on a lead stage
+ * or a deal pipeline's stage (see automation_rules.pipeline_id, which for an item holds that type's id — 113). The rules that act
+ * on a *chosen* type from any other entity's chain (spa_create/edit/get/delete, below) are separate from this: those are the ones
+ * that used to say "Coming with custom record types".
  */
-export const ENTITIES = ['lead', 'deal', 'quote', 'invoice'] as const;
+export const ENTITIES = ['lead', 'deal', 'quote', 'invoice', 'item'] as const;
 export type AutoEntity = (typeof ENTITIES)[number];
 const ALL: AutoEntity[] = ['lead', 'deal', 'quote', 'invoice'];
+const ALL_ITEMS: AutoEntity[] = ['lead', 'deal', 'quote', 'invoice', 'item'];
 const SALES: AutoEntity[] = ['deal', 'quote', 'invoice'];
 const LD: AutoEntity[] = ['lead', 'deal'];
 
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset';
+  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type';
 export type Setting = {
   key: string;
   label: string;
@@ -54,8 +59,8 @@ export const RULES: Def[] = [
   P('invite_messenger', 'Customer communication', 'Invite customer to messenger'),
 
   // Employee alerts.
-  R('notify', 'Employee alerts', 'Add notification', ALL, [people(), { key: 'text', label: 'Message', type: 'textarea', required: true }]),
-  R('comment', 'Employee alerts', 'Add comment to item', ALL, [{ key: 'text', label: 'Comment', type: 'textarea', required: true }]),
+  R('notify', 'Employee alerts', 'Add notification', ALL_ITEMS, [people(), { key: 'text', label: 'Message', type: 'textarea', required: true }]),
+  R('comment', 'Employee alerts', 'Add comment to item', ALL_ITEMS, [{ key: 'text', label: 'Comment', type: 'textarea', required: true }]),
   R('feed_post', 'Employee alerts', 'Add post (feed)', ALL, [], { status: 'unavailable', note: 'Not available yet: there is no feed yet' }),
   R('group_chat_create', 'Employee alerts', 'Create group chat', ALL, [{ key: 'name', label: 'Chat name', type: 'text', required: true }, people('members', 'Members')], { returns: ['chat_id'] }),
   R('group_chat_add', 'Employee alerts', 'Add members to group chat', ALL, [{ key: 'chat_id', label: 'Chat', type: 'text', required: true, hint: 'A chat made by an earlier rule: {{result.<rule>.chat_id}}' }, people('members', 'Members')]),
@@ -88,7 +93,7 @@ export const RULES: Def[] = [
   ),
 
   // Manage items.
-  R('modify_item', 'Manage items', 'Modify item', ALL, [
+  R('modify_item', 'Manage items', 'Modify item', ALL_ITEMS, [
     { key: 'fields', label: 'Fields', type: 'fields', required: true },
     { key: 'mode', label: 'Fields with many values', type: 'select', options: opt(['replace', 'Replace'], ['append', 'Append']), default: 'replace' },
   ]),
@@ -96,13 +101,13 @@ export const RULES: Def[] = [
     { key: 'action', label: 'Action', type: 'select', options: opt(['add', 'Add'], ['remove', 'Remove'], ['replace', 'Replace']), default: 'add' },
     people('people', 'People'),
   ]),
-  R('change_responsible', 'Manage items', 'Change responsible person', ALL, [
+  R('change_responsible', 'Manage items', 'Change responsible person', ALL_ITEMS, [
     people('people', 'People'),
     { key: 'mode', label: 'Pick', type: 'select', options: opt(['in_order', 'In order'], ['random', 'At random'], ['first_available', 'First available']), default: 'in_order' },
     { key: 'skip_absent', label: 'Skip people who are away', type: 'bool', default: true },
     { key: 'skip_off_work', label: 'Skip people who are off work (outside working hours)', type: 'bool', default: false },
   ], { returns: ['owner_id'] }),
-  R('change_stage', 'Manage items', 'Change stage', ALL, [{ key: 'stage', label: 'Stage', type: 'stage', required: true }]),
+  R('change_stage', 'Manage items', 'Change stage', ALL_ITEMS, [{ key: 'stage', label: 'Stage', type: 'stage', required: true }]),
   R('change_pipeline', 'Manage items', 'Change pipeline', ['deal'], [
     { key: 'pipeline_id', label: 'Pipeline', type: 'pipeline', required: true },
     { key: 'stage', label: 'Stage', type: 'stage', hint: 'Empty: the pipeline’s first stage' },
@@ -112,7 +117,7 @@ export const RULES: Def[] = [
     { key: 'stage', label: 'Stage', type: 'stage', hint: 'Empty: the pipeline’s first stage' },
     { key: 'mode', label: 'The deal', type: 'select', options: opt(['copy', 'is copied there'], ['move', 'moves there']), default: 'copy' },
   ], { returns: ['deal_id'] }),
-  R('delete_item', 'Manage items', 'Delete item', ALL, [], { note: 'Goes to the recycle bin' }),
+  R('delete_item', 'Manage items', 'Delete item', ALL_ITEMS, [], { note: 'Goes to the recycle bin' }),
   R('create_item', 'Manage items', 'Create CRM item', ALL, [
     { key: 'entity', label: 'Item', type: 'select', options: opt(['lead', 'Lead'], ['deal', 'Deal'], ['contact', 'Contact'], ['company', 'Company']), default: 'deal' },
     { key: 'name', label: 'Name', type: 'text', required: true, default: '{{record.name}}' },
@@ -131,7 +136,7 @@ export const RULES: Def[] = [
   ], { note: 'Written as the person the rule acts as' }),
   R('create_contact_for_lead', 'Manage items', 'Create contact for lead', ['lead'], [], { returns: ['contact_id'] }),
   R('end_tasks', 'Manage items', 'End tasks created in chosen stages', ALL, [{ key: 'stages', label: 'Stages', type: 'stages', required: true }]),
-  R('create_task', 'Manage items', 'Create task', ALL, [
+  R('create_task', 'Manage items', 'Create task', ALL_ITEMS, [
     { key: 'title', label: 'Title', type: 'text', required: true },
     { key: 'description', label: 'Description', type: 'textarea' },
     { key: 'responsible', label: 'Responsible', type: 'person', hint: 'Empty: the record’s owner' },
@@ -186,11 +191,27 @@ export const RULES: Def[] = [
   P('fb_audience', 'Ads', 'Add customer to Facebook audience', LD),
   P('google_audience', 'Ads', 'Add customer to Google Ads audience', LD),
 
-  // Custom record types (CRM-47).
-  ...(['spa_create', 'spa_edit', 'spa_get', 'spa_delete'] as const).map((type, i): Def => ({
-    type, kind: 'rule', group: 'Custom record types', label: ['Create SPA', 'Edit SPA item', 'Get SPA item information', 'Delete SPA'][i], entities: ALL, status: 'coming',
-    note: 'Coming with custom record types', settings: [],
-  })),
+  // Custom record types (CRM-47): acting on a chosen type's item from any other entity's chain, as "Create CRM item" does for
+  // lead/deal/contact/company. Ready now that custom record types exist (ItemsService).
+  R('spa_create', 'Custom record types', 'Create SPA item', ALL, [
+    { key: 'record_type', label: 'Record type', type: 'record_type', required: true },
+    { key: 'name', label: 'Title', type: 'text', required: true, default: '{{record.name}}' },
+    { key: 'fields', label: 'Fields', type: 'fields' },
+    { key: 'owner', label: 'Owner', type: 'person', hint: 'Empty: the record’s owner' },
+    { key: 'link_client', label: 'Link the same client', type: 'bool', default: true },
+  ], { returns: ['id'] }),
+  R('spa_edit', 'Custom record types', 'Edit SPA item', ALL, [
+    { key: 'item_id', label: 'Item', type: 'text', required: true, hint: 'An item made by an earlier rule: {{result.<rule>.id}}' },
+    { key: 'fields', label: 'Fields', type: 'fields', required: true },
+  ]),
+  R('spa_get', 'Custom record types', 'Get SPA item information', ALL, [
+    { key: 'record_type', label: 'Record type', type: 'record_type', required: true },
+    { key: 'field', label: 'Where field', type: 'text', required: true },
+    { key: 'value', label: 'Equals', type: 'text', required: true },
+  ], { returns: ['id', 'name', 'owner_id'], note: 'The first match' }),
+  R('spa_delete', 'Custom record types', 'Delete SPA item', ALL, [
+    { key: 'item_id', label: 'Item', type: 'text', required: true, hint: 'An item made by an earlier rule: {{result.<rule>.id}}' },
+  ], { note: 'Goes to the recycle bin' }),
 ];
 
 const T = (type: string, group: string, label: string, entities: AutoEntity[], settings: Setting[] = [], more: Partial<Def> = {}): Def => ({
@@ -199,8 +220,8 @@ const T = (type: string, group: string, label: string, entities: AutoEntity[], s
 const TP = (type: string, group: string, label: string, entities: AutoEntity[]): Def => ({ type, kind: 'trigger', group, label, entities, status: 'provider', note: PROVIDER, settings: [] });
 
 export const TRIGGERS: Def[] = [
-  T('field_changed', 'Manage items', 'Track field value change', ALL, [{ key: 'fields', label: 'Fields', type: 'field', hint: 'Empty: any field' }]),
-  T('owner_changed', 'Manage items', 'Track responsible person change', ALL),
+  T('field_changed', 'Manage items', 'Track field value change', ALL_ITEMS, [{ key: 'fields', label: 'Fields', type: 'field', hint: 'Empty: any field' }]),
+  T('owner_changed', 'Manage items', 'Track responsible person change', ALL_ITEMS),
   T('document_created', 'Paperwork', 'Track new entity', SALES, [{ key: 'template_key', label: 'Template (empty: any)', type: 'template' }], { note: 'A document made from a template' }),
   T('document_viewed', 'Paperwork', 'Track entity view', SALES, [], { note: 'The client opened a document link' }),
   TP('esign_sender', 'Paperwork', 'Watch for signing by sender', SALES),
@@ -213,11 +234,12 @@ export const TRIGGERS: Def[] = [
   T('chat_message', 'Communication', 'Track customer messages', LD, [{ key: 'phrase', label: 'Exact phrase', type: 'text', required: true }], { note: 'Website chat' }),
   TP('email_viewed', 'Communication', 'Track email message view', ALL),
   TP('link_clicked', 'Communication', 'Track link clicks', ALL),
-  TP('email_incoming', 'Communication', 'Track incoming email', ALL),
+  // Our own channel (CRM-13/14/15) is the provider now, so these fire from it instead of waiting on email/telephony integration.
+  T('email_incoming', 'Communication', 'Track incoming email', LD, [], { note: 'Our inbox (contact center)' }),
   TP('email_to_customer', 'Communication', 'Track email message to customer', ALL),
-  TP('call_outbound', 'Communication', 'Track outbound call', LD),
-  TP('call_inbound', 'Communication', 'Track inbound call', LD),
-  TP('call_missed', 'Communication', 'Track missed call', LD),
+  T('call_outbound', 'Communication', 'Track outbound call', LD, [], { note: 'Our telephony' }),
+  T('call_inbound', 'Communication', 'Track inbound call', LD, [], { note: 'Our telephony' }),
+  T('call_missed', 'Communication', 'Track missed call', LD, [], { note: 'Our telephony' }),
   T('invoice_paid', 'Payments', 'Invoice paid', ['deal'], [], { note: 'An invoice of the deal is paid in full' }),
 ];
 
@@ -238,6 +260,14 @@ export const defOf = (kind: 'rule' | 'trigger', type: string) => CATALOGUE.get(`
 /** The record fields rules and triggers can read: conditions, dates for timing, "Modify item". */
 export type FieldDef = { key: string; label: string; type: 'text' | 'number' | 'money' | 'date' | 'datetime' | 'person' | 'stage' | 'select' | 'list' | 'bool'; editable?: boolean };
 export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', FieldDef[]> = {
+  // A type's own custom fields are per-type (crm_items.custom), not in this static catalogue; "Modify item" on an item rule only
+  // reaches title, owner and stage here. (A per-type field catalogue is a gap for a later pass — see the handback.)
+  item: [
+    { key: 'title', label: 'Title', type: 'text', editable: true },
+    { key: 'stage_id', label: 'Stage', type: 'stage' },
+    { key: 'owner_id', label: 'Owner', type: 'person' },
+    { key: 'created_at', label: 'Created on', type: 'datetime' },
+  ],
   lead: [
     { key: 'name', label: 'Name', type: 'text', editable: true },
     { key: 'status', label: 'Stage', type: 'stage' },
