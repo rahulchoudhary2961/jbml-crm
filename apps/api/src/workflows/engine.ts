@@ -91,8 +91,7 @@ export class WorkflowEngine {
   }
 
   /** Starts a run by hand ("Run" on a record). */
-  async start(tenantId: string, workflowId: string, entity: WorkflowEntity, recordId: string, actorId: string): Promise<string> {
-    const now = new Date();
+  async start(tenantId: string, workflowId: string, entity: WorkflowEntity, recordId: string, actorId: string, now: Date = new Date()): Promise<string> {
     const run = await this.tx(tenantId, async (c) => {
       const d = (await c.query(`SELECT * FROM workflow_definitions WHERE tenant_id = $1 AND id = $2 AND entity = $3 AND deleted_at IS NULL`, [tenantId, workflowId, entity])).rows[0];
       if (!d) throw new Error('That workflow was not found');
@@ -321,7 +320,9 @@ export class WorkflowEngine {
           if (!to.length) return { status: 'failed', error: 'Choose who to tell', who } as Done;
           const text = String(fillValue(def.settings.text ?? '', scope) ?? '').trim().slice(0, 1000);
           if (!text) return { status: 'failed', error: 'Write the message', who } as Done;
-          await exec.notifications.notify({ tenantId, userId: who }, to, { type: 'automation', title: text, link: LINK(entity, recordId) });
+          // No userId here (matching r_notify in executors.ts): the notice comes from no one, so it is never filtered
+          // out when it is sent to the same person the block acts as.
+          await exec.notifications.notify({ tenantId }, to, { type: 'automation', title: text, link: LINK(entity, recordId) });
           return { status: 'done', message: `Told ${to.length} ${to.length === 1 ? 'person' : 'people'}`, who } as Done;
         }
 
@@ -392,7 +393,7 @@ export class WorkflowEngine {
       const a = (await c.query(`SELECT * FROM workflow_approvals WHERE id = $1 AND approver_id = $2 AND status = 'pending' FOR UPDATE`, [approvalId, userId])).rows[0];
       if (!a) throw new Error('There is nothing of yours to decide here');
       await c.query(`UPDATE workflow_approvals SET status = $2, comment = $3, decided_at = $4 WHERE id = $1`, [approvalId, approve ? 'approved' : 'rejected', comment ? short(comment) : null, now.toISOString()]);
-      const step = (await c.query(`SELECT s.*, r.id AS run_id FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id WHERE s.id = $1 FOR UPDATE OF s`, [a.run_step_id])).rows[0];
+      const step = (await c.query(`SELECT s.*, r.id AS run_id, r.steps_snapshot FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id WHERE s.id = $1 FOR UPDATE OF s`, [a.run_step_id])).rows[0];
       if (!step || step.status !== 'waiting') return null;
       const mode = String(((step.steps_snapshot ?? [])[step.step_index] ?? {})?.settings?.mode ?? 'all');
       const all = (await c.query(`SELECT status FROM workflow_approvals WHERE run_step_id = $1`, [a.run_step_id])).rows as { status: string }[];
