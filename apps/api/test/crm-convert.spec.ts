@@ -57,6 +57,7 @@ describe('Lead conversion and CRM links', () => {
   afterAll(async () => {
     await admin.query('DELETE FROM tenants WHERE id IN ($1, $2)', [tenantA, tenantB]);
     await admin.query('DELETE FROM users WHERE id IN ($1, $2)', [userA, userB]);
+    await admin.query('DELETE FROM users WHERE email = $1', [`uma.${stamp}@example.com`]);
     await admin.end();
     await db.onModuleDestroy();
   });
@@ -116,6 +117,30 @@ describe('Lead conversion and CRM links', () => {
     expect(r.contact!.id).toBe(dup.contacts[0].id);
     expect(r.company_created).toBe(false);
     expect((await admin.query(`SELECT count(*)::int AS n FROM contacts WHERE tenant_id = $1`, [tenantA])).rows[0].n).toBe(before);
+  });
+
+  it('links any contact chosen from the list, even one the person may see but not change', async () => {
+    const uma = (await admin.query(`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, [`uma.${stamp}@example.com`])).rows[0].id as string;
+    await admin.query(`INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, 'member')`, [uma, tenantA]);
+    const role = (await admin.query(`INSERT INTO crm_roles (tenant_id, name) VALUES ($1, 'Looks up everyone') RETURNING id`, [tenantA])).rows[0].id;
+    await admin.query(
+      `INSERT INTO crm_role_permissions (role_id, tenant_id, entity, action, level)
+       VALUES ($1, $2, 'contact', 'read', 'all'), ($1, $2, 'lead', 'read', 'own'), ($1, $2, 'lead', 'edit', 'own'), ($1, $2, 'deal', 'add', 'all'), ($1, $2, 'deal', 'read', 'own')`,
+      [role, tenantA]
+    );
+    await admin.query(`INSERT INTO crm_role_members (tenant_id, role_id, user_id) VALUES ($1, $2, $3)`, [tenantA, role, uma]);
+    const other = (await admin.query(`INSERT INTO contacts (tenant_id, first_name, owner_id, visible_to_all) VALUES ($1, 'Not Umas', $2, false) RETURNING id`, [tenantA, userA])).rows[0].id;
+    const lead = await newLead({ name: 'Picked Contact' });
+    await admin.query(`UPDATE leads SET owner_id = $2 WHERE id = $1`, [lead, uma]);
+
+    const r = await conversion.convertLead({ tenantId: tenantA, userId: uma }, lead, { contact_id: other, create_company: false, skip_duplicate_check: true });
+    expect(r.contact!.id).toBe(other);
+    expect((await admin.query(`SELECT contact_id FROM deals WHERE id = $1`, [r.deal!.id])).rows[0].contact_id).toBe(other);
+
+    // Another company's contact is not found.
+    const theirs = (await admin.query(`INSERT INTO contacts (tenant_id, first_name) VALUES ($1, 'Theirs') RETURNING id`, [tenantB])).rows[0].id;
+    const second = await newLead({ name: 'Second Pick' });
+    await expect(conversion.convertLead({ tenantId: tenantA, userId: userA }, second, { contact_id: theirs, skip_duplicate_check: true })).rejects.toThrow(/does not exist/);
   });
 
   it('keeps "converted" for the convert action', async () => {

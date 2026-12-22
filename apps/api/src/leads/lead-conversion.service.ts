@@ -226,8 +226,10 @@ export class LeadConversionService {
 
       // Contact: an existing one (keeps its data, gains the company if it had none), or a new one.
       let contact: Record<string, any> | null = null;
+      let existing: Record<string, any> | null = null;
       if (data.contact_id) {
-        const existing = (await client.query(`SELECT id, company_id FROM contacts WHERE id = $1 FOR UPDATE`, [data.contact_id])).rows[0];
+        // Any contact the person may see can be linked, so this does not lock it for editing.
+        existing = (await client.query(`SELECT id, first_name, last_name, email, company_id FROM contacts WHERE id = $1`, [data.contact_id])).rows[0] ?? null;
         if (!existing) throw new BadRequestException('That contact does not exist');
         if (!companyId && existing.company_id && data.company_name === undefined) companyId = existing.company_id;
       }
@@ -249,14 +251,12 @@ export class LeadConversionService {
         ).rows[0].id;
         companyCreated = true;
       }
-      if (data.contact_id) {
-        contact = (
-          await client.query(
-            `UPDATE contacts SET company_id = COALESCE(company_id, $2), updated_at = now() WHERE id = $1
-             RETURNING id, first_name, last_name, email, company_id`,
-            [data.contact_id, companyId]
-          )
-        ).rows[0];
+      if (existing) {
+        // It gains the company only if it had none, and only when the person may change it; otherwise it is linked as it is.
+        const gained = companyId && !existing.company_id
+          ? (await client.query(`UPDATE contacts SET company_id = $2, updated_at = now() WHERE id = $1 RETURNING id, first_name, last_name, email, company_id`, [existing.id, companyId])).rows[0]
+          : undefined;
+        contact = gained ?? existing;
       } else if (data.create_contact !== false) {
         // The lead's name parts, every phone and email with its type, and where it came from all carry over (CRM-28).
         const parts = lead.first_name ? { first_name: lead.first_name as string, last_name: (lead.last_name as string | null) ?? null } : splitName(lead.name);
