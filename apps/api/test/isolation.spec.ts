@@ -24,7 +24,7 @@ describe('Tenant Isolation (RLS)', () => {
     });
 
     // Create two test tenants and users as postgres (superuser setup)
-    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    const dbUrl = new URL(process.env.TEST_ADMIN_URL || process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
     dbUrl.username = 'postgres';
     dbUrl.password = 'postgres';
     const adminPool = new Pool({
@@ -85,7 +85,7 @@ describe('Tenant Isolation (RLS)', () => {
 
   afterAll(async () => {
     // Clean up test data as postgres
-    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    const dbUrl = new URL(process.env.TEST_ADMIN_URL || process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
     dbUrl.username = 'postgres';
     dbUrl.password = 'postgres';
     const cleanupPool = new Pool({
@@ -187,7 +187,7 @@ describe('Tenant Isolation (RLS)', () => {
   });
 
   it('app role should NOT have BYPASSRLS privilege', async () => {
-    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    const dbUrl = new URL(process.env.TEST_ADMIN_URL || process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
     dbUrl.username = 'postgres';
     dbUrl.password = 'postgres';
     const adminPool = new Pool({
@@ -210,7 +210,7 @@ describe('Tenant Isolation (RLS)', () => {
   });
 
   it('app role should NOT be a superuser', async () => {
-    const dbUrl = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+    const dbUrl = new URL(process.env.TEST_ADMIN_URL || process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
     dbUrl.username = 'postgres';
     dbUrl.password = 'postgres';
     const adminPool = new Pool({

@@ -1,3 +1,5 @@
+import { RecordTasksService } from '../tasks/record-tasks.service.js';
+import { recordIds } from '../common/bulk.js';
 import {
   Body,
   Controller,
@@ -17,7 +19,7 @@ import { found } from '../common/db-helpers.js';
 @Controller('contacts')
 @UseGuards(AuthGuard)
 export class ContactsController {
-  constructor(private contacts: ContactsService) {}
+  constructor(private contacts: ContactsService, private recordTasks: RecordTasksService) {}
 
   @Get()
   async list(
@@ -41,6 +43,13 @@ export class ContactsController {
   }
 
   /** Hand over or delete the ticked people, or everyone a filter matches (CRM-34). */
+  /** One task per selected contact (CRM-34), linked to it. */
+  @Post('bulk-task')
+  async bulkTask(@NestRequest() req: any, @Body() body: any) {
+    const ctx = { tenantId: req.tenantId, userId: req.userId };
+    return this.recordTasks.create(ctx, 'contact', await recordIds(body ?? {}, (f) => this.contacts.idsMatching(ctx, f)), body ?? {});
+  }
+
   @Post('bulk')
   async bulk(@NestRequest() req: any, @Body() body: any) {
     return this.contacts.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});

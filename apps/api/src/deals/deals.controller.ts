@@ -1,3 +1,5 @@
+import { RecordTasksService } from '../tasks/record-tasks.service.js';
+import { recordIds } from '../common/bulk.js';
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { DealsService } from './deals.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
@@ -11,7 +13,7 @@ const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userI
 @Controller('deals')
 @UseGuards(AuthGuard)
 export class DealsController {
-  constructor(private deals: DealsService, private db: DatabaseService) {}
+  constructor(private deals: DealsService, private db: DatabaseService, private recordTasks: RecordTasksService) {}
 
   /** One filtered, sorted page of deals with the chips' counts (CRM-34). */
   @Get()
@@ -84,6 +86,13 @@ export class DealsController {
   @Get('pipeline/:pipelineId')
   async getDealsByPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Query('status') status?: string, @Query('repeat') repeat?: string) {
     return this.deals.getDealsByPipeline(req.tenantId, pipelineId, ['open', 'won', 'lost', 'all'].includes(status ?? '') ? status : 'open', repeat);
+  }
+
+  /** One task per selected deal (CRM-34), linked to it. */
+  @Post('bulk-task')
+  async bulkTask(@NestRequest() req: any, @Body() body: any) {
+    const ctx = { tenantId: req.tenantId, userId: req.userId };
+    return this.recordTasks.create(ctx, 'deal', await recordIds(body ?? {}, (f) => this.deals.idsMatching(ctx, f)), body ?? {});
   }
 
   @Post('bulk')

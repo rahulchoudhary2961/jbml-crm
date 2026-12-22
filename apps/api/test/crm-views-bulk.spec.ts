@@ -6,6 +6,10 @@ import { DealsService } from '../src/deals/deals.service.js';
 import { LeadStagesService } from '../src/leads/lead-stages.service.js';
 import { LeadsService } from '../src/leads/leads.service.js';
 import { LeadConversionService } from '../src/leads/lead-conversion.service.js';
+import { ContactsService } from '../src/contacts/contacts.service.js';
+import { TasksService } from '../src/tasks/tasks.service.js';
+import { PeopleService } from '../src/tasks/people.service.js';
+import { RecordTasksService } from '../src/tasks/record-tasks.service.js';
 
 /**
  * CRM-03 (saved views per person, bulk actions on 500 records in under 10 seconds) and
@@ -21,6 +25,8 @@ describe('Saved views and bulk actions', () => {
   let deals: DealsService;
   let leads: LeadsService;
   let conversion: LeadConversionService;
+  let contacts: ContactsService;
+  let recordTasks: RecordTasksService;
   let tenantA: string, tenantB: string, ann: string, ajay: string, bea: string;
   let pipeline: string, stageNew: string, stageProposal: string, otherPipelineStage: string;
   const stamp = Date.now();
@@ -54,6 +60,8 @@ describe('Saved views and bulk actions', () => {
     deals = new DealsService(db, notifications);
     leads = new LeadsService(db, { assignLead: vi.fn(), assignUnowned: vi.fn() } as any, notifications, new LeadStagesService(db));
     conversion = new LeadConversionService(db, notifications);
+    contacts = new ContactsService(db);
+    recordTasks = new RecordTasksService(db, new TasksService(db, new PeopleService(db), notifications));
   });
 
   afterAll(async () => {
@@ -152,6 +160,51 @@ describe('Saved views and bulk actions', () => {
     const r = await leads.bulk(tenantA, { ids, action: 'assign', owner_id: ajay }, ann);
     expect(Date.now() - t0).toBeLessThan(10000);
     expect(r.updated).toBe(500);
+  });
+
+  it('makes records visible to everyone or not, only those the person may change, and never another company’s', async () => {
+    // Ajay may read and edit what is "shared": his own, and anything visible to everyone.
+    const role = (await admin.query(`INSERT INTO crm_roles (tenant_id, name) VALUES ($1, 'Sharer') RETURNING id`, [tenantA])).rows[0].id;
+    await admin.query(
+      `INSERT INTO crm_role_permissions (role_id, tenant_id, entity, action, level)
+       SELECT $1, $2, e, a, 'shared' FROM unnest(ARRAY['lead', 'contact']) e, unnest(ARRAY['read', 'edit']) a`,
+      [role, tenantA]
+    );
+    await admin.query(`INSERT INTO crm_role_members (tenant_id, role_id, user_id) VALUES ($1, $2, $3)`, [tenantA, role, ajay]);
+    const lead = (await admin.query(`INSERT INTO leads (tenant_id, name, owner_id) VALUES ($1, 'Seen by all', $2) RETURNING id`, [tenantA, ann])).rows[0].id;
+    const contact = (await admin.query(`INSERT INTO contacts (tenant_id, first_name, owner_id) VALUES ($1, 'Shared person', $2) RETURNING id`, [tenantA, ann])).rows[0].id;
+    const visible = async (table: 'leads' | 'contacts', id: string) => (await admin.query(`SELECT visible_to_all FROM ${table} WHERE id = $1`, [id])).rows[0].visible_to_all;
+    const asAjay = { tenantId: tenantA, userId: ajay };
+
+    // Another company changes nothing.
+    expect((await leads.bulk(tenantB, { ids: [lead], action: 'visibility', visible_to_all: false }, bea)).updated).toBe(0);
+    expect((await contacts.bulk({ tenantId: tenantB, userId: bea }, { ids: [contact], action: 'visibility', visible_to_all: false })).updated).toBe(0);
+    expect(await visible('leads', lead)).toBe(true);
+    expect(await visible('contacts', contact)).toBe(true);
+    await expect(leads.bulk(tenantA, { ids: [lead], action: 'visibility' }, ann)).rejects.toThrow(/yes or no/);
+
+    // Hiding takes them out of Ajay's own reach, which is allowed; after that he cannot bring them back.
+    expect((await leads.bulk(tenantA, { ids: [lead], action: 'visibility', visible_to_all: false }, ajay)).updated).toBe(1);
+    expect((await contacts.bulk(asAjay, { ids: [contact], action: 'visibility', visible_to_all: false })).updated).toBe(1);
+    expect(await visible('leads', lead)).toBe(false);
+    expect((await leads.bulk(tenantA, { ids: [lead], action: 'visibility', visible_to_all: true }, ajay)).updated).toBe(0);
+    expect((await contacts.bulk(asAjay, { ids: [contact], action: 'visibility', visible_to_all: true })).updated).toBe(0);
+    expect((await leads.bulk(tenantA, { ids: [lead], action: 'visibility', visible_to_all: true }, ann)).updated).toBe(1);
+
+    const deal = (await admin.query(`SELECT id FROM deals WHERE tenant_id = $1 LIMIT 1`, [tenantA])).rows[0].id;
+    expect((await deals.bulk(A(), { ids: [deal], action: 'visibility', visible_to_all: false })).updated).toBe(1);
+    expect((await deals.bulk({ tenantId: tenantB, userId: bea }, { ids: [deal], action: 'visibility', visible_to_all: true })).updated).toBe(0);
+  });
+
+  it('creates one task per selected deal or contact, and none for another company’s', async () => {
+    const ids = (await admin.query(`SELECT id FROM deals WHERE tenant_id = $1 ORDER BY name LIMIT 2`, [tenantA])).rows.map((r) => r.id);
+    const r = await recordTasks.create(A(), 'deal', ids, { title: 'Send brochure' });
+    expect(r.created).toBe(2);
+    const made = (await admin.query(`SELECT related_type, title, responsible_id FROM tasks WHERE tenant_id = $1 AND related_id = ANY($2::uuid[])`, [tenantA, ids])).rows;
+    expect(made).toHaveLength(2);
+    expect(made[0].title).toMatch(/^Send brochure: /);
+    expect((await recordTasks.create({ tenantId: tenantB, userId: bea }, 'deal', ids, { title: 'Peek' })).created).toBe(0);
+    await expect(recordTasks.create(A(), 'deal', ids, { title: '  ' })).rejects.toThrow(/title/);
   });
 
   it('another company cannot act on these deals in bulk', async () => {

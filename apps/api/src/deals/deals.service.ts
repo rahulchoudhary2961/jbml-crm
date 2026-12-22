@@ -653,12 +653,13 @@ export class DealsService {
    * Every change is still logged per deal (CRM-06). Deals a stage would reject are skipped
    * and named, never half-moved.
    */
-  async bulk(ctx: Ctx, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string; status?: string; lost_reason?: string }) {
+  async bulk(ctx: Ctx, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string; status?: string; lost_reason?: string; visible_to_all?: unknown }) {
     // Ticked rows, or every deal matching the list's filters ("all 1,200 matching").
     const ids = body?.filter && typeof body.filter === 'object' ? await this.idsMatching(ctx, body.filter) : Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
     if (ids.length === 0) throw new BadRequestException('Select at least one deal');
     if (ids.length > 5000) throw new BadRequestException('Select at most 5,000 deals at a time');
-    if (!['assign', 'stage', 'status', 'delete'].includes(body.action ?? '')) throw new BadRequestException('action must be assign, stage, status or delete');
+    if (!['assign', 'stage', 'status', 'visibility', 'delete'].includes(body.action ?? '')) throw new BadRequestException('action must be assign, stage, status, visibility or delete');
+    if (body.action === 'visibility' && typeof body.visible_to_all !== 'boolean') throw new BadRequestException('Visible to everyone must be yes or no');
 
     return this.db.transaction(async (client) => {
       const logMany = async (type: string, rows: { id: string; old: unknown }[], newValue: unknown, text: string | null = null) => {
@@ -682,6 +683,12 @@ export class DealsService {
       if (body.action === 'delete') {
         const moved = await moveToBin(client, 'deals', deals.map((d) => d.id), ctx.userId);
         return { updated: moved.length, skipped };
+      }
+
+      if (body.action === 'visibility') {
+        // The deals were locked above under the person's scope; hiding them can take them out of it.
+        const done = await withCompanyWide(client, () => client.query(`UPDATE deals SET visible_to_all = $2, updated_at = now() WHERE id = ANY($1::uuid[]) AND visible_to_all <> $2 RETURNING id`, [deals.map((d) => d.id), body.visible_to_all]));
+        return { updated: done.rows.length, skipped };
       }
 
       if (body.action === 'assign') {

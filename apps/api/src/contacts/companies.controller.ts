@@ -1,3 +1,5 @@
+import { RecordTasksService } from '../tasks/record-tasks.service.js';
+import { recordIds } from '../common/bulk.js';
 import {
   Body,
   Controller,
@@ -17,7 +19,7 @@ import { found } from '../common/db-helpers.js';
 @Controller('companies')
 @UseGuards(AuthGuard)
 export class CompaniesController {
-  constructor(private companies: CompaniesService) {}
+  constructor(private companies: CompaniesService, private recordTasks: RecordTasksService) {}
 
   /** One filtered, sorted page of companies with the real total (CRM-34). */
   @Get('list')
@@ -27,6 +29,13 @@ export class CompaniesController {
   }
 
   /** Hand over or delete the ticked companies, or every one a filter matches (CRM-34). */
+  /** One task per selected company (CRM-34), linked to it. */
+  @Post('bulk-task')
+  async bulkTask(@NestRequest() req: any, @Body() body: any) {
+    const ctx = { tenantId: req.tenantId, userId: req.userId };
+    return this.recordTasks.create(ctx, 'company', await recordIds(body ?? {}, (f) => this.companies.idsMatching(ctx, f)), body ?? {});
+  }
+
   @Post('bulk')
   async bulk(@NestRequest() req: any, @Body() body: any) {
     return this.companies.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});

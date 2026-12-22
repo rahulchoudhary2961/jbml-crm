@@ -7,7 +7,7 @@ import { Pool, type PoolClient } from 'pg';
  */
 const appUrl = process.env.TEST_APP_URL ?? 'postgresql://crm_app:crm_app_password@localhost:5433/jbml_crm';
 const adminUrl = (() => {
-  const u = new URL(process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
+  const u = new URL(process.env.TEST_ADMIN_URL || process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm');
   u.username = 'postgres';
   u.password = 'postgres';
   return u.toString();

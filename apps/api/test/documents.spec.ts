@@ -116,7 +116,8 @@ describe('Documents from templates', () => {
 
   beforeAll(async () => {
     process.env.DATABASE_URL = appUrl;
-    admin = new Pool({ connectionString: adminUrl, max: 1 });
+    // The connection must not be dropped when idle: a new one would not have app.system set.
+    admin = new Pool({ connectionString: adminUrl, max: 1, idleTimeoutMillis: 0 });
     await admin.query(`SELECT set_config('app.system', 'on', false)`);
     [tenant, other] = (await admin.query(`INSERT INTO tenants (name, state, gstin, upi_id) VALUES ('Docs A', '27', '27AAPFU0939F1ZV', 'docs@okbank'), ('Docs B', '27', null, null) RETURNING id`)).rows.map((r) => r.id);
     [ann, raj, zed] = (await admin.query(`INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'Ann'), ($2, 'x', 'Raj'), ($3, 'x', 'Zed') RETURNING id`, ['ann', 'raj', 'zed'].map((n) => `${n}.docs${stamp}@example.com`))).rows.map((r) => r.id);
