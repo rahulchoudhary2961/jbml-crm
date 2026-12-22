@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 
-export type FormEntity = 'lead' | 'deal' | 'contact' | 'company';
+/** A kind of record, or a company's own record type as 'type:<id>' (CRM-47). */
+export type FormEntity = 'lead' | 'deal' | 'contact' | 'company' | `type:${string}`;
 export interface LayoutSection {
   id: string;
   title: string;
@@ -43,6 +44,11 @@ export const FIELD_LABELS: Record<FormEntity, Record<string, string>> = {
     source: 'Source', deal_type: 'Deal type', owner: 'Owner', description: 'Description',
   },
 };
+
+/** The standard fields of an item of a company's own record type (CRM-47). */
+export const ITEM_FIELD_LABELS: Record<string, string> = { title: 'Title', stage: 'Stage', owner: 'Owner', amount: 'Amount', visible_to_all: 'Visible to everyone' };
+/** The standard fields of a form by key, for a kind of record or a record type. */
+export const fieldLabels = (entity: FormEntity): Record<string, string> => (entity.startsWith('type:') ? ITEM_FIELD_LABELS : FIELD_LABELS[entity]);
 
 // One request per kind of record and pipeline, shared by every form on the page; refreshFormLayout() reloads after a save.
 const cache = new Map<string, LayoutAnswer>();

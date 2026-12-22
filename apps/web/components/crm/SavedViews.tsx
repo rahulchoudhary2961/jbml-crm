@@ -5,7 +5,7 @@ import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 
-export type ViewEntity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices';
+export type ViewEntity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `type:${string}`;
 export type ViewLayout = 'list' | 'board' | 'activities' | 'calendar';
 export interface ViewState {
   filters: Record<string, string>;

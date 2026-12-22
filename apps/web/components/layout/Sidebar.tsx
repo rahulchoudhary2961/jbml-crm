@@ -7,7 +7,8 @@ import { useMe } from '@/lib/session';
 import { useLive } from '@/lib/live';
 import { useCrmMode } from '@/lib/crm-mode';
 import { cn } from '@/components/ui/cn';
-import { navGroups, type NavItem } from './nav';
+import { ICONS, useRecordTypes } from '@/lib/record-types';
+import { navGroups, type NavGroup, type NavItem } from './nav';
 
 /**
  * Left sidebar from the Figma screens: 232px, #F8F8F8, current page #E8E8E8.
@@ -70,14 +71,17 @@ function ActiveNavList() {
   const live = useLive();
   // Without leads (CRM-38) the Leads page is not offered; the leads stay stored and return when the company switches back.
   const mode = useCrmMode();
+  // The company's own record types (CRM-47) the person may read, as a group after CRM.
+  const types = useRecordTypes();
+  const extra: NavGroup[] = types?.length ? [{ title: 'Record types', items: types.map((t) => ({ label: t.name, href: `/records/${t.id}`, icon: ICONS[t.icon] ?? ICONS.file, built: true })) }] : [];
   // Real counts only: unread chats on Messenger.
-  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats }} hidden={mode === 'simple' ? ['/leads'] : []} />;
+  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats }} hidden={mode === 'simple' ? ['/leads'] : []} extra={extra} />;
 }
 
-function NavList({ pathname, badges = {}, hidden = [] }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[] }) {
+function NavList({ pathname, badges = {}, hidden = [], extra = [] }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[]; extra?: NavGroup[] }) {
   return (
     <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
-      {navGroups.map((group) => (
+      {navGroups.flatMap((g) => (g.title === 'CRM' ? [g, ...extra] : [g])).map((group) => (
         <div key={group.title} className="mt-2">
           <h2 className="hidden px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-500 lg:block">
             {group.title}

@@ -8,7 +8,7 @@ import { rupees } from '@/lib/deals';
 import { formatDateTime } from '@/lib/tasks';
 import { ErrorState } from '@/app/(workspace)/tasks/task-ui';
 
-export type TimelineParent = 'contact' | 'company' | 'invoice';
+export type TimelineParent = 'contact' | 'company' | 'invoice' | 'item';
 interface Line {
   id: string;
   kind: string;

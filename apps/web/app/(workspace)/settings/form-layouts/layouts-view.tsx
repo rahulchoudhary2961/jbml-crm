@@ -1,12 +1,14 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import type { CustomField } from '@/lib/custom-fields';
-import { FIELD_LABELS, FORM_ENTITY_LABEL, refreshFormLayouts, type FormEntity, type Layout, type LayoutAnswer, type LayoutSection } from '@/lib/form-layouts';
+import { typeEntity, useRecordTypes } from '@/lib/record-types';
+import { fieldLabels, FORM_ENTITY_LABEL, refreshFormLayouts, type FormEntity, type Layout, type LayoutAnswer, type LayoutSection } from '@/lib/form-layouts';
 import { isAdmin, useMe } from '@/lib/session';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
@@ -23,10 +25,20 @@ type Working = Layout;
  * need, and put them in the order people work. An admin sets the company's layout (for deals, per pipeline); when the company
  * allows it, everyone can arrange their own. A record's name always shows.
  */
-export function LayoutsView() {
+/** The editor opened on ?entity= (for example a record type from its settings, CRM-47). */
+export function LayoutsViewFromUrl() {
+  const params = useSearchParams();
+  return <LayoutsView initialEntity={params.get('entity') ?? undefined} />;
+}
+
+export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) {
   const me = useMe();
   const admin = isAdmin(me);
-  const [entity, setEntity] = useState<FormEntity>('lead');
+  // The company's own record types (CRM-47) have forms too.
+  const recordTypes = useRecordTypes();
+  const kinds: FormEntity[] = [...ENTITIES, ...(recordTypes ?? []).map((t) => typeEntity(t.id))];
+  const kindLabel = (e: FormEntity) => FORM_ENTITY_LABEL[e as keyof typeof FORM_ENTITY_LABEL] ?? recordTypes?.find((t) => typeEntity(t.id) === e)?.name ?? 'Record type';
+  const [entity, setEntity] = useState<FormEntity>((initialEntity as FormEntity | undefined) ?? 'lead');
   const [pipelines, setPipelines] = useState<{ id: string; name: string }[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [scope, setScope] = useState<'standard' | 'me'>('standard');
@@ -89,7 +101,7 @@ export function LayoutsView() {
     if (me) load();
   }, [load, me]);
 
-  const label = useCallback((k: string) => FIELD_LABELS[entity][k] ?? custom.find((f) => f.code === k)?.label ?? k, [entity, custom]);
+  const label = useCallback((k: string) => fieldLabels(entity)[k] ?? custom.find((f) => f.code === k)?.label ?? k, [entity, custom]);
   const locked = useMemo(() => new Set(answer?.fields.locked ?? []), [answer]);
   const alwaysShown = useMemo(() => new Set([...locked, ...custom.filter((f) => f.required_stages.includes('*')).map((f) => f.code)]), [locked, custom]);
 
@@ -191,7 +203,7 @@ export function LayoutsView() {
       ) : (
         <>
           <nav aria-label="Form" className="flex flex-wrap gap-1 border-b border-line">
-            {ENTITIES.map((e) => (
+            {kinds.map((e) => (
               <button
                 key={e}
                 type="button"
@@ -203,7 +215,7 @@ export function LayoutsView() {
                 }}
                 className={cn('-mb-px border-b-2 px-3 py-2 text-base', e === entity ? 'border-ink font-medium' : 'border-transparent text-ink-500 hover:text-ink')}
               >
-                {FORM_ENTITY_LABEL[e]}
+                {kindLabel(e)}
               </button>
             ))}
           </nav>
@@ -243,7 +255,7 @@ export function LayoutsView() {
             {admin && scope === 'standard' && (
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={answer.allow_personal} onChange={(e) => void allow(e.target.checked)} />
-                People can arrange their own {FORM_ENTITY_LABEL[entity].toLowerCase()} form
+                People can arrange their own {kindLabel(entity).toLowerCase()} form
               </label>
             )}
           </div>
