@@ -8,6 +8,9 @@ export function parseCsv(text: string): string[][] {
   let field = '';
   let quoted = false;
   const src = text.replace(/^﻿/, '');
+  // Excel separates with commas, semicolons or tabs, by the computer's region: whichever the first line uses. The others are plain text.
+  const first = (/^(?:"(?:[^"]|"")*"|[^"\r\n])*/.exec(src)?.[0] ?? '').replace(/"(?:[^"]|"")*"/g, '');
+  const separator = [',', ';', '\t'].reduce((best, c) => (first.split(c).length > first.split(best).length ? c : best), ',');
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (quoted) {
@@ -21,7 +24,7 @@ export function parseCsv(text: string): string[][] {
       }
     } else if (ch === '"') {
       quoted = true;
-    } else if (ch === ',' || ch === ';' || ch === '\t') {
+    } else if (ch === separator) {
       row.push(field);
       field = '';
     } else if (ch === '\n' || ch === '\r') {
@@ -42,7 +45,7 @@ export function parseCsv(text: string): string[][] {
 /** Turns rows into objects using the header row; headers are matched by the aliases given. */
 export function rowsToObjects<K extends string>(rows: string[][], aliases: Record<K, string[]>) {
   const [header = [], ...body] = rows;
-  const norm = (h: string) => h.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const norm = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
   const index = {} as Record<K, number>;
   const missing: K[] = [];
   for (const key of Object.keys(aliases) as K[]) {

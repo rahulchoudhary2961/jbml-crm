@@ -1,15 +1,19 @@
 import './load-env.js';
 import { HttpAdapterHost, NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule, ObserveInstrument } from './app.module.js';
+import { useBodyLimits } from './common/body-limits.js';
 import { PgExceptionFilter } from './common/pg-exception.filter.js';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     instrument: ObserveInstrument,
   });
 
   // Database errors caused by bad input become 4xx instead of 500.
   app.useGlobalFilters(new PgExceptionFilter(app.get(HttpAdapterHost).httpAdapter));
+
+  useBodyLimits(app);
 
   // Enable CORS for the web app
   app.enableCors({

@@ -8,6 +8,7 @@ import { cn } from '@/components/ui/cn';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { NewItemDialog } from '@/components/crm/ItemForm';
+import { ItemImport } from '@/components/crm/ItemImport';
 import { SavedViewsBar, type ColumnSpec, type SavedView, type ViewState } from '@/components/crm/SavedViews';
 import { stageTone } from '@/components/crm/StageColor';
 import { api, ApiError } from '@/lib/api';
@@ -74,6 +75,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [allMatching, setAllMatching] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
   const [dragging, setDragging] = useState<string | null>(null);
@@ -223,6 +225,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
   }
   if (!type) return <ListSkeleton />;
   const canAdd = type.levels.add !== 'none';
+  const canImport = type.levels.import !== 'none';
   const canExport = type.levels.export !== 'none';
   const canDelete = type.levels.delete !== 'none';
   const nothingAtAll = !filtered && ((layout === 'list' && list?.total === 0) || (layout === 'board' && board?.every((c) => c.total === 0)));
@@ -252,6 +255,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
             </button>
           ))}
         </div>
+        {canImport && <Button onClick={() => setImporting(true)}>Import</Button>}
         {canExport && (
           <Button onClick={exportFile} disabled={busy}>
             Export
@@ -323,7 +327,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
       ) : (layout === 'list' && !list) || (layout === 'board' && !board) ? (
         <ListSkeleton inner />
       ) : nothingAtAll ? (
-        <StateBox title={`No ${type.name.toLowerCase()} yet`} action={canAdd ? <Button variant="primary" onClick={() => setCreating(true)}>Add the first one</Button> : undefined}>
+        <StateBox title={`No ${type.name.toLowerCase()} yet`} action={canAdd || canImport ? <div className="flex justify-center gap-2">{canAdd && <Button variant="primary" onClick={() => setCreating(true)}>Add the first one</Button>}{canImport && <Button onClick={() => setImporting(true)}>Import from Excel</Button>}</div> : undefined}>
           {canAdd ? 'Items you add show here and on the board, by stage.' : 'Nothing here yet that your role lets you see.'}
         </StateBox>
       ) : layout === 'list' && list && list.items.length === 0 ? (
@@ -479,6 +483,17 @@ export function RecordsView({ typeId }: { typeId: string }) {
         </div>
       ) : null}
 
+      {importing && (
+        <ItemImport
+          type={type}
+          fields={fields ?? []}
+          onClose={() => setImporting(false)}
+          onAdded={(text) => {
+            setNotice(text);
+            void load();
+          }}
+        />
+      )}
       {creating && (
         <NewItemDialog
           type={type}

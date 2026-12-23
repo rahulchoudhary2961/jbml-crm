@@ -62,6 +62,20 @@ export function requiredLabels(defs: FieldDef[], custom: Record<string, unknown>
     .map((d) => d.label);
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** A date as people in India write it in a sheet: 31-12-2026, 31/12/26, 31 Dec 2026, 31-Dec-26, with a time after it or not. */
+export function writtenDate(s: string): { date: string; time: string | null } | null {
+  const m = /^(\d{1,2})[-/. ](\d{1,2}|[A-Za-z]{3,9})[-/. ](\d{4}|\d{2})(?:,? +(\d{1,2}):(\d{2})(?::\d{2})?(?: *IST)?)?$/.exec(s.trim());
+  if (!m) return null;
+  const month = /^\d/.test(m[2]) ? Number(m[2]) : MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1;
+  if (!month) return null;
+  const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+  const date = `${year}-${String(month).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  // 31 Feb is not a date.
+  if (Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return null;
+  return { date, time: m[4] ? `${m[4].padStart(2, '0')}:${m[5]}` : null };
+}
+
 /**
  * Custom fields (ADM-13): defining them, checking what is saved in them, and hiding the ones a person
  * may not see. Values are stored in each record's `custom` column by field code.
@@ -417,14 +431,15 @@ export class CustomFieldsService {
       }
       case 'date': {
         let s = asText(raw, def.label, 40);
-        const dmy = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
-        if (lenient && dmy) s = `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+        if (lenient) s = writtenDate(s)?.date ?? s;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(s)) || new Date(s).toISOString().slice(0, 10) !== s) throw bad('enter a date like 2026-12-31');
         return s;
       }
       case 'datetime': {
         const s = asText(raw, def.label, 60);
-        const t = Date.parse(s);
+        // A sheet's date and time is Indian time, as the export writes it.
+        const w = lenient ? writtenDate(s) : null;
+        const t = Date.parse(w ? `${w.date}T${w.time ?? '00:00'}:00+05:30` : s);
         if (Number.isNaN(t)) throw bad('enter a date and time');
         return new Date(t).toISOString();
       }

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { canEditSql, lockInScope, refuseEdit, withCompanyWide } from '../common/access.js';
 import { MAX_BULK } from '../common/bulk.js';
@@ -20,6 +20,7 @@ const LINK_COL: Record<LinkKind, string> = { contact: 'contact_id', company: 'co
 const LINK_TABLE: Record<LinkKind, string> = { contact: 'contacts', company: 'companies', deal: 'deals', item: 'crm_items' };
 const MAX_LINKS = 100;
 export const EXPORT_CAP = 20_000;
+export const MAX_IMPORT = 5000;
 
 /** The columns a list can be sorted by. */
 const SORTS: Record<string, string> = {
@@ -541,6 +542,86 @@ export class ItemsService {
     }, ctx);
   }
 
+  // ---------------------------------------------------------------- import
+
+  /**
+   * Adds items from a sheet (CRM-47): title, stage by name, owner by name or email, amount in rupees, and the type's custom fields as
+   * people write them. Each row is checked like an item typed on the form, fields required at its stage too; one that cannot go in is
+   * named with the reason and the rest go in. Needs the type's own "import" right.
+   */
+  async importRows(ctx: ItemCtx & { userId: string }, typeId: string, body: { rows?: unknown; skip_existing?: unknown }) {
+    const type = await this.types.get(ctx, typeId);
+    if (type.levels.import === 'none') throw new ForbiddenException(`You do not have permission to import ${type.name.toLowerCase()}`);
+    const rows = Array.isArray(body?.rows) ? (body.rows as Record<string, unknown>[]) : [];
+    if (!rows.length) throw new BadRequestException('The file has no rows');
+    if (rows.length > MAX_IMPORT) throw new BadRequestException(`Import at most ${MAX_IMPORT.toLocaleString('en-IN')} rows at a time`);
+    const cell = (v: unknown) => (v === null || v === undefined ? '' : String(v as string).trim());
+
+    return this.db.transaction(async (client) => {
+      const defs = await this.cf.defs(ctx.tenantId, this.entity(typeId), client);
+      const people = (await client.query(`SELECT id, COALESCE(full_name, '') AS name, email FROM tenant_members() WHERE status = 'active'`)).rows;
+      const findOwner = (text: string): string => {
+        const t = text.toLowerCase();
+        const by = people.filter((p) => p.email.toLowerCase() === t);
+        const found = by.length ? by : people.filter((p) => p.name.trim().toLowerCase() === t);
+        if (!found.length) throw new BadRequestException(`Owner: nobody active in your company is called “${text}”`);
+        if (found.length > 1) throw new BadRequestException(`Owner: ${found.length} people are called “${text}”. Use their email`);
+        return found[0].id;
+      };
+      // The same person or choice is looked up once, not once for every row.
+      const seen = new Map<string, Promise<{ rows: any[] }>>();
+      const q: Q = {
+        query: (sql, params) => {
+          const key = JSON.stringify([sql, params]);
+          if (!seen.has(key)) seen.set(key, client.query(sql, params));
+          return seen.get(key)!;
+        },
+      };
+
+      const errors: { row: number; message: string }[] = [];
+      const good: { row: number; title: string; stage: string; owner: string | null; custom: string; amount: number | null }[] = [];
+      for (const [i, r] of rows.entries()) {
+        const row = i + 2;
+        try {
+          const title = this.cleanTitle(cell(r?.title));
+          const stageText = cell(r?.stage);
+          const stage = stageText ? type.stages.find((s) => s.name.toLowerCase() === stageText.toLowerCase()) : type.stages[0];
+          if (!stage) throw new BadRequestException(`There is no stage called “${stageText}”`);
+          const ownerText = cell(r?.owner);
+          const amountText = cell(r?.amount).replace(/^(₹|rs\.?|inr)\s*/i, '').replace(/[,\s]/g, '');
+          if (amountText && !/^\d+(\.\d+)?$/.test(amountText)) throw new BadRequestException('Amount: enter an amount in rupees');
+          const { custom } = await this.cf.clean(ctx, this.entity(typeId), r?.custom ?? {}, { lenient: true, enforce: true, stageKey: stage.id, q, defs });
+          good.push({ row, title, stage: stage.id, owner: ownerText ? findOwner(ownerText) : ctx.userId, custom: JSON.stringify(custom), amount: amountText ? this.cleanAmount(Math.round(Number(amountText) * 100)) : null });
+        } catch (err) {
+          if (!(err instanceof HttpException)) throw err;
+          errors.push({ row, message: err.message });
+        }
+      }
+
+      // The same sheet brought in twice: a row whose title the person already has here is left out, unless they say otherwise.
+      const skipped: { row: number; title: string }[] = [];
+      let add = good;
+      if (body?.skip_existing !== false && good.length) {
+        const have = new Set((await client.query(`SELECT DISTINCT lower(title) AS t FROM crm_items WHERE record_type_id = $1 AND lower(title) = ANY($2::text[])`, [typeId, good.map((g) => g.title.toLowerCase())])).rows.map((x) => x.t as string));
+        add = good.filter((g) => !have.has(g.title.toLowerCase()));
+        skipped.push(...good.filter((g) => have.has(g.title.toLowerCase())).map((g) => ({ row: g.row, title: g.title })));
+      }
+      // Written company-wide: the sheet may give items to people whose items this person cannot see.
+      await withCompanyWide(client, async () => {
+        for (let i = 0; i < add.length; i += 500) {
+          const part = add.slice(i, i + 500);
+          await client.query(
+            `INSERT INTO crm_items (tenant_id, record_type_id, title, stage_id, owner_id, visible_to_all, custom, amount_in_paise)
+             SELECT $1, $2, t.title, t.stage, t.owner, true, t.custom::jsonb, t.amount
+               FROM unnest($3::text[], $4::uuid[], $5::uuid[], $6::text[], $7::bigint[]) WITH ORDINALITY AS t(title, stage, owner, custom, amount, n) ORDER BY t.n`,
+            [ctx.tenantId, typeId, part.map((p) => p.title), part.map((p) => p.stage), part.map((p) => p.owner), part.map((p) => p.custom), part.map((p) => p.amount)]
+          );
+        }
+      });
+      return { created: add.length, skipped, errors };
+    }, ctx);
+  }
+
   // ---------------------------------------------------------------- export
 
   /** The type's list as a CSV file: the list's own filters, the person's reach, the type's export right, and the fields they may see. */
@@ -567,8 +648,9 @@ export class ItemsService {
         case 'money':
           return rupees(v);
         case 'date':
-        case 'datetime':
           return day(v);
+        case 'datetime':
+          return `${day(v)} ${new Date(new Date(v as string).getTime() + 5.5 * 3600_000).toISOString().slice(11, 16)}`;
         case 'boolean':
           return v ? 'Yes' : 'No';
         case 'list':
@@ -581,10 +663,12 @@ export class ItemsService {
           return String(v);
       }
     };
-    const header = ['Title', 'Stage', 'Owner', ...(type.has_products ? ['Amount (₹)'] : []), 'Created', 'Changed', 'Added by', 'Changed by', ...defs.filter((d) => d.type !== 'record').map((d) => d.label)];
+    // An amount can be typed on an item of any type.
+    const amounts = type.has_products || kept.some((r) => r.amount_in_paise !== null);
+    const header = ['Title', 'Stage', 'Owner', ...(amounts ? ['Amount (₹)'] : []), 'Created', 'Changed', 'Added by', 'Changed by', ...defs.filter((d) => d.type !== 'record').map((d) => d.label)];
     const csv = csvText(
       header,
-      kept.map((r) => [r.title, r.stage_name, who(r.owner_id), ...(type.has_products ? [rupees(r.amount_in_paise)] : []), day(r.created_at), day(r.updated_at), who(r.created_by), who(r.updated_by), ...defs.filter((d) => d.type !== 'record').map((d) => value(d, r))])
+      kept.map((r) => [r.title, r.stage_name, who(r.owner_id), ...(amounts ? [rupees(r.amount_in_paise)] : []), day(r.created_at), day(r.updated_at), who(r.created_by), who(r.updated_by), ...defs.filter((d) => d.type !== 'record').map((d) => value(d, r))])
     );
     const slug = type.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'items';
     return { filename: `${slug}-${new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10)}.csv`, csv, rows: kept.length, matching: total, truncated: total > EXPORT_CAP };

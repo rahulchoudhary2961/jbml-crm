@@ -98,6 +98,11 @@ export class RecordTypesController {
     return this.items.bulk(ctx(req), id, body ?? {});
   }
 
+  @Post(':id/import')
+  importRows(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.items.importRows(ctx(req), id, body ?? {});
+  }
+
   @Get(':id/export')
   exportCsv(@NestRequest() req: any, @Param('id') id: string, @Query() query: Record<string, string>) {
     return this.items.exportCsv(ctx(req), id, query);
