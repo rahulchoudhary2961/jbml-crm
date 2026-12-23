@@ -136,7 +136,7 @@ export function dueAt(t: Timing, input: TimingInput): { at: Date } | { error: st
     const [date, time] = (t.exact ?? '').split('T');
     at = istToUtc(date, time);
   } else {
-    const raw = input.record[t.field ?? ''];
+    const raw = (t.field ?? '').startsWith('custom.') ? (input.record.custom as Record<string, unknown> | undefined)?.[t.field!.slice(7)] : input.record[t.field ?? ''];
     if (raw === null || raw === undefined || raw === '') return { error: `The record has no ${(t.field ?? 'date').replace(/_/g, ' ')}` };
     const anchor = typeof raw === 'string' && DATE.test(raw) ? istToUtc(raw, '00:00') : new Date(raw as string);
     if (Number.isNaN(anchor.getTime())) return { error: `The record's ${(t.field ?? 'date').replace(/_/g, ' ')} is not a date` };

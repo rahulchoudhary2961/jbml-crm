@@ -1,7 +1,9 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { canEditSql, requireCan, requireRight, hasRight } from '../common/access.js';
-import { FIELDS } from '../automation/catalogue.js';
+import { FIELDS, type FieldDef } from '../automation/catalogue.js';
+import { customFields } from '../automation/custom.js';
+import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { cleanConditions, OPERATORS } from '../automation/conditions.js';
 import { RULES, TRIGGERS } from '../automation/catalogue.js';
 import { WorkflowEngine } from './engine.js';
@@ -30,34 +32,64 @@ function entityOf(v: unknown): WorkflowEntity {
  */
 @Injectable()
 export class WorkflowsService {
-  constructor(private db: DatabaseService, private engine: WorkflowEngine) {}
+  private cf: CustomFieldsService;
+  constructor(private db: DatabaseService, private engine: WorkflowEngine) {
+    this.cf = new CustomFieldsService(db);
+  }
+
+
+  /** The stages a "Stage" condition can compare with, by the value stored on the record. */
+  private async stages(ctx: Ctx): Promise<Partial<Record<WorkflowEntity, { id: string; name: string }[]>>> {
+    const q = async (sql: string) => (await this.db.query(sql, [], ctx)).rows;
+    const [lead, deal, docs] = await Promise.all([
+      q(`SELECT code AS id, name FROM lead_stages ORDER BY position`),
+      q(`SELECT s.id::text AS id, CASE WHEN (SELECT count(*) FROM pipelines) > 1 THEN p.name || ': ' || s.name ELSE s.name END AS name
+            FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id ORDER BY p.is_default DESC, p.name, s.position`),
+      q(`SELECT id::text AS id, name, kind FROM document_stages ORDER BY position`),
+    ]);
+    return { lead, deal, quote: docs.filter((s) => s.kind === 'quote'), invoice: docs.filter((s) => s.kind === 'invoice') };
+  }
 
   // ---- building ----------------------------------------------------------------------------------------------------------
 
   async catalogue(ctx: Ctx) {
-    const people = await this.db.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members() WHERE status = 'active' ORDER BY 2`, [], ctx);
+    const [people, stages, custom] = await Promise.all([
+      this.db.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members() WHERE status = 'active' ORDER BY 2`, [], ctx),
+      this.stages(ctx),
+      this.cf.list(ctx),
+    ]);
     return {
       step_types: STEP_TYPES.map((t) => ({ type: t, label: STEP_LABELS[t] })),
       start_modes: START_MODES,
       entities: WORKFLOW_ENTITIES,
-      fields: Object.fromEntries(WORKFLOW_ENTITIES.map((e) => [e, FIELDS[e]])),
+      fields: Object.fromEntries(WORKFLOW_ENTITIES.map((e) => [e, [...FIELDS[e], ...customFields(custom.fields.filter((d) => d.entity === e), ctx.userId)].map((f) => (f.type === 'stage' ? { ...f, options: stages[e] ?? [] } : f))])),
       operators: OPERATORS,
       rules: [...RULES, ...TRIGGERS].filter((r) => r.kind === 'rule' && r.status === 'ready' && !EXCLUDED_RULE_TYPES.has(r.type)),
       people: people.rows,
     };
   }
 
-  private validate(entity: WorkflowEntity, body: Record<string, unknown>) {
+  private async validate(ctx: Ctx, entity: WorkflowEntity, body: Record<string, unknown>) {
+    // Every custom field, also one kept private from this person: a colleague may have used it here.
+    const fields = [...FIELDS[entity], ...customFields(await this.cf.defs(ctx.tenantId, entity))].map((f) => f.key);
+    try {
+      return this.check(entity, body, fields);
+    } catch (err) {
+      // What the checks refuse is the person's to fix, never a server error.
+      throw err instanceof HttpException ? err : new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private check(entity: WorkflowEntity, body: Record<string, unknown>, fields: string[]) {
     const name = String(body.name ?? '').trim();
     if (!name || name.length > 200) throw new BadRequestException('Give the workflow a name (1-200 characters)');
     const startMode = String(body.start_mode ?? '');
     if (!(START_MODES as readonly string[]).includes(startMode)) throw new BadRequestException('Choose when it starts');
-    const fields = FIELDS[entity].map((f) => f.key);
     const startFields = Array.isArray(body.start_fields) ? body.start_fields.map(String).filter((f) => fields.includes(f)) : [];
     const startConditions = cleanConditions(body.start_conditions, fields);
     const steps = validateSteps(entity, body.steps ?? []);
     for (const s of steps) {
-      if (s.type === 'condition') cleanConditions(s.settings.conditions, fields);
+      if (s.type === 'condition') s.settings = { ...s.settings, conditions: cleanConditions(s.settings.conditions, fields) };
       if (s.type === 'rule') {
         const type = String(s.settings.rule_type ?? '');
         const d = RULES.find((r) => r.type === type && r.status === 'ready' && !EXCLUDED_RULE_TYPES.has(type));
@@ -76,7 +108,7 @@ export class WorkflowsService {
     await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity === 'quote' ? 'quotes' : entity === 'company' ? 'companies' : `${entity}s`}`);
     const count = (await this.db.query(`SELECT count(*)::int AS n FROM workflow_definitions WHERE deleted_at IS NULL`, [], ctx)).rows[0].n;
     if (count >= WORKFLOW_LIMIT) throw new BadRequestException(`A company may build up to ${WORKFLOW_LIMIT} workflows`);
-    const v = this.validate(entity, body);
+    const v = await this.validate(ctx, entity, body);
     const r = await this.db.query(
       `INSERT INTO workflow_definitions (tenant_id, entity, name, description, start_mode, start_fields, start_conditions, steps, variables, run_as, created_by, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING id`,
@@ -90,7 +122,7 @@ export class WorkflowsService {
     await requireRight(this.db, ctx, 'automation', 'build workflows');
     const existing = await this.get(ctx, id);
     const entity = existing.entity as WorkflowEntity;
-    const v = this.validate(entity, body);
+    const v = await this.validate(ctx, entity, body);
     const enabled = body.enabled !== false;
     const r = await this.db.query(
       `UPDATE workflow_definitions SET name = $2, description = $3, start_mode = $4, start_fields = $5, start_conditions = $6, steps = $7,
@@ -144,7 +176,7 @@ export class WorkflowsService {
     const entity = entityOf(body.entity);
     await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity}s`);
     const stripped = this.stripIds(body.steps);
-    const v = this.validate(entity, { ...body, steps: stripped, run_as: null });
+    const v = await this.validate(ctx, entity, { ...body, steps: stripped, run_as: null });
     const r = await this.db.query(
       `INSERT INTO workflow_definitions (tenant_id, entity, name, description, start_mode, start_fields, start_conditions, steps, variables, enabled, created_by, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $10) RETURNING id`,

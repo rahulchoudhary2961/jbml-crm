@@ -320,7 +320,8 @@ export class AutomationExecutors {
     else if (x.entity === 'deal') await this.deals.updateDeal(this.ctx(x), x.recordId, patch);
     else if (x.entity === 'item') await this.items.updateFields(this.ctx(x), x.recordId, patch as { title?: string; custom?: Record<string, unknown> });
     else await this.invoices.updateInvoice(x.tenantId, x.recordId, patch, x.userId);
-    return { message: `Changed ${Object.keys(fields).map((k) => FIELDS[x.entity].find((f) => f.key === k)?.label ?? k).join(', ')}` };
+    const names = new Map((await this.q(x).query(`SELECT code, label FROM custom_fields WHERE code = ANY($1::text[])`, [Object.keys(custom)])).rows.map((r) => [`custom.${r.code}`, r.label as string]));
+    return { message: `Changed ${Object.keys(fields).map((k) => FIELDS[x.entity].find((f) => f.key === k)?.label ?? names.get(k) ?? k).join(', ')}` };
   }
 
   async r_change_observers(x: X): Promise<Outcome> {
@@ -749,7 +750,8 @@ export class AutomationExecutors {
     const title = text(x.s.name || x.record.name, 'The title', 200);
     const owner = await this.person(x, x.s.owner, x.record.owner_id ?? x.userId, 'owner');
     const link = x.s.link_client !== false;
-    const custom = (x.s.fields && typeof x.s.fields === 'object' ? x.s.fields : {}) as Record<string, unknown>;
+    // The picker names custom fields "custom.<code>", as it does everywhere; the title has its own setting.
+    const custom = Object.fromEntries(Object.entries((x.s.fields && typeof x.s.fields === 'object' ? x.s.fields : {}) as Record<string, unknown>).filter(([k]) => k !== 'title').map(([k, v]) => [k.replace(/^custom\./, ''), v]));
     if (x.test) return { message: `Would add the ${type.name.toLowerCase()} “${title}”` };
     const links = link
       ? [...(x.record.contact_id && type.link_contacts ? [{ kind: 'contact', id: x.record.contact_id }] : []), ...(x.record.company_id && type.link_companies ? [{ kind: 'company', id: x.record.company_id }] : [])]
@@ -783,7 +785,7 @@ export class AutomationExecutors {
 
   async r_spa_get(x: X): Promise<Outcome> {
     const type = await this.recordType(x, x.s.record_type);
-    const field = String(x.s.field ?? '').trim();
+    const field = String(x.s.field ?? '').trim().replace(/^custom\./, '');
     if (!field) fail('Choose the field to match');
     const value = String(x.s.value ?? '');
     const col = field === 'title' ? 'i.title' : field === 'owner_id' ? 'i.owner_id' : `i.custom->>'${field.replace(/[^a-z0-9_]/gi, '')}'`;

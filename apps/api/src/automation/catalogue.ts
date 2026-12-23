@@ -16,7 +16,7 @@ const LD: AutoEntity[] = ['lead', 'deal'];
 
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type';
+  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field';
 export type Setting = {
   key: string;
   label: string;
@@ -201,12 +201,13 @@ export const RULES: Def[] = [
     { key: 'link_client', label: 'Link the same client', type: 'bool', default: true },
   ], { returns: ['id'] }),
   R('spa_edit', 'Custom record types', 'Edit SPA item', ALL, [
+    { key: 'record_type', label: 'Record type', type: 'record_type', hint: 'Lists its fields below' },
     { key: 'item_id', label: 'Item', type: 'text', required: true, hint: 'An item made by an earlier rule: {{result.<rule>.id}}' },
     { key: 'fields', label: 'Fields', type: 'fields', required: true },
   ]),
   R('spa_get', 'Custom record types', 'Get SPA item information', ALL, [
     { key: 'record_type', label: 'Record type', type: 'record_type', required: true },
-    { key: 'field', label: 'Where field', type: 'text', required: true },
+    { key: 'field', label: 'Where field', type: 'item_field', required: true },
     { key: 'value', label: 'Equals', type: 'text', required: true },
   ], { returns: ['id', 'name', 'owner_id'], note: 'The first match' }),
   R('spa_delete', 'Custom record types', 'Delete SPA item', ALL, [
@@ -258,10 +259,10 @@ export const CATALOGUE = new Map<string, Def>([...RULES, ...TRIGGERS].map((d) =>
 export const defOf = (kind: 'rule' | 'trigger', type: string) => CATALOGUE.get(`${kind}:${type}`);
 
 /** The record fields rules and triggers can read: conditions, dates for timing, "Modify item". */
-export type FieldDef = { key: string; label: string; type: 'text' | 'number' | 'money' | 'date' | 'datetime' | 'person' | 'stage' | 'select' | 'list' | 'bool'; editable?: boolean };
+export type FieldDef = { key: string; label: string; type: 'text' | 'number' | 'money' | 'date' | 'datetime' | 'person' | 'stage' | 'select' | 'list' | 'bool'; editable?: boolean; options?: { id: string; name: string }[] };
+const choices = (...ids: string[]) => ids.map((id) => ({ id, name: `${id[0].toUpperCase()}${id.slice(1).replace(/_/g, ' ')}` }));
 export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', FieldDef[]> = {
-  // A type's own custom fields are per-type (crm_items.custom), not in this static catalogue; "Modify item" on an item rule only
-  // reaches title, owner and stage here. (A per-type field catalogue is a gap for a later pass — see the handback.)
+  // A type's own custom fields differ per type: automation/custom.ts adds them to these.
   item: [
     { key: 'title', label: 'Title', type: 'text', editable: true },
     { key: 'stage_id', label: 'Stage', type: 'stage' },
@@ -295,13 +296,13 @@ export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', Fiel
     { key: 'source', label: 'Source', type: 'text', editable: true },
     { key: 'deal_type', label: 'Deal type', type: 'text', editable: true },
     { key: 'description', label: 'Description', type: 'text', editable: true },
-    { key: 'status', label: 'Status', type: 'select' },
+    { key: 'status', label: 'Status', type: 'select', options: choices('open', 'won', 'lost') },
     { key: 'owner_id', label: 'Owner', type: 'person' },
     { key: 'created_at', label: 'Created on', type: 'datetime' },
   ],
   quote: [
     { key: 'invoice_number', label: 'Number', type: 'text' },
-    { key: 'status', label: 'Status', type: 'select' },
+    { key: 'status', label: 'Status', type: 'select', options: choices('draft', 'sent', 'viewed', 'accepted', 'rejected') },
     { key: 'total_in_paise', label: 'Total', type: 'money' },
     { key: 'invoice_date', label: 'Date', type: 'date', editable: true },
     { key: 'due_date', label: 'Valid until', type: 'date', editable: true },
@@ -312,8 +313,8 @@ export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', Fiel
   ],
   invoice: [
     { key: 'invoice_number', label: 'Number', type: 'text' },
-    { key: 'status', label: 'Status', type: 'select' },
-    { key: 'payment_status', label: 'Payment', type: 'select' },
+    { key: 'status', label: 'Status', type: 'select', options: choices('draft', 'sent', 'viewed', 'paid', 'overdue', 'cancelled') },
+    { key: 'payment_status', label: 'Payment', type: 'select', options: choices('unpaid', 'partial', 'paid') },
     { key: 'total_in_paise', label: 'Total', type: 'money' },
     { key: 'invoice_date', label: 'Invoice date', type: 'date', editable: true },
     { key: 'due_date', label: 'Due date', type: 'date', editable: true },
@@ -347,4 +348,3 @@ export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', Fiel
   ],
 };
 
-export const dateFields = (entity: AutoEntity) => FIELDS[entity].filter((f) => f.type === 'date' || f.type === 'datetime').map((f) => f.key);

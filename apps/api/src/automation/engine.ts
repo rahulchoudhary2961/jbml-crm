@@ -351,7 +351,7 @@ export class AutomationEngine {
     const s = t.settings ?? {};
     switch (t.type) {
       case 'field_changed': {
-        const want = (Array.isArray(s.fields) ? s.fields : s.fields ? [s.fields] : []).map((f: string) => (String(f).startsWith('custom.') ? 'custom' : String(f)));
+        const want = (Array.isArray(s.fields) ? s.fields : s.fields ? [s.fields] : []).map(String);
         const got = (data.fields ?? []) as string[];
         return want.length === 0 ? got.length > 0 : want.some((f: string) => got.includes(f));
       }

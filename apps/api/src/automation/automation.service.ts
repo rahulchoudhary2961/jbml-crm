@@ -3,8 +3,9 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { canEditSql, hasRight, requireCan, requireRight } from '../common/access.js';
 import { BUILTIN } from '../documents/builtin-templates.js';
-import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
-import { ENTITIES, FIELDS, RULES, TRIGGERS, TRIGGER_COMMON, dateFields, defOf, withDefaults, type AutoEntity } from './catalogue.js';
+import { CustomFieldsService, type AnyEntity } from '../custom-fields/custom-fields.service.js';
+import { customFields, typeFields } from './custom.js';
+import { ENTITIES, FIELDS, RULES, TRIGGERS, TRIGGER_COMMON, defOf, withDefaults, type AutoEntity, type FieldDef } from './catalogue.js';
 import { OPERATORS, cleanConditions, describeConditions, meets, type Conditions } from './conditions.js';
 import { inr } from './values.js';
 import { AutomationEngine, companyTime } from './engine.js';
@@ -43,12 +44,11 @@ export class AutomationService {
     this.cf = new CustomFieldsService(db);
   }
 
-  private async fieldKeys(ctx: Ctx, entity: AutoEntity) {
-    // An item's custom fields are per record type (crm_items.custom), not a flat entity in CustomFieldsService: left out here
-    // for now (a gap noted in the handback), so an item rule only reaches title, owner and stage.
-    if (entity === 'item') return FIELDS.item.map((f) => f.key);
-    const custom = (await this.cf.defs(ctx.tenantId, entity as any)).map((d) => `custom.${d.code}`);
-    return [...FIELDS[entity].map((f) => f.key), ...custom];
+  /** A kind of record's own fields and its custom ones; an item's are those of its record type (CRM-47). `shown` leaves out the
+   * fields kept private from this person (what they may be shown); without it, everything a rule may already use. */
+  private async fieldsOf(ctx: Ctx, entity: AutoEntity, typeId: string | null, shown = false): Promise<FieldDef[]> {
+    const defs = await this.cf.defs(ctx.tenantId, (entity === 'item' ? typeFields(typeId ?? '') : entity) as AnyEntity);
+    return [...FIELDS[entity], ...customFields(defs, shown ? ctx.userId : undefined)];
   }
 
   /** The level the person has on one record type, read from crm_item_levels (109/113): item automation's access check,
@@ -74,7 +74,7 @@ export class AutomationService {
       this.db.query(`SELECT id, name, price_in_paise FROM products WHERE is_active ORDER BY name LIMIT 300`, [], ctx),
       this.db.query(`SELECT id::text AS key, name, record_type FROM document_templates ORDER BY lower(name)`, [], ctx),
       this.db.query(`SELECT id, name FROM lead_forms ORDER BY name`, [], ctx),
-      this.db.query(`SELECT entity, code, label, type FROM custom_fields WHERE entity = ANY($1::text[]) ORDER BY entity, position`, [ENTITIES], ctx),
+      this.db.query(`SELECT entity, code, label, type, options, visible_to FROM custom_fields ORDER BY entity, position, created_at`, [], ctx),
       // Record types (CRM-47): for the "record_type" setting (spa_create/spa_get) and for picking which type's board to open.
       this.db.query(
         `SELECT t.id, t.name, COALESCE(json_agg(json_build_object('key', s.id, 'name', s.name) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
@@ -83,13 +83,17 @@ export class AutomationService {
         ctx
       ),
     ]);
-    const customBy = (e: string) => custom.rows.filter((c) => c.entity === e).map((c) => ({ key: `custom.${c.code}`, label: c.label, type: c.type === 'date' ? 'date' : c.type === 'number' ? 'number' : 'text', editable: true }));
+    const customBy = (e: string) => customFields(custom.rows.filter((c) => c.entity === e), ctx.userId);
     return {
       rules: RULES,
       triggers: TRIGGERS,
       trigger_common: TRIGGER_COMMON,
       operators: OPERATORS,
-      fields: Object.fromEntries(Object.entries(FIELDS).map(([k, v]) => [k, [...v, ...((ENTITIES as readonly string[]).includes(k) ? customBy(k) : [])]])),
+      fields: {
+        ...Object.fromEntries(Object.entries(FIELDS).map(([k, v]) => [k, [...v, ...customBy(k)]])),
+        // Each record type has its own fields.
+        ...Object.fromEntries(recordTypes.rows.map((t) => [typeFields(t.id), [...FIELDS.item, ...customBy(typeFields(t.id))]])),
+      },
       people: people.rows,
       pipelines: pipelines.rows.map((p) => ({ ...p, stages: [...p.stages, { key: 'won', name: 'Won' }, { key: 'lost', name: 'Lost' }] })),
       stages: { lead: leadStages.rows, quote: docStages.rows.filter((s) => s.kind === 'quote'), invoice: docStages.rows.filter((s) => s.kind === 'invoice') },
@@ -119,15 +123,21 @@ export class AutomationService {
     } else {
       await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity === 'quote' ? 'quotes' : `${entity}s`}`);
     }
+    const fields = await this.fieldsOf(ctx, entity, pipelineId, true);
     return this.db.transaction(async (c) => {
       const stages = await stagesOf(c, entity, pipelineId);
       const items = (await c.query(`SELECT ${RULE_COLS} FROM automation_rules r WHERE r.entity = $1 AND r.pipeline_id IS NOT DISTINCT FROM $2::uuid ORDER BY r.kind DESC, r.position, r.created_at`, [entity, pipelineId])).rows;
-      const label = (f: string) => FIELDS[entity].find((x) => x.key === f)?.label.toLowerCase() ?? f.replace(/^custom\./, '');
+      const label = (f: string) => fields.find((x) => x.key === f)?.label.toLowerCase() ?? 'a removed or private field';
       const names = new Map<string, string>([
         ...stages.map((s) => [s.key, s.name] as [string, string]),
         ...(await c.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members()`)).rows.map((p) => [p.id, p.name] as [string, string]),
       ]);
-      const show = (f: string, v: unknown) => (FIELDS[entity].find((x) => x.key === f)?.type === 'money' ? inr(v) : names.get(String(v)) ?? String(v));
+      const show = (f: string, v: unknown) => {
+        const def = fields.find((x) => x.key === f);
+        if (def?.type === 'money') return inr(v);
+        if (def?.type === 'bool') return String(v) === 'true' ? 'yes' : 'no';
+        return def?.options?.find((o) => o.id === String(v))?.name ?? names.get(String(v)) ?? String(v);
+      };
       return {
         entity,
         pipeline_id: pipelineId,
@@ -142,7 +152,7 @@ export class AutomationService {
   // ---- saving --------------------------------------------------------------------------------------------------------------------
 
   /** Checks one rule or trigger as the screen sends it. */
-  private async clean(c: Q, ctx: Ctx, entity: AutoEntity, stageKeys: Set<string>, raw: Record<string, any>, fields: string[], members: Set<string>) {
+  private async clean(c: Q, ctx: Ctx, entity: AutoEntity, stageKeys: Set<string>, raw: Record<string, any>, fields: FieldDef[], members: Set<string>) {
     const kind = raw?.kind === 'trigger' ? 'trigger' : 'rule';
     const def = defOf(kind, String(raw?.type ?? ''));
     if (!def) throw new BadRequestException('That rule is not in the catalogue');
@@ -159,8 +169,8 @@ export class AutomationService {
     let timing: Timing = { kind: 'now' };
     let conditions: Conditions = [];
     try {
-      if (kind === 'rule') timing = cleanTiming(raw.timing, dateFields(entity));
-      conditions = cleanConditions(raw.conditions, fields);
+      if (kind === 'rule') timing = cleanTiming(raw.timing, fields.filter((f) => f.type === 'date' || f.type === 'datetime').map((f) => f.key));
+      conditions = cleanConditions(raw.conditions, fields.map((f) => f.key));
     } catch (e) {
       fail((e as Error).message);
     }
@@ -192,7 +202,7 @@ export class AutomationService {
     if (!items) throw new BadRequestException('Send the rules');
     const pipelineId = entity === 'deal' || entity === 'item' ? String(body.pipeline_id ?? '') : null;
     if ((entity === 'deal' || entity === 'item') && !UUID.test(pipelineId!)) throw new BadRequestException(entity === 'item' ? 'Choose a record type' : 'Choose a pipeline');
-    const fields = await this.fieldKeys(ctx, entity);
+    const fields = await this.fieldsOf(ctx, entity, pipelineId);
     await this.db.transaction(async (c) => {
       if (pipelineId && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [pipelineId])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
       const stageKeys = new Set((await stagesOf(c, entity, pipelineId)).map((s) => s.key));

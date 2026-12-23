@@ -381,6 +381,10 @@ export class WorkflowEngine {
           const allowed = FIELDS[entity].filter((f) => f.editable).map((f) => f.key);
           const patch: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(filled)) {
+            if (k.startsWith('custom.')) {
+              patch.custom = { ...(patch.custom as Record<string, unknown> | undefined), [k.slice(7)]: v === '' ? null : v };
+              continue;
+            }
             if (!allowed.includes(k)) return { status: 'failed', error: `“${k}” cannot be changed`, who } as Done;
             patch[k] = v === '' ? null : v;
           }
@@ -397,10 +401,11 @@ export class WorkflowEngine {
           if (!(WORKFLOW_ENTITIES as readonly string[]).includes(src)) return { status: 'failed', error: 'Choose which records to loop over', who } as Done;
           const table = src === 'lead' ? 'leads' : src === 'deal' ? 'deals' : src === 'contact' ? 'contacts' : src === 'company' ? 'companies' : 'invoices';
           // The field is a column name in the query, so only the catalogue's own names are let through (CRM-46).
-          if (!FIELDS[src].some((f) => f.key === field)) return { status: 'failed', error: 'Choose a field to match', who } as Done;
+          const custom = /^custom\.(cf_[0-9a-f]{10})$/.exec(field)?.[1];
+          if (!custom && !FIELDS[src].some((f) => f.key === field)) return { status: 'failed', error: 'Choose a field to match', who } as Done;
           const only = table === 'invoices' ? ` AND invoice_type = '${src}'` : '';
           const live = table === 'leads' || table === 'deals' || table === 'invoices' ? ' AND deleted_at IS NULL' : '';
-          const rows = (await c.query(`SELECT * FROM ${table} WHERE ${field} = $1${only}${live} LIMIT 50`, [value])).rows;
+          const rows = (await c.query(`SELECT * FROM ${table} WHERE ${custom ? `custom->>'${custom}'` : `${field}::text`} = $1${only}${live} LIMIT 50`, [value === null || value === undefined ? null : String(value)])).rows;
           let n = 0;
           for (const r of rows) {
             for (const inner of (def.settings.steps ?? []) as Step[]) {
