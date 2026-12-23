@@ -70,6 +70,40 @@ export interface Workflow {
   updated_at: string;
 }
 
+export interface RunStep {
+  id: string;
+  step_index: number;
+  step_type: StepType;
+  step_name: string;
+  status: string;
+  message: string | null;
+  error: string | null;
+  run_at: string | null;
+  approvals: { status: 'pending' | 'approved' | 'rejected'; name: string | null; comment: string | null }[];
+}
+
+/** The Workflows box on a record. */
+export interface RecordWorkflows { runs: WorkflowRun[]; manual: { id: string; name: string }[]; can_run: boolean }
+
+export interface MyApproval { id: string; workflow_name: string; step_name: string; entity: WorkflowEntity; record_id: string; record_name: string; created_at: string }
+
+type Tone = 'success' | 'info' | 'danger' | 'neutral' | 'warning';
+export const RUN_STATE: Record<WorkflowRun['status'], { label: string; tone: Tone }> = {
+  active: { label: 'Running', tone: 'info' },
+  done: { label: 'Finished', tone: 'success' },
+  stopped: { label: 'Stopped', tone: 'neutral' },
+  failed: { label: 'Failed', tone: 'danger' },
+};
+export const STEP_STATE: Record<string, { label: string; tone: Tone }> = {
+  pending: { label: 'Next', tone: 'neutral' },
+  waiting: { label: 'Waiting', tone: 'warning' },
+  running: { label: 'Running', tone: 'info' },
+  done: { label: 'Done', tone: 'success' },
+  failed: { label: 'Failed', tone: 'danger' },
+  skipped: { label: 'Skipped', tone: 'neutral' },
+  stopped: { label: 'Stopped', tone: 'neutral' },
+};
+
 export interface WorkflowRun {
   id: string;
   workflow_id: string | null;
@@ -81,7 +115,7 @@ export interface WorkflowRun {
   stop_reason: string | null;
   started_at: string;
   finished_at: string | null;
-  steps?: { step_index: number; step_type: StepType; step_name: string; status: string; message: string | null; error: string | null }[];
+  steps?: RunStep[];
   waiting_on?: string | null;
 }
 

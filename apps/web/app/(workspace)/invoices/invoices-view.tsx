@@ -18,6 +18,7 @@ import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
+import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
 import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
@@ -754,6 +755,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
 
       <DocumentsPanel type={inv.invoice_type} id={inv.id} onChanged={() => setDocTick((n) => n + 1)} />
       <AutomationPanel type={inv.invoice_type} id={inv.id} refreshKey={`${inv.stage_id}-${inv.status}-${docTick}`} />
+      <WorkflowPanel type={inv.invoice_type} id={inv.id} refreshKey={`${inv.stage_id}-${inv.status}-${docTick}`} />
       <Activities type="invoice" id={inv.id} canEdit={!locked && can(access, isQuote ? 'quote' : 'invoice', 'edit')} />
       <RecordTimeline type="invoice" id={inv.id} canEdit={can(access, isQuote ? 'quote' : 'invoice', 'edit')} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}-${docTick}`} />
 

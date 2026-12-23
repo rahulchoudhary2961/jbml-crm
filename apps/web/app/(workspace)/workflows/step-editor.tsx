@@ -158,6 +158,8 @@ export function StepEditor({
   }
 
   if (step.type === 'approval') {
+    const chosen = (s.approvers as string[]) ?? [];
+    const nameOf = (id: string) => [...TOKENS, ...people].find((p) => p.id === id)?.name ?? 'Someone who left';
     return (
       <div className="flex flex-col gap-2">
         <Labeled label="Approvers">
@@ -166,9 +168,32 @@ export function StepEditor({
         <Labeled label="Needs">
           <select className={fieldClass} value={String(s.mode ?? 'all')} onChange={(e) => set({ mode: e.target.value })}>
             <option value="all">Every approver</option>
+            <option value="turn">Every approver, in turn</option>
             <option value="any">Any one approver</option>
           </select>
         </Labeled>
+        {s.mode === 'turn' && chosen.length > 1 && (
+          <div className="flex flex-col gap-1">
+            <p className="text-sm text-ink-500">Asked in this order. Each is asked only after the one before approves.</p>
+            <ol className="flex flex-col gap-1">
+              {chosen.map((id, i) => (
+                <li key={id} className="flex items-center gap-2 text-sm">
+                  <span className="w-5 text-ink-500">{i + 1}.</span>
+                  <span className="flex-1">{nameOf(id)}</span>
+                  <button
+                    type="button"
+                    className="text-sm text-primary hover:underline disabled:text-ink-500 disabled:no-underline"
+                    disabled={i === 0}
+                    onClick={() => set({ approvers: chosen.map((x, j) => (j === i - 1 ? id : j === i ? chosen[i - 1] : x)) })}
+                    aria-label={`Ask ${nameOf(id)} earlier`}
+                  >
+                    Earlier
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
       </div>
     );
   }

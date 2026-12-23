@@ -412,7 +412,7 @@ function WorkflowEditor({
               <li key={s.id} className="rounded-lg border border-line bg-surface-subtle p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-ink text-sm text-white">{i + 1}</span>
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-sm text-white">{i + 1}</span>
                     <input
                       className={`${fieldClass} w-auto font-medium`}
                       value={s.name}

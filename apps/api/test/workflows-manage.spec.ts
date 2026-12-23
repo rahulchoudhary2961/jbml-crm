@@ -107,6 +107,46 @@ describe('Managing workflows (CRM-46)', () => {
     expect(allRuns.map((r: any) => r.id)).toContain(run_id);
   });
 
+  const dealOf = async (owner: string, visible = true) =>
+    (await one(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, status, visible_to_all) VALUES ($1, 'Acme renewal', $2, $3, $4, 'open', $5) RETURNING id`, [tenant, pipeline, sNew, owner, visible])).id as string;
+  const byHand = (steps: unknown[], more: Record<string, unknown> = {}) => svc.create(ctx(boss), baseBody({ start_mode: 'manual', start_fields: [], start_conditions: [], steps, ...more }));
+
+  it('lists only the approvals whose turn it is, with the name of the record', async () => {
+    const w = await byHand([{ type: 'approval', name: 'Sign off', settings: { approvers: [member, boss], mode: 'turn' } }]);
+    const d = await dealOf(boss);
+    await svc.start(ctx(boss), w.id, d);
+    const mine = async (u: string) => (await svc.myApprovals(ctx(u))).filter((x: any) => x.record_id === d);
+    expect(await mine(boss)).toHaveLength(0);
+    const [first] = await mine(member);
+    expect(first).toMatchObject({ workflow_name: 'Deal won', step_name: 'Sign off', record_name: 'Acme renewal' });
+    await svc.decide(ctx(member), first.id, true);
+    expect(await mine(member)).toHaveLength(0);
+    expect(await mine(boss)).toHaveLength(1);
+  });
+
+  it('shows a record its runs and the workflows to start by hand, and stops a run', async () => {
+    const w = await byHand([{ type: 'wait', name: 'Wait', settings: { amount: 2, unit: 'days' } }]);
+    const off = await byHand([{ type: 'wait', name: 'Wait', settings: {} }], { name: 'Off' });
+    await svc.update(ctx(boss), off.id, { ...baseBody({ start_mode: 'manual', name: 'Off' }), enabled: false });
+    const d = await dealOf(boss);
+    expect(await svc.forRecord(ctx(boss), 'deal', d)).toMatchObject({ runs: [], can_run: true, manual: [{ id: w.id }] });
+    await expect(svc.start(ctx(boss), off.id, d)).rejects.toThrow(/turned off/);
+    const { run_id } = await svc.start(ctx(boss), w.id, d);
+    const after = await svc.stopRun(ctx(boss), run_id);
+    expect(after.runs[0]).toMatchObject({ id: run_id, status: 'stopped', stop_reason: 'Stopped by Boss' });
+    expect(after.runs[0].steps[0].status).toBe('stopped');
+  });
+
+  it('a person cannot run, see or stop workflows on a record outside their role', async () => {
+    const w = await byHand([{ type: 'wait', name: 'Wait', settings: { amount: 2, unit: 'days' } }]);
+    const hidden = await dealOf(boss, false);
+    await expect(svc.start(ctx(member), w.id, hidden)).rejects.toThrow(/not found|does not let you/);
+    await expect(svc.forRecord(ctx(member), 'deal', hidden)).rejects.toThrow(/not found/);
+    const { run_id } = await svc.start(ctx(boss), w.id, hidden);
+    await expect(svc.stopRun(ctx(member), run_id)).rejects.toThrow(/not found|does not let you/);
+    expect((await svc.start(ctx(member), w.id, await dealOf(member))).run_id).toBeTruthy();
+  });
+
   it('an approver decides their own approval through the service', async () => {
     const d = await svc.create(ctx(boss), baseBody({ start_mode: 'manual', start_fields: [], start_conditions: [], steps: [{ id: 's0', type: 'approval', name: 'Sign off', settings: { approvers: [member], mode: 'all' } }] }));
     const deal = (await one(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, status) VALUES ($1, 'D', $2, $3, $4, 'open') RETURNING id`, [tenant, pipeline, sNew, boss])).id;

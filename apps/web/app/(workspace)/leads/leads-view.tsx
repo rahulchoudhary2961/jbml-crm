@@ -31,6 +31,7 @@ import { useCrmMode } from '@/lib/crm-mode';
 import { LeadMoreFilters, NO_MORE, UtmFields, moreCount, moreFromView, moreParams, type LeadMore } from '@/components/crm/LeadMoreFilters';
 import { StagesProvider, missingFields, REQUIRABLE, useStages, type LeadStage } from '@/lib/lead-stages';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
+import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
 import { HoverCard } from '@/components/crm/HoverCard';
@@ -2228,6 +2229,7 @@ function LeadPanel({
 
       <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => { setTimelineKey((k) => k + 1); onChanged(); }} />
       <AutomationPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />
+      <WorkflowPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />
       <CallLog type="lead" id={lead.id} people={people} canCall={!converted} onChanged={() => setTimelineKey((k) => k + 1)} />
       <LeadTimeline key={timelineKey} lead={lead} />
 

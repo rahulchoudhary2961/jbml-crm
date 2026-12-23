@@ -145,6 +145,55 @@ describe('Workflow engine blocks (CRM-46)', () => {
     expect((await admin.query(`SELECT status, stop_reason FROM workflow_runs WHERE id = $1`, [id])).rows[0]).toMatchObject({ status: 'stopped', stop_reason: 'Rejected' });
   });
 
+  const approvalsOf = async (run: string) =>
+    (await admin.query(`SELECT a.id, a.approver_id, a.status, t.status AS task FROM workflow_approvals a JOIN workflow_run_steps s ON s.id = a.run_step_id LEFT JOIN tasks t ON t.id = a.task_id WHERE s.run_id = $1 ORDER BY a.sequence`, [run])).rows;
+  const signOff = (mode: string, approvers = [approverA, approverB]) => def([{ id: 's0', type: 'approval', name: 'Sign off', settings: { approvers, mode } }]);
+
+  it('an approval "in turn" asks the next person only after the one before says yes', async () => {
+    const run = await engine.start(tenant, await signOff('turn'), 'deal', await deal(), owner);
+    let [a, b] = await approvalsOf(run);
+    expect([a.approver_id, b.approver_id]).toEqual([approverA, approverB]);
+    expect([a.task, b.task]).toEqual(['new', null]);
+    await expect(engine.decide(tenant, b.id, approverB, true, null)).rejects.toThrow(/not your turn/);
+    await engine.decide(tenant, a.id, approverA, true, null);
+    [a, b] = await approvalsOf(run);
+    expect([a.task, b.task]).toEqual(['done', 'new']);
+    expect(await runRow(run)).toMatchObject({ status: 'active' });
+    await engine.decide(tenant, b.id, approverB, true, null);
+    expect(await runRow(run)).toMatchObject({ status: 'done' });
+  });
+
+  it('a rejection "in turn" stops the run without asking the next person', async () => {
+    const run = await engine.start(tenant, await signOff('turn'), 'deal', await deal(), owner);
+    const [a, b] = await approvalsOf(run);
+    await engine.decide(tenant, a.id, approverA, false, 'No');
+    expect(await runRow(run)).toMatchObject({ status: 'stopped', stop_reason: 'Rejected' });
+    expect((await approvalsOf(run))[1].task).toBeNull();
+    await expect(engine.decide(tenant, b.id, approverB, true, null)).rejects.toThrow(/nothing of yours/);
+  });
+
+  it('"in turn" ends with a reason when the next approver has left the company', async () => {
+    const run = await engine.start(tenant, await signOff('turn'), 'deal', await deal(), owner);
+    const [a] = await approvalsOf(run);
+    await admin.query(`UPDATE memberships SET status = 'deactivated' WHERE user_id = $1 AND tenant_id = $2`, [approverB, tenant]);
+    try {
+      await engine.decide(tenant, a.id, approverA, true, null);
+      expect(await runRow(run)).toMatchObject({ status: 'failed', stop_reason: expect.stringMatching(/no longer an active member/) });
+      // "Any one" goes on without them.
+      const any = await engine.start(tenant, await signOff('any'), 'deal', await deal(), owner);
+      expect((await approvalsOf(any)).map((x) => x.approver_id)).toEqual([approverA]);
+    } finally {
+      await admin.query(`UPDATE memberships SET status = 'active' WHERE user_id = $1 AND tenant_id = $2`, [approverB, tenant]);
+    }
+  });
+
+  it('closes everyone else’s task once one "any" approver decides', async () => {
+    const run = await engine.start(tenant, await signOff('any'), 'deal', await deal(), owner);
+    const [a] = await approvalsOf(run);
+    await engine.decide(tenant, a.id, approverA, true, null);
+    expect((await approvalsOf(run)).map((x) => x.task)).toEqual(['done', 'done']);
+  });
+
   it('an "any" approval finishes as soon as one approver says yes', async () => {
     const d = await deal();
     const w = await def([

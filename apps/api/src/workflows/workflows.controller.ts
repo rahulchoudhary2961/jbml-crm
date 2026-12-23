@@ -42,7 +42,12 @@ export class WorkflowsController {
 
   @Get('record/:entity/:id')
   runsFor(@NestRequest() req: any, @Param('entity') entity: string, @Param('id') id: string) {
-    return this.workflows.runsFor(ctx(req), entity, id);
+    return this.workflows.forRecord(ctx(req), entity, id);
+  }
+
+  @Post('runs/:id/stop')
+  stopRun(@NestRequest() req: any, @Param('id') id: string) {
+    return this.workflows.stopRun(ctx(req), id);
   }
 
   @Get(':id')

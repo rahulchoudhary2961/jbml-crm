@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, StatusChip, Tabs } from '@/components/ui';
+import { ApprovalsWaiting } from '@/components/crm/ApprovalsWaiting';
 import { cn } from '@/components/ui/cn';
 import {
   api,
@@ -146,6 +147,8 @@ export function TasksView() {
           </Button>
         </div>
       </div>
+
+      <ApprovalsWaiting onDecided={() => void load()} />
 
       {counts && (
         <div className="flex flex-wrap gap-2" aria-label="Quick filters">

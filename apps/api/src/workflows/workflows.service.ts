@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
-import { requireCan, requireRight, hasRight } from '../common/access.js';
+import { canEditSql, requireCan, requireRight, hasRight } from '../common/access.js';
 import { FIELDS } from '../automation/catalogue.js';
 import { cleanConditions, OPERATORS } from '../automation/conditions.js';
 import { RULES, TRIGGERS } from '../automation/catalogue.js';
@@ -13,6 +13,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACCESS: Record<WorkflowEntity, 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice'> = {
   lead: 'lead', deal: 'deal', contact: 'contact', company: 'company', quote: 'quote', invoice: 'invoice',
 };
+const RECORD_TABLE = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices' } as const;
 /** How many workflows one company may build (the "limit reached" state). */
 export const WORKFLOW_LIMIT = 50;
 
@@ -168,26 +169,69 @@ export class WorkflowsService {
 
   // ---- running --------------------------------------------------------------------------------------------------------------
 
+  /** Whether this person may see this record (else "not found") and may change it, which running or stopping a workflow on it needs. */
+  private async access(ctx: Ctx, entity: WorkflowEntity, recordId: string): Promise<boolean> {
+    if (!UUID.test(recordId)) throw new NotFoundException('Record not found');
+    const table = RECORD_TABLE[entity];
+    const only = table === 'invoices' ? ` AND x.invoice_type = '${entity}'` : '';
+    const r = (await this.db.query(`SELECT ${canEditSql(table, 'x')} AS ok FROM ${table} x WHERE x.id = $1${only}`, [recordId], ctx)).rows[0];
+    if (!r) throw new NotFoundException('Record not found');
+    return r.ok === true;
+  }
+
+  private async mustEdit(ctx: Ctx, entity: WorkflowEntity, recordId: string, what: string) {
+    if (!(await this.access(ctx, entity, recordId))) throw new ForbiddenException(`You can see this record but your role does not let you change it, so you cannot ${what}.`);
+  }
+
   async start(ctx: Ctx, workflowId: string, recordId: string) {
     const d = await this.get(ctx, workflowId);
+    if (!d.enabled) throw new BadRequestException('This workflow is turned off');
     if (d.start_mode !== 'manual' && !(await hasRight(this.db, ctx, 'automation'))) throw new ForbiddenException('This workflow does not run by hand');
-    await requireCan(this.db, ctx, ACCESS[d.entity as WorkflowEntity], 'edit', 'You may not run this workflow on that record');
+    await this.mustEdit(ctx, d.entity, recordId, 'run a workflow on it');
     return { run_id: await this.engine.start(ctx.tenantId, workflowId, d.entity, recordId, ctx.userId) };
   }
 
   async runsFor(ctx: Ctx, entityRaw: unknown, recordId: string) {
     const entity = entityOf(entityRaw);
-    await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity}s`);
-    const runs = await this.db.query(
-      `SELECT id, workflow_id, workflow_name, status, cursor, stop_reason, started_at, finished_at FROM workflow_runs WHERE entity = $1 AND record_id = $2 ORDER BY started_at DESC`,
+    await this.access(ctx, entity, recordId);
+    const runs = (await this.db.query(
+      `SELECT id, workflow_id, workflow_name, status, cursor, stop_reason, started_at, finished_at FROM workflow_runs WHERE entity = $1 AND record_id = $2
+        ORDER BY (status = 'active') DESC, started_at DESC LIMIT 20`,
       [entity, recordId], ctx
-    );
-    const out = [];
-    for (const r of runs.rows) {
-      const steps = await this.db.query(`SELECT step_index, step_type, step_name, status, message, error, run_at, finished_at FROM workflow_run_steps WHERE run_id = $1 ORDER BY step_index`, [r.id], ctx);
-      out.push({ ...r, steps: steps.rows, waiting_on: steps.rows.find((s) => s.status === 'waiting')?.step_name ?? null });
-    }
-    return out;
+    )).rows;
+    const ids = runs.map((r) => r.id);
+    const steps = (await this.db.query(
+      `SELECT id, run_id, step_index, step_type, step_name, status, message, error, run_at, finished_at FROM workflow_run_steps WHERE run_id = ANY($1::uuid[]) ORDER BY step_index`, [ids], ctx
+    )).rows;
+    const approvals = (await this.db.query(
+      `SELECT a.run_step_id, a.status, a.comment, a.decided_at, COALESCE(m.full_name, m.email) AS name
+         FROM workflow_approvals a JOIN workflow_run_steps s ON s.id = a.run_step_id LEFT JOIN tenant_members() m ON m.id = a.approver_id
+        WHERE s.run_id = ANY($1::uuid[]) ORDER BY a.sequence`, [ids], ctx
+    )).rows;
+    return runs.map((r) => {
+      const own = steps.filter((s) => s.run_id === r.id).map((s) => ({ ...s, approvals: approvals.filter((a) => a.run_step_id === s.id) }));
+      return { ...r, steps: own, waiting_on: own.find((s) => s.status === 'waiting')?.step_name ?? null };
+    });
+  }
+
+  /** The Workflows box on a record: its runs, and the workflows a person may start on it by hand. */
+  async forRecord(ctx: Ctx, entityRaw: unknown, recordId: string) {
+    const entity = entityOf(entityRaw);
+    const canRun = await this.access(ctx, entity, recordId);
+    const runs = await this.runsFor(ctx, entity, recordId);
+    const manual = canRun
+      ? (await this.db.query(`SELECT id, name FROM workflow_definitions WHERE entity = $1 AND start_mode = 'manual' AND enabled AND deleted_at IS NULL ORDER BY lower(name)`, [entity], ctx)).rows
+      : [];
+    return { runs, manual, can_run: canRun };
+  }
+
+  async stopRun(ctx: Ctx, runId: string) {
+    const r = UUID.test(runId) ? (await this.db.query(`SELECT entity, record_id FROM workflow_runs WHERE id = $1`, [runId], ctx)).rows[0] : null;
+    if (!r) throw new NotFoundException('That run was not found');
+    await this.mustEdit(ctx, r.entity, r.record_id, 'stop its workflows');
+    const who = (await this.db.query(`SELECT COALESCE(full_name, email) AS n FROM tenant_members() WHERE id = $1`, [ctx.userId], ctx)).rows[0]?.n ?? 'someone';
+    await this.engine.stopRun(ctx.tenantId, runId, `Stopped by ${who}`);
+    return this.forRecord(ctx, r.entity, r.record_id);
   }
 
   async runs(ctx: Ctx, workflowId?: string) {
@@ -202,15 +246,20 @@ export class WorkflowsService {
 
   // ---- approvals -------------------------------------------------------------------------------------------------------------
 
-  /** My pending approvals: visible to me as the approver, whatever my access to the underlying record. */
+  /** The approvals waiting for me now: visible to me as the approver, whatever my access to the underlying record. One that
+   * is still waiting for someone before me ("in turn") is not listed. The record's name comes from the system, because an
+   * approver may have no access to the record itself. */
   async myApprovals(ctx: Ctx) {
     const r = await this.db.query(
-      `SELECT a.id, a.sequence, a.created_at, r.workflow_name, r.entity, r.record_id
+      `SELECT a.id, a.sequence, a.created_at, r.workflow_name, s.step_name, r.entity, r.record_id
          FROM workflow_approvals a JOIN workflow_run_steps s ON s.id = a.run_step_id JOIN workflow_runs r ON r.id = s.run_id
-        WHERE a.approver_id = $1 AND a.status = 'pending' ORDER BY a.created_at`,
-      [ctx.userId], ctx
+        WHERE a.approver_id = $1 AND a.status = 'pending' AND s.status = 'waiting' AND r.status = 'active'
+          AND NOT (r.steps_snapshot->s.step_index->'settings'->>'mode' = 'turn'
+                   AND EXISTS (SELECT 1 FROM workflow_approvals e WHERE e.run_step_id = a.run_step_id AND e.status = 'pending' AND e.sequence < a.sequence))
+        ORDER BY a.created_at`,
+      [ctx.userId], { ...ctx, system: true }
     );
-    return r.rows;
+    return Promise.all(r.rows.map(async (x) => ({ ...x, record_name: await this.engine.nameOf(ctx.tenantId, x.entity, x.record_id) })));
   }
 
   async decide(ctx: Ctx, approvalId: string, approve: boolean, comment?: string) {

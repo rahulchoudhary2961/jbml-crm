@@ -12,6 +12,13 @@ import { fillValue, peopleValue, offsetFrom, type WorkflowScope } from './values
 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 const sys = (tenantId: string) => ({ tenantId, system: true as const });
+/** How an approval is decided: every approver at once, any one of them, or one after another. */
+const approvalMode = (def: Step | undefined): 'all' | 'any' | 'turn' => {
+  const m = def?.settings?.mode;
+  return m === 'any' || m === 'turn' ? m : 'all';
+};
+const recordName = (rec: Record<string, any> | null) =>
+  String(rec?.name ?? (rec?.first_name ? [rec.first_name, rec.last_name].filter(Boolean).join(' ') : null) ?? rec?.invoice_number ?? '').slice(0, 120);
 const short = (s: unknown, n = 1000) => String(s as string).slice(0, n);
 
 /**
@@ -117,14 +124,24 @@ export class WorkflowEngine {
   }
 
   /** Stops every active run on a record (the recycle bin, "stop this run"). */
-  async stopRecord(tenantId: string, recordId: string, reason: string, now: Date, keep: string[] = []) {
+  stopRecord(tenantId: string, recordId: string, reason: string, now: Date) {
+    return this.stopRuns(tenantId, 'record_id', recordId, reason, now);
+  }
+
+  /** Stops one run by hand. */
+  stopRun(tenantId: string, runId: string, reason: string, now: Date = new Date()) {
+    return this.stopRuns(tenantId, 'id', runId, reason, now);
+  }
+
+  private async stopRuns(tenantId: string, column: 'id' | 'record_id', value: string, reason: string, now: Date) {
     await this.tx(tenantId, async (c) => {
       const runs = (await c.query(
-        `UPDATE workflow_runs SET status = 'stopped', stop_reason = $2, finished_at = $3 WHERE record_id = $1 AND status = 'active' AND NOT (id = ANY($4::uuid[])) RETURNING id`,
-        [recordId, short(reason, 300), now.toISOString(), keep]
+        `UPDATE workflow_runs SET status = 'stopped', stop_reason = $2, finished_at = $3 WHERE ${column} = $1 AND status = 'active' RETURNING id`,
+        [value, short(reason, 300), now.toISOString()]
       )).rows.map((r) => r.id as string);
       if (runs.length) {
         await c.query(`UPDATE workflow_run_steps SET status = 'stopped', message = $2, finished_at = $3 WHERE run_id = ANY($1::uuid[]) AND status IN ('pending', 'waiting')`, [runs, short(reason), now.toISOString()]);
+        for (const id of runs) await this.closeTasks(c, 'run_step_id IN (SELECT id FROM workflow_run_steps WHERE run_id = $1)', id, now);
       }
     });
   }
@@ -234,19 +251,24 @@ export class WorkflowEngine {
           await this.failRun(c, runId, 'Nobody was chosen to approve', now);
           return false;
         }
-        for (const [i, a] of approvers.entries()) {
-          await c.query(`INSERT INTO workflow_approvals (tenant_id, run_step_id, approver_id, sequence) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [tenantId, current.id, a, i]);
+        const mode = approvalMode(def);
+        const active = (await c.query(`SELECT id, COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = ANY($1::uuid[])`, [approvers])).rows;
+        const isActive = (id: string) => active.some((m) => m.id === id && m.status === 'active');
+        // "Any one" can go on without someone who left; "every" and "in turn" never could, so the run says so now.
+        const asked = mode === 'any' ? approvers.filter(isActive) : approvers;
+        const gone = asked.find((id) => !isActive(id));
+        if (!asked.length || gone) {
+          const reason = `${active.find((m) => m.id === (gone ?? approvers[0]))?.name ?? 'An approver'} is no longer an active member of this company`;
+          await finishStep('failed', null, reason);
+          await this.failRun(c, runId, reason, now);
+          return false;
         }
-        if ('id' in whoRes) {
-          const title = `Approve: ${run.workflow_name}`;
-          for (const a of approvers) {
-            await c.query(
-              `INSERT INTO tasks (tenant_id, number, title, description, status, responsible_id, created_by, deadline, related_type, related_id, board_position)
-               SELECT $1, COALESCE((SELECT max(number) FROM tasks WHERE tenant_id = $1), 0) + 1, $2, $3, 'new', $4, $5, NULL, $6, $7, extract(epoch FROM clock_timestamp())`,
-              [tenantId, title, `Approval needed for the ${run.entity} "${String(rec.name ?? rec.title ?? rec.invoice_number ?? '').slice(0, 120)}"`, a, whoRes.id, run.entity === 'quote' ? 'invoice' : run.entity, run.record_id]
-            );
-          }
+        const by = 'id' in whoRes ? whoRes.id : null;
+        await c.query(`UPDATE workflow_run_steps SET run_as = $2 WHERE id = $1`, [current.id, by]);
+        for (const [i, id] of asked.entries()) {
+          await c.query(`INSERT INTO workflow_approvals (tenant_id, run_step_id, approver_id, sequence) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [tenantId, current.id, id, i]);
         }
+        for (const id of mode === 'turn' ? asked.slice(0, 1) : asked) await this.askApprover(c, tenantId, current.id, id);
         await c.query(`UPDATE workflow_run_steps SET message = 'Waiting for approval' WHERE id = $1`, [current.id]);
         return false;
       });
@@ -399,41 +421,79 @@ export class WorkflowEngine {
     });
   }
 
+  /** What to call a record on screen, for people who may not open it. */
+  nameOf(tenantId: string, entity: WorkflowEntity, id: string): Promise<string> {
+    return this.tx(tenantId, async (c) => recordName(await loadRecord(c, entity, id)));
+  }
+
   // ---- approvals: decided through the API, not the clock ----------------------------------------------------------------------
+
+  /** Gives one approver the task that asks them, linked to the record, and tells them. */
+  private async askApprover(c: Q, tenantId: string, stepId: string, approverId: string) {
+    const s = (await c.query(`SELECT s.run_as, r.entity, r.record_id, r.workflow_name FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id WHERE s.id = $1`, [stepId])).rows[0];
+    const rec = await loadRecord(c, s.entity, s.record_id);
+    const name = recordName(rec);
+    const task = (await c.query(
+      `INSERT INTO tasks (tenant_id, number, title, description, status, responsible_id, created_by, deadline, related_type, related_id, board_position)
+       SELECT $1, COALESCE((SELECT max(number) FROM tasks WHERE tenant_id = $1), 0) + 1, $2, $3, 'new', $4, $5, NULL, $6, $7, extract(epoch FROM clock_timestamp()) RETURNING id`,
+      [tenantId, `Approve: ${s.workflow_name}`, `Approval needed for the ${s.entity} "${name}". Approve or reject it on the Tasks page, under "Waiting for your approval".`,
+        approverId, s.run_as ?? approverId, s.entity === 'quote' ? 'invoice' : s.entity, s.record_id]
+    )).rows[0];
+    await c.query(`UPDATE workflow_approvals SET task_id = $3 WHERE run_step_id = $1 AND approver_id = $2`, [stepId, approverId, task.id]);
+  }
+
+  /** Closes the tasks of the matching approvals, so nobody is left with a question that no longer matters. */
+  private async closeTasks(c: Q, which: string, value: string, now: Date) {
+    await c.query(
+      `UPDATE tasks SET status = 'done', completed_at = $2 WHERE status <> 'done' AND id IN (SELECT task_id FROM workflow_approvals WHERE ${which} AND task_id IS NOT NULL)`,
+      [value, now.toISOString()]
+    );
+  }
 
   async decide(tenantId: string, approvalId: string, userId: string, approve: boolean, comment: string | null): Promise<void> {
     const now = new Date();
     const runId = await this.tx(tenantId, async (c) => {
+      // The step first, then the approval: two people deciding at once take their turns here.
+      const step = (await c.query(
+        `SELECT s.*, r.status AS run_status, r.steps_snapshot FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id
+          WHERE s.id = (SELECT run_step_id FROM workflow_approvals WHERE id = $1) FOR UPDATE OF s`, [approvalId]
+      )).rows[0];
       const a = (await c.query(`SELECT * FROM workflow_approvals WHERE id = $1 AND approver_id = $2 AND status = 'pending' FOR UPDATE`, [approvalId, userId])).rows[0];
-      if (!a) throw new Error('There is nothing of yours to decide here');
+      if (!a || !step || step.status !== 'waiting' || step.run_status !== 'active') throw new Error('There is nothing of yours to decide here');
+      const mode = approvalMode((step.steps_snapshot as Step[])[step.step_index]);
+      const before = (await c.query(`SELECT id, approver_id, sequence, status FROM workflow_approvals WHERE run_step_id = $1 ORDER BY sequence`, [step.id])).rows;
+      if (mode === 'turn' && before.some((x) => x.status === 'pending' && x.sequence < a.sequence)) throw new Error('It is not your turn yet: someone before you has still to decide');
       await c.query(`UPDATE workflow_approvals SET status = $2, comment = $3, decided_at = $4 WHERE id = $1`, [approvalId, approve ? 'approved' : 'rejected', comment ? short(comment) : null, now.toISOString()]);
-      const step = (await c.query(`SELECT s.*, r.id AS run_id, r.steps_snapshot FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id WHERE s.id = $1 FOR UPDATE OF s`, [a.run_step_id])).rows[0];
-      if (!step || step.status !== 'waiting') return null;
-      const mode = String(((step.steps_snapshot ?? [])[step.step_index] ?? {})?.settings?.mode ?? 'all');
-      const all = (await c.query(`SELECT status FROM workflow_approvals WHERE run_step_id = $1`, [a.run_step_id])).rows as { status: string }[];
-      const rejected = all.find((x) => x.status === 'rejected');
-      const approved = all.filter((x) => x.status === 'approved');
-      if (mode === 'any') {
-        if (approved.length) {
-          await c.query(`UPDATE workflow_run_steps SET status = 'done', message = 'Approved', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
+      await this.closeTasks(c, 'id = $1', approvalId, now);
+
+      const all = before.map((x) => (x.id === approvalId ? { ...x, status: approve ? 'approved' : 'rejected' } : x));
+      const finish = async (approved: boolean) => {
+        await this.closeTasks(c, 'run_step_id = $1', step.id, now);
+        await c.query(`UPDATE workflow_run_steps SET status = $2, message = $3, finished_at = $4 WHERE id = $1`, [step.id, approved ? 'done' : 'failed', approved ? 'Approved' : 'Rejected', now.toISOString()]);
+        if (approved) {
           await c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [step.run_id]);
           return step.run_id as string;
         }
-        if (all.every((x) => x.status === 'rejected')) {
-          await c.query(`UPDATE workflow_run_steps SET status = 'failed', message = 'Rejected', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
-          await c.query(`UPDATE workflow_runs SET status = 'stopped', stop_reason = 'Rejected', finished_at = $2 WHERE id = $1`, [step.run_id, now.toISOString()]);
-        }
-        return null;
-      }
-      if (rejected) {
-        await c.query(`UPDATE workflow_run_steps SET status = 'failed', message = 'Rejected', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
         await c.query(`UPDATE workflow_runs SET status = 'stopped', stop_reason = 'Rejected', finished_at = $2 WHERE id = $1`, [step.run_id, now.toISOString()]);
+        await c.query(`UPDATE workflow_run_steps SET status = 'stopped', finished_at = $2 WHERE run_id = $1 AND status = 'pending'`, [step.run_id, now.toISOString()]);
         return null;
+      };
+      if (mode === 'any') {
+        if (approve) return finish(true);
+        return all.every((x) => x.status === 'rejected') ? finish(false) : null;
       }
-      if (approved.length === all.length) {
-        await c.query(`UPDATE workflow_run_steps SET status = 'done', message = 'Approved', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
-        await c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [step.run_id]);
-        return step.run_id as string;
+      if (!approve) return finish(false);
+      if (all.every((x) => x.status === 'approved')) return finish(true);
+      if (mode === 'turn') {
+        const next = all.find((x) => x.status === 'pending')!;
+        const m = (await c.query(`SELECT COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = $1`, [next.approver_id])).rows[0];
+        if (m?.status !== 'active') {
+          const reason = `${m?.name ?? 'The next approver'} is no longer an active member of this company`;
+          await c.query(`UPDATE workflow_run_steps SET status = 'failed', error = $2, finished_at = $3 WHERE id = $1`, [step.id, reason, now.toISOString()]);
+          await this.failRun(c, step.run_id, reason, now);
+          return null;
+        }
+        await this.askApprover(c, tenantId, step.id, next.approver_id);
       }
       return null;
     });
