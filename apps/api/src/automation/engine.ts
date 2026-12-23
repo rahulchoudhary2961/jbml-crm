@@ -439,14 +439,20 @@ export class AutomationEngine {
 export class AutomationTimer implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
+  private prunedAt = 0;
 
-  constructor(private engine: AutomationEngine) {}
+  constructor(private engine: AutomationEngine, private queue: PgJobQueue) {}
 
   onModuleInit() {
     if (process.env.AUTOMATION_WORKER === 'off') return;
     const tick = () => {
       if (this.running) return;
       this.running = true;
+      // Once a day is plenty for clearing out old jobs.
+      if (Date.now() - this.prunedAt > 86_400_000) {
+        this.prunedAt = Date.now();
+        this.queue.prune(new Date()).catch((err) => console.error('Job clean-up failed:', err instanceof Error ? err.message : err));
+      }
       this.engine
         .sweep()
         .catch((err) => console.error('Automation failed:', err instanceof Error ? err.message : err))

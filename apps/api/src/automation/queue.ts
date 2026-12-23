@@ -40,6 +40,11 @@ export class PgJobQueue implements JobQueue {
     return r.rows.map((x) => ({ id: x.id, tenantId: x.tenant_id, kind: x.kind, payload: x.payload, runAt: x.run_at, attempts: x.attempts, maxAttempts: x.max_attempts }));
   }
 
+  /** Removes old finished jobs (done after 30 days, failed after 90), in every company or only in `tenants` (tests). */
+  async prune(now: Date, tenants?: string[]): Promise<number> {
+    return (await this.db.queryNoContext(`SELECT crm_jobs_prune($1::timestamptz, $2::uuid[]) AS n`, [now.toISOString(), tenants ?? null])).rows[0].n;
+  }
+
   async complete(job: Job, now: Date) {
     await this.db.query(`UPDATE crm_jobs SET status = 'done', finished_at = $2, locked_until = NULL WHERE id = $1`, [job.id, now.toISOString()], { tenantId: job.tenantId, system: true });
   }
