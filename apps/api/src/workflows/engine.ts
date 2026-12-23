@@ -7,7 +7,7 @@ import { meets, type Conditions } from '../automation/conditions.js';
 import { FIELDS, defOf } from '../automation/catalogue.js';
 import { PgJobQueue, type Job } from '../automation/queue.js';
 import { EXCLUDED_RULE_TYPES, type Step } from './catalogue.js';
-import { loadRecord, related, LINK, isAutoEntity, type WorkflowEntity } from './records.js';
+import { loadRecord, related, LINK, isAutoEntity, WORKFLOW_ENTITIES, type WorkflowEntity } from './records.js';
 import { fillValue, peopleValue, offsetFrom, type WorkflowScope } from './values.js';
 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -129,6 +129,12 @@ export class WorkflowEngine {
     });
   }
 
+  /** Ends a run that cannot go on, and everything in it that was still to happen. */
+  private async failRun(c: Q, runId: string, reason: string, now: Date) {
+    await c.query(`UPDATE workflow_runs SET status = 'failed', stop_reason = $2, finished_at = $3 WHERE id = $1 AND status = 'active'`, [runId, short(reason, 300), now.toISOString()]);
+    await c.query(`UPDATE workflow_run_steps SET status = 'stopped', finished_at = $2 WHERE run_id = $1 AND status = 'pending'`, [runId, now.toISOString()]);
+  }
+
   // ---- the scope a block's values see ----------------------------------------------------------------------------------------
 
   private async scope(c: Q, entity: WorkflowEntity, record: Record<string, any>, run: Record<string, any>, now: Date): Promise<WorkflowScope> {
@@ -225,6 +231,7 @@ export class WorkflowEngine {
         const approvers = peopleValue(def.settings.approvers, scope, 'id' in whoRes ? whoRes.id : '');
         if (!approvers.length) {
           await finishStep('failed', null, 'Choose who approves');
+          await this.failRun(c, runId, 'Nobody was chosen to approve', now);
           return false;
         }
         for (const [i, a] of approvers.entries()) {
@@ -262,7 +269,9 @@ export class WorkflowEngine {
       if (s.status === 'running') {
         await c.query(`UPDATE workflow_run_steps SET status = 'failed', error = $2, finished_at = $3 WHERE id = $1`,
           [stepId, 'Stopped part-way (the server restarted). Not repeated. Check the record.', now.toISOString()]);
-        return { s, skip: true };
+        // The run ends too: advancing would queue this same step again under a key that already exists, and hang for ever.
+        await this.failRun(c, s.run_id, 'A block stopped part-way (the server restarted)', now);
+        return null;
       }
       if (s.status !== 'waiting') return null;
       if (s.run_status !== 'active') {
@@ -270,10 +279,10 @@ export class WorkflowEngine {
         return null;
       }
       await c.query(`UPDATE workflow_run_steps SET status = 'running', started_at = $2 WHERE id = $1`, [stepId, now.toISOString()]);
-      return { s, skip: false };
+      return { s };
     });
     if (!claimed) return;
-    if (!claimed.skip) {
+    {
       const s = claimed.s;
       const def = (s.steps_snapshot as Step[])[s.step_index];
       const out = await this.runAction(tenantId, s.entity as WorkflowEntity, s.record_id, def, { ...s.variables }, s.actor_id, s.run_as, s.run_id, now);
@@ -281,8 +290,7 @@ export class WorkflowEngine {
         await c.query(`UPDATE workflow_run_steps SET status = $2, message = $3, error = $4, result = $5, run_as = $6, finished_at = $7 WHERE id = $1`,
           [stepId, out.status, out.message ? short(out.message) : null, out.error ? short(out.error) : null, out.result ? JSON.stringify(out.result) : null, out.who ?? null, now.toISOString()]);
         if (out.status === 'failed') {
-          await c.query(`UPDATE workflow_runs SET status = 'failed', stop_reason = $2, finished_at = $3 WHERE id = $1 AND status = 'active'`, [s.run_id, short(out.error ?? 'A block failed', 300), now.toISOString()]);
-          await c.query(`UPDATE workflow_run_steps SET status = 'stopped', finished_at = $2 WHERE run_id = $1 AND status = 'pending'`, [s.run_id, now.toISOString()]);
+          await this.failRun(c, s.run_id, out.error ?? 'A block failed', now);
         } else {
           await c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [s.run_id]);
         }
@@ -364,9 +372,13 @@ export class WorkflowEngine {
           const src = String(def.settings.source_entity ?? entity) as WorkflowEntity;
           const field = String(def.settings.field ?? '');
           const value = fillValue(def.settings.value, scope);
+          if (!(WORKFLOW_ENTITIES as readonly string[]).includes(src)) return { status: 'failed', error: 'Choose which records to loop over', who } as Done;
           const table = src === 'lead' ? 'leads' : src === 'deal' ? 'deals' : src === 'contact' ? 'contacts' : src === 'company' ? 'companies' : 'invoices';
-          if (!field) return { status: 'failed', error: 'Choose a field to match', who } as Done;
-          const rows = (await c.query(`SELECT * FROM ${table} WHERE ${field} = $1 LIMIT 50`, [value])).rows;
+          // The field is a column name in the query, so only the catalogue's own names are let through (CRM-46).
+          if (!FIELDS[src].some((f) => f.key === field)) return { status: 'failed', error: 'Choose a field to match', who } as Done;
+          const only = table === 'invoices' ? ` AND invoice_type = '${src}'` : '';
+          const live = table === 'leads' || table === 'deals' || table === 'invoices' ? ' AND deleted_at IS NULL' : '';
+          const rows = (await c.query(`SELECT * FROM ${table} WHERE ${field} = $1${only}${live} LIMIT 50`, [value])).rows;
           let n = 0;
           for (const r of rows) {
             for (const inner of (def.settings.steps ?? []) as Step[]) {

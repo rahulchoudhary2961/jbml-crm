@@ -105,6 +105,32 @@ describe('Workflow engine blocks (CRM-46)', () => {
     expect((await admin.query(`SELECT 1 FROM notifications WHERE user_id = $1`, [owner])).rows).toHaveLength(1);
   });
 
+  const runRow = async (id: string) => (await admin.query('SELECT status, stop_reason FROM workflow_runs WHERE id = $1', [id])).rows[0];
+
+  it('a loop only matches on a real field of the record, never on SQL written into the setting', async () => {
+    const d = await deal();
+    const w = await def([{ id: 's0', type: 'loop', name: 'Each', settings: { source_entity: 'deal', field: 'name = name OR name', value: 'x', steps: [] } }]);
+    const id = await engine.start(tenant, w, 'deal', d, owner);
+    await sweep();
+    expect(await runRow(id)).toMatchObject({ status: 'failed', stop_reason: 'Choose a field to match' });
+  });
+
+  it('a block that was running when the server stopped ends the run instead of leaving it waiting for ever', async () => {
+    const d = await deal();
+    const w = await def([{ id: 's0', type: 'notification', name: 'Tell', settings: { to: ['owner'], text: 'Hi' } }]);
+    const id = await engine.start(tenant, w, 'deal', d, owner);
+    await admin.query(`UPDATE workflow_run_steps SET status = 'running' WHERE run_id = $1`, [id]);
+    await sweep();
+    expect(await runRow(id)).toMatchObject({ status: 'failed' });
+  });
+
+  it('an approval with nobody to approve ends the run', async () => {
+    const d = await deal();
+    const w = await def([{ id: 's0', type: 'approval', name: 'Sign off', settings: { approvers: [] } }]);
+    const id = await engine.start(tenant, w, 'deal', d, owner);
+    expect(await runRow(id)).toMatchObject({ status: 'failed', stop_reason: 'Nobody was chosen to approve' });
+  });
+
   it('an "all" approval needs every approver, and a rejection stops the run', async () => {
     const d = await deal();
     const w = await def([{ id: 's0', type: 'approval', name: 'Sign off', settings: { approvers: [approverA, approverB], mode: 'all' } }]);
