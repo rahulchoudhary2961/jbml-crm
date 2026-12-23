@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { plural } from '@/lib/format';
 
 export type ViewEntity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `type:${string}`;
 export type ViewLayout = 'list' | 'board' | 'activities' | 'calendar';
@@ -33,14 +34,19 @@ function normal(s: ViewState) {
   return JSON.stringify({ filters, columns: s.columns, layout: s.layout });
 }
 
+/** The chosen columns a list can show now, in the person's own order (CRM-34). A column that is gone (a deleted custom field) is skipped. */
+export const shownColumns = (chosen: string[], columns: ColumnSpec[]): ColumnSpec[] =>
+  chosen.flatMap((id) => columns.find((c) => c.id === id) ?? []);
+
 /**
- * Saved views for the lead and deal lists (CRM-03): each person keeps their own named
- * filters, columns and layout, and can pick one to open by default.
+ * Saved views for every list (CRM-03, CRM-34): each person keeps their own named
+ * filters, columns with their order, and layout, and can pick one to open by default.
  */
 export function SavedViewsBar({
   entity,
   current,
   columns,
+  defaultColumns,
   onApply,
   onColumns,
   noColumns,
@@ -48,6 +54,8 @@ export function SavedViewsBar({
   entity: ViewEntity;
   current: ViewState;
   columns: ColumnSpec[];
+  /** The columns, in order, the list starts with; the picker offers the way back to them. */
+  defaultColumns?: string[];
   /** Called with a view to show, or null for the plain list. */
   onApply: (view: SavedView | null) => void;
   onColumns: (columns: string[]) => void;
@@ -168,7 +176,7 @@ export function SavedViewsBar({
           </Button>
         </>
       )}
-      {current.layout === 'list' && !noColumns && <ColumnPicker columns={columns} chosen={current.columns} onChange={onColumns} />}
+      {current.layout === 'list' && !noColumns && <ColumnPicker columns={columns} chosen={current.columns} defaults={defaultColumns} onChange={onColumns} />}
       {error && !dialog && (
         <span role="alert" className="text-sm text-danger-text">
           {error}
@@ -217,7 +225,7 @@ export function SavedViewsBar({
       )}
       {dialog === 'delete' && active && (
         <Modal title={`Delete “${active.name}”?`} onClose={() => setDialog(null)}>
-          <p className="text-base text-ink-700">The view goes away for you. No leads or deals are changed.</p>
+          <p className="text-base text-ink-700">The view goes away for you. No records are changed.</p>
           {error && (
             <p role="alert" className="text-sm text-danger-text">
               {error}
@@ -303,27 +311,102 @@ function NameDialog({
   );
 }
 
-/** Which optional columns the list shows. The record name column is always there. */
-function ColumnPicker({ columns, chosen, onChange }: { columns: ColumnSpec[]; chosen: string[]; onChange: (c: string[]) => void }) {
+/** Adds a column after its nearest neighbour in the usual order, so a list nobody rearranged keeps that order. */
+function withColumn(chosen: string[], id: string, columns: ColumnSpec[]) {
+  const usual = columns.map((c) => c.id);
+  for (let i = usual.indexOf(id) - 1; i >= 0; i--) {
+    const at = chosen.indexOf(usual[i]);
+    if (at >= 0) return [...chosen.slice(0, at + 1), id, ...chosen.slice(at + 1)];
+  }
+  return [id, ...chosen];
+}
+
+/**
+ * Which optional columns the list shows, and in what order. The record name is always the first column. Every move is a button, so it
+ * works from the keyboard; the focus stays with the column that moved. On a phone the box opens at the bottom of the screen.
+ */
+function ColumnPicker({ columns, chosen, defaults, onChange }: { columns: ColumnSpec[]; chosen: string[]; defaults?: string[]; onChange: (c: string[]) => void }) {
+  const box = useRef<HTMLDetailsElement>(null);
+  const moved = useRef<{ id: string; dir: 'up' | 'down' } | null>(null);
+  const [said, setSaid] = useState('');
+  useEffect(() => {
+    const h = (e: MouseEvent) => {
+      // A ticked row moves to the other group, so its old place is already gone from the page when this runs.
+      if (box.current?.open && document.contains(e.target as Node) && !box.current.contains(e.target as Node)) box.current.open = false;
+    };
+    document.addEventListener('click', h);
+    return () => document.removeEventListener('click', h);
+  }, []);
+  useEffect(() => {
+    const m = moved.current;
+    if (!m) return;
+    moved.current = null;
+    const at = (dir: string) => box.current?.querySelector<HTMLButtonElement>(`button[data-move="${m.id} ${dir}"]:not(:disabled)`);
+    (at(m.dir) ?? at(m.dir === 'up' ? 'down' : 'up'))?.focus();
+  });
+  const shown = shownColumns(chosen, columns);
+  const hidden = columns.filter((c) => !chosen.includes(c.id));
+  const move = (c: ColumnSpec, dir: 'up' | 'down') => {
+    const i = shown.indexOf(c);
+    const other = shown[dir === 'up' ? i - 1 : i + 1];
+    if (!other) return;
+    moved.current = { id: c.id, dir };
+    onChange(chosen.map((id) => (id === c.id ? other.id : id === other.id ? c.id : id)));
+    setSaid(`${c.label} is now column ${dir === 'up' ? i : i + 2} of ${shown.length}`);
+  };
+  const arrow = 'flex h-7 w-7 items-center justify-center rounded text-ink-500 hover:bg-surface-active disabled:cursor-default disabled:text-ink-400 disabled:hover:bg-transparent';
   return (
-    <details className="relative">
-      <summary className="flex h-7 cursor-pointer list-none items-center rounded border border-line bg-surface px-3 text-sm font-medium hover:bg-surface-subtle">
-        Columns ({chosen.length})
-      </summary>
-      <fieldset className="absolute right-0 z-10 mt-1 flex w-56 flex-col gap-1 rounded-md border border-line bg-surface p-3 shadow-sm">
-        <legend className="sr-only">Columns to show</legend>
-        {columns.map((c) => (
-          <label key={c.id} className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={chosen.includes(c.id)}
-              // Keep the order of the column list, whatever order they are ticked in.
-              onChange={(e) => onChange(columns.map((x) => x.id).filter((id) => (id === c.id ? e.target.checked : chosen.includes(id))))}
-            />
-            {c.label}
-          </label>
-        ))}
-      </fieldset>
+    <details
+      ref={box}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !box.current?.open) return;
+        box.current.open = false;
+        box.current.querySelector('summary')?.focus();
+      }}
+    >
+      <summary className="flex h-7 cursor-pointer list-none items-center rounded border border-line bg-surface px-3 text-sm font-medium hover:bg-surface-subtle">Columns ({shown.length})</summary>
+      <div className="fixed inset-x-4 bottom-4 z-30 flex max-h-[70vh] flex-col gap-3 overflow-y-auto rounded-md border border-line bg-surface p-3 shadow-md md:absolute md:inset-x-auto md:bottom-auto md:right-0 md:z-10 md:mt-1 md:w-72">
+        <fieldset className="flex flex-col">
+          <legend className="pb-1 text-sm text-ink-500">{shown.length ? 'Shown, in this order' : 'Only the name is shown'}</legend>
+          {shown.map((c, i) => (
+            <div key={c.id} className="flex items-center gap-1 rounded pl-1 hover:bg-surface-subtle">
+              <label className="flex min-w-0 flex-1 items-center gap-2 py-1 text-sm">
+                <input type="checkbox" checked onChange={() => onChange(chosen.filter((id) => id !== c.id))} />
+                <span className="truncate">{c.label}</span>
+              </label>
+              <button type="button" className={arrow} data-move={`${c.id} up`} aria-label={`Move ${c.label} earlier`} title="Move earlier" disabled={i === 0} onClick={() => move(c, 'up')}>
+                <span aria-hidden>↑</span>
+              </button>
+              <button type="button" className={arrow} data-move={`${c.id} down`} aria-label={`Move ${c.label} later`} title="Move later" disabled={i === shown.length - 1} onClick={() => move(c, 'down')}>
+                <span aria-hidden>↓</span>
+              </button>
+            </div>
+          ))}
+        </fieldset>
+        {hidden.length > 0 && (
+          <fieldset className="flex flex-col border-t border-line pt-2">
+            <legend className="sr-only">Not shown</legend>
+            <span aria-hidden className="pb-1 text-sm text-ink-500">
+              Not shown
+            </span>
+            {hidden.map((c) => (
+              <label key={c.id} className="flex items-center gap-2 rounded py-1 pl-1 text-sm hover:bg-surface-subtle">
+                <input type="checkbox" checked={false} onChange={() => onChange(withColumn(chosen, c.id, columns))} />
+                <span className="truncate">{c.label}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {defaults && defaults.join() !== chosen.join() && (
+          <Button size="sm" onClick={() => onChange(defaults)}>
+            Back to the usual {plural(defaults.length, 'column')}
+          </Button>
+        )}
+        <span role="status" className="sr-only">
+          {said}
+        </span>
+      </div>
     </details>
   );
 }

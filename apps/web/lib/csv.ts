@@ -79,15 +79,39 @@ export function downloadText(filename: string, text: string, type = 'text/csv;ch
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export type ExportFormat = 'xlsx' | 'csv';
+/** What the server answers with: CSV text, or an Excel file as base64. */
+interface ExportAnswer {
+  filename: string;
+  csv?: string;
+  xlsx?: string;
+  rows: number;
+  matching: number;
+  left_out?: number;
+  truncated: boolean;
+}
+
+function downloadBytes(filename: string, base64: string, type: string) {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
- * Downloads the file the server makes for a list (CRM-34): the list's filters, the person's reach, the export right. Resolves with
- * a sentence to show when records were left out or the file was cut, or '' when the file is the whole answer.
+ * Downloads the file the server makes for a list (CRM-34), as Excel or CSV: the list's filters, the person's reach, the export right.
+ * `list` is a list's name, or the path of a record type's own export. Resolves with a sentence to show when records were left out or
+ * the file was cut, or '' when the file is the whole answer.
  */
-export async function downloadExport(kind: 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices', qs: string): Promise<string> {
-  const r = await api<{ filename: string; csv: string; rows: number; matching: number; left_out: number; truncated: boolean }>(`/exports/${kind}?${qs}`);
-  downloadText(r.filename, r.csv);
+export async function downloadExport(list: 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `/record-types/${string}`, qs: string, format: ExportFormat = 'csv'): Promise<string> {
+  const r = await api<ExportAnswer>(`${list.startsWith('/') ? list : `/exports/${list}`}?${qs}${qs ? '&' : ''}format=${format}`);
+  if (r.xlsx) downloadBytes(r.filename, r.xlsx, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  else downloadText(r.filename, r.csv ?? '');
   const notes: string[] = [];
-  if (r.left_out > 0) notes.push(`${r.left_out} ${r.left_out === 1 ? 'record was' : 'records were'} left out because ${r.left_out === 1 ? 'it is' : 'they are'} marked not to be exported.`);
+  if (r.left_out) notes.push(`${r.left_out} ${r.left_out === 1 ? 'record was' : 'records were'} left out because ${r.left_out === 1 ? 'it is' : 'they are'} marked not to be exported.`);
   if (r.truncated) notes.push(`The file holds the first ${r.rows.toLocaleString('en-IN')} of ${r.matching.toLocaleString('en-IN')} matching records. Narrow the filters to export the rest.`);
   return notes.join(' ');
 }
