@@ -84,9 +84,10 @@ export function RolesView() {
       .catch(setError);
   }, [apply]);
   useEffect(() => {
-    // Only an owner or admin can open this; others get the no-access state below without asking the server.
-    if (admin) load();
-  }, [admin, load]);
+    // Only an owner or admin can open this; others get the no-access state below. Asking before we know who this is
+    // means a server that cannot be reached shows as an error, not as loading for ever.
+    if (!me || admin) load();
+  }, [me, admin, load]);
 
   const active = data?.roles.find((r) => r.id === activeId) ?? null;
   useEffect(() => {
@@ -171,11 +172,11 @@ export function RolesView() {
         <p className="text-base text-ink-500">Choose what each role may do with leads, deals, contacts, companies, quotes and invoices. Owners and admins always reach everything.</p>
       </div>
 
-      {!me ? (
+      {!me && !error ? (
         <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">
           Loading the roles…
         </div>
-      ) : !admin ? (
+      ) : me && !admin ? (
         <StateBox title="You don't have access">Only the owner or an admin can change roles and permissions. Ask them if you need to do something you cannot.</StateBox>
       ) : error ? (
         <ErrorState error={error} what="roles" onRetry={load} />
