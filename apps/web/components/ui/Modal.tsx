@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
 import { Button } from './Button';
 import { cn } from './cn';
 
-/** ❖ Modal — a native <dialog>, opened when mounted. Escape or "Close" calls onClose. */
+/** ❖ Modal — a native <dialog>, opened when mounted. Escape or the close button calls onClose. */
 export function Modal({
   title,
   onClose,
@@ -17,9 +18,20 @@ export function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Whatever had the focus when the dialog was asked for gets it back when the dialog goes away.
+  const [opener] = useState(() => (typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)));
   useEffect(() => {
-    if (ref.current && !ref.current.open) ref.current.showModal();
-  }, []);
+    const dialog = ref.current;
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+      // Typing can start at once: the first text field takes the focus (else the first choice), not the close button.
+      const field = (selector: string) => dialog.querySelector<HTMLElement>(`[data-modal-body] :is(${selector}):not(:disabled)`);
+      (field('input:not([type=hidden], [type=checkbox], [type=radio], [type=file], [type=date]), textarea') ?? field('select'))?.focus();
+    }
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [opener]);
   return (
     <dialog
       ref={ref}
@@ -29,11 +41,9 @@ export function Modal({
     >
       <div className="flex items-center justify-between border-b border-line px-5 py-3">
         <h2 className="text-lg font-semibold">{title}</h2>
-        <Button size="sm" onClick={onClose}>
-          Close
-        </Button>
+        <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close" title="Close (Esc)" leadingIcon={<X size={16} />} className="px-1" />
       </div>
-      <div className="flex max-h-[75vh] flex-col gap-3 overflow-y-auto px-5 py-4 [&>*]:shrink-0">{children}</div>
+      <div data-modal-body className="flex max-h-[75vh] flex-col gap-3 overflow-y-auto px-5 py-4 [&>*]:shrink-0">{children}</div>
     </dialog>
   );
 }

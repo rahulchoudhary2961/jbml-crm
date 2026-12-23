@@ -27,29 +27,24 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException('Missing token');
     }
 
-    try {
-      const userId = await this.auth.validateSession(token);
-      request.userId = userId;
+    // Only a bad session is a 401. Anything else (a database timeout, say) stays a server error: the web app
+    // signs the person out on a 401.
+    const userId = await this.auth.validateSession(token);
+    request.userId = userId;
 
-      // Get the requested tenantId from header
-      const requestedTenantId = request.headers['x-tenant-id'];
-      if (!requestedTenantId) {
-        throw new UnauthorizedException('Missing tenant ID');
-      }
-
-      // Validate that the user belongs to this tenant
-      const userTenants = await this.auth.getUserTenants(userId);
-      if (!userTenants.includes(requestedTenantId)) {
-        throw new UnauthorizedException('User does not belong to this tenant');
-      }
-
-      request.tenantId = requestedTenantId;
-      return true;
-    } catch (err) {
-      if (err instanceof UnauthorizedException) {
-        throw err;
-      }
-      throw new UnauthorizedException('Invalid token');
+    // Get the requested tenantId from header
+    const requestedTenantId = request.headers['x-tenant-id'];
+    if (!requestedTenantId) {
+      throw new UnauthorizedException('Missing tenant ID');
     }
+
+    // Validate that the user belongs to this tenant
+    const userTenants = await this.auth.getUserTenants(userId);
+    if (!userTenants.includes(requestedTenantId)) {
+      throw new UnauthorizedException('User does not belong to this tenant');
+    }
+
+    request.tenantId = requestedTenantId;
+    return true;
   }
 }

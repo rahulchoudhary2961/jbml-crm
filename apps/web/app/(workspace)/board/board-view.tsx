@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
-import { Button } from '@/components/ui';
+import { Button, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import {
   api,
@@ -275,8 +275,8 @@ export function BoardView() {
               count={col.tasks.length}
               canDelete={columns.length > 1}
               onRename={(name) => act(() => api(`/projects/${project.id}/stages/${col.id}`, { method: 'PUT', body: { name } }))}
-              onDelete={() => {
-                if (confirm(`Delete the “${col.name}” column? Its cards move to “${columns.find((c) => c.id !== col.id)?.name}”.`)) {
+              onDelete={async () => {
+                if (await confirmAction(`Delete the “${col.name}” column? Its cards move to “${columns.find((c) => c.id !== col.id)?.name}”.`)) {
                   void act(() => api(`/projects/${project.id}/stages/${col.id}`, { method: 'DELETE' }));
                 }
               }}

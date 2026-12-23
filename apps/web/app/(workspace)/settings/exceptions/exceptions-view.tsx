@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Skeleton } from '@/components/ui';
+import { Button, Skeleton, confirmAction } from '@/components/ui';
 import { InlineCell } from '@/components/crm/InlineCell';
 import { api } from '@/lib/api';
 import { formatDate } from '@/lib/tasks';
@@ -91,7 +91,7 @@ export function ExceptionsView() {
     });
 
   const remove = async (ids: string[]) => {
-    if (!confirm(`Remove ${ids.length === 1 ? 'this entry' : `${ids.length} entries`}? Emails and calls from ${ids.length === 1 ? 'it' : 'them'} can open new leads again.`)) return;
+    if (!(await confirmAction(`Remove ${ids.length === 1 ? 'this entry' : `${ids.length} entries`}? Emails and calls from ${ids.length === 1 ? 'it' : 'them'} can open new leads again.`))) return;
     try {
       await api('/crm-exceptions/remove', { method: 'POST', body: { ids } });
       setTicked(new Set());

@@ -23,11 +23,11 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
 }
 
 const variants: Record<ButtonVariant, string> = {
-  primary: 'bg-ink text-white border border-ink hover:bg-ink-800',
-  brand: 'bg-primary text-white border border-primary hover:bg-info-strong',
-  secondary: 'bg-surface text-ink border border-line hover:bg-surface-subtle',
-  danger: 'bg-danger-faint text-danger-text border border-danger-line hover:bg-danger-subtle',
-  ghost: 'bg-transparent text-ink border border-transparent hover:bg-surface-muted',
+  primary: 'bg-ink text-white border border-ink hover:bg-ink-800 active:bg-ink-700',
+  brand: 'bg-primary text-white border border-primary hover:bg-info-strong active:bg-blue-900',
+  secondary: 'bg-surface text-ink border border-line hover:bg-surface-subtle active:bg-surface-muted',
+  danger: 'bg-danger-faint text-danger-text border border-danger-line hover:bg-danger-subtle active:bg-danger-line',
+  ghost: 'bg-transparent text-ink border border-transparent hover:bg-surface-muted active:bg-surface-active',
 };
 
 // Figma uses 28px and 34px; snapped to the 4px grid (28px, 36px).

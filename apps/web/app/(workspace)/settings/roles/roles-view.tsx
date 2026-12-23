@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button } from '@/components/ui';
+import { Button, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { ACTION_LABEL, ENTITY_LABEL, LEVEL_LABEL, refreshAccess, type Action, type Entity, type Level } from '@/lib/access';
@@ -173,8 +173,8 @@ export function RolesView() {
                   key={r.id}
                   type="button"
                   aria-current={r.id === activeId}
-                  onClick={() => {
-                    if (dirty && !window.confirm('Discard the changes to this role?')) return;
+                  onClick={async () => {
+                    if (dirty && !(await confirmAction('Discard the changes to this role?'))) return;
                     setActiveId(r.id);
                     setMessage('');
                     setProblem('');
@@ -221,8 +221,8 @@ export function RolesView() {
                   size="sm"
                   variant="danger"
                   disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(`Delete the role “${active.name}”? Its people go back to the default role.`)) void once(() => run(() => api<RolesData>(`/access/roles/${active.id}`, { method: 'DELETE' }), 'Role deleted.', null));
+                  onClick={async () => {
+                    if (await confirmAction(`Delete the role “${active.name}”? Its people go back to the default role.`)) void once(() => run(() => api<RolesData>(`/access/roles/${active.id}`, { method: 'DELETE' }), 'Role deleted.', null));
                   }}
                 >
                   Delete role

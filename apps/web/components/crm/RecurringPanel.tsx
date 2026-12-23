@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { RecurringDialog } from '@/components/crm/RecurringDialog';
 import { api } from '@/lib/api';
 import { formatDay } from '@/lib/deals';
@@ -92,8 +92,8 @@ export function RecurringPanel({ dealId, people, canChange, onChanged }: { dealI
               <Button
                 size="sm"
                 variant="danger"
-                onClick={() => {
-                  if (confirm('Stop repeating this deal? Deals already made stay.')) void act(`/recurring-deals/${t.id}`, 'DELETE', 'Schedule stopped.');
+                onClick={async () => {
+                  if (await confirmAction('Stop repeating this deal? Deals already made stay.')) void act(`/recurring-deals/${t.id}`, 'DELETE', 'Schedule stopped.');
                 }}
               >
                 Stop

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Labeled, Modal, Skeleton, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Skeleton, fieldClass, confirmAction } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { useOnce } from '@/lib/use-once';
 import { TARGET_LABEL, embedLink, iframeSnippet, scriptSnippet, type FormTarget, type Meta, type WebForm } from '@/lib/web-forms';
@@ -103,7 +103,7 @@ export function FormsView() {
                       <Button size="sm" onClick={() => setEditing(f)}>Edit</Button>
                       <Button size="sm" onClick={() => void act(() => api(`/web-forms/${f.id}`, { method: 'PUT', body: { is_active: !f.is_active } }))} disabled={busy}>{f.is_active ? 'Close' : 'Open'}</Button>
                       <Button size="sm" onClick={() => void act(() => api(`/web-forms/${f.id}/duplicate`, { method: 'POST' }))} disabled={busy || atLimit}>Duplicate</Button>
-                      <Button size="sm" variant="danger" onClick={() => confirm(`Delete the form “${f.name}”? Its link stops working. Records it made stay.`) && void act(() => api(`/web-forms/${f.id}`, { method: 'DELETE' }))} disabled={busy}>Delete</Button>
+                      <Button size="sm" variant="danger" onClick={async () => (await confirmAction(`Delete the form “${f.name}”? Its link stops working. Records it made stay.`)) && void act(() => api(`/web-forms/${f.id}`, { method: 'DELETE' }))} disabled={busy}>Delete</Button>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-sm">

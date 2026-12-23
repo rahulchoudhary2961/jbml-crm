@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldBase, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api, ApiError } from '@/lib/api';
 import {
@@ -89,13 +89,14 @@ export function AutomationView() {
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    const link = (e: MouseEvent) => {
+    const link = async (e: MouseEvent) => {
       const a = (e.target as Element).closest?.('a[href]');
       if (!a || e.ctrlKey || e.metaKey || e.shiftKey || a.getAttribute('target') === '_blank') return;
-      if (!confirm('You have unsaved changes to these rules. Leave without saving?')) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      // The click has to be stopped before asking: by the time there is an answer the browser has moved on.
+      e.preventDefault();
+      e.stopPropagation();
+      const href = a.getAttribute('href') ?? '/';
+      if (await confirmAction('Leave without saving? You have unsaved changes to these rules.', { confirmLabel: 'Leave' })) router.push(href);
     };
     window.addEventListener('beforeunload', warn);
     document.addEventListener('click', link, true);
@@ -103,10 +104,10 @@ export function AutomationView() {
       window.removeEventListener('beforeunload', warn);
       document.removeEventListener('click', link, true);
     };
-  }, [dirty]);
+  }, [dirty, router]);
 
-  const leave = (go: () => void) => {
-    if (dirty && !confirm('You have unsaved changes to these rules. Leave without saving?')) return;
+  const leave = async (go: () => void) => {
+    if (dirty && !(await confirmAction('You have unsaved changes to these rules. Leave without saving?'))) return;
     setSelected(new Set());
     setSelecting(false);
     setNotice(null);
@@ -255,7 +256,7 @@ export function AutomationView() {
                       onMove={(d) => move(i, d)}
                       onToggle={() => update(i.key, (x) => ({ ...x, enabled: !x.enabled }))}
                       onCopy={() => setDraft((list) => { const at = list.findIndex((x) => x.key === i.key); const c = { ...clone(i), id: undefined, key: newKey(), name: `${i.name} (copy)` }; return [...list.slice(0, at + 1), c, ...list.slice(at + 1)]; })}
-                      onDelete={() => confirm(`Delete “${i.name}”?`) && update(i.key, () => null)}
+                      onDelete={async () => (await confirmAction(`Delete “${i.name}”?`)) && update(i.key, () => null)}
                     />
                   ))
                 )}

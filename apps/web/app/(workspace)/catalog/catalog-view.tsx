@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, parseCsv, rowsToObjects, toCsv } from '@/lib/csv';
@@ -215,7 +215,7 @@ function ProductForm({ product, onClose, onSaved }: { product?: Product; onClose
         {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
         <div className="flex justify-between md:col-span-2">
           {product ? (
-            <Button variant="danger" onClick={async () => { if (confirm(`Remove ${product.name} from the catalog? Old invoices keep it.`)) { await api(`/products/${product.id}`, { method: 'DELETE' }); onSaved('Product removed.'); } }}>Remove</Button>
+            <Button variant="danger" onClick={async () => { if (await confirmAction(`Remove ${product.name} from the catalog? Old invoices keep it.`)) { await api(`/products/${product.id}`, { method: 'DELETE' }); onSaved('Product removed.'); } }}>Remove</Button>
           ) : <span />}
           <Button type="submit" variant="primary">Save</Button>
         </div>

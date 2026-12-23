@@ -41,3 +41,9 @@ export function formatMoney(minor: number | null | undefined, cur: MoneyCurrency
   const sym = /^[A-Za-z]+$/.test(cur.symbol) ? `${cur.symbol} ` : cur.symbol;
   return `${n < 0 ? '-' : ''}${sym}${digits}`;
 }
+
+/** An Indian mobile number as people read it: "9811100055" or "+919811100055" -> "+91 98111 00055". Others are shown as typed. */
+export function formatPhone(phone: string): string {
+  const m = /^(?:\+91|91|0)?([6-9]\d{4})(\d{5})$/.exec(phone.replace(/[\s-]/g, ''));
+  return m ? `+91 ${m[1]} ${m[2]}` : phone;
+}

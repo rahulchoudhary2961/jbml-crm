@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { useOnce } from '@/lib/use-once';
@@ -208,7 +208,7 @@ export function MessengerView() {
                     type="button"
                     className="hover:text-danger-text hover:underline"
                     onClick={async () => {
-                      if (!confirm('Delete this message?')) return;
+                      if (!(await confirmAction('Delete this message?'))) return;
                       await api(`/messages/${m.id}`, { method: 'PUT', body: { delete: true } });
                       await loadChat();
                     }}
@@ -312,7 +312,7 @@ export function MessengerView() {
                 {view.chat.kind === 'group' && (
                   <>
                     <Button size="sm" onClick={() => setAddOpen(true)}>Add people</Button>
-                    <Button size="sm" onClick={async () => { if (!confirm('Leave this group?')) return; await api(`/chats/${activeId}/leave`, { method: 'POST' }); setActiveId(null); router.replace('/messenger'); await loadChats(); }}>Leave</Button>
+                    <Button size="sm" onClick={async () => { if (!(await confirmAction('Leave this group?'))) return; await api(`/chats/${activeId}/leave`, { method: 'POST' }); setActiveId(null); router.replace('/messenger'); await loadChats(); }}>Leave</Button>
                   </>
                 )}
               </span>

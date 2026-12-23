@@ -9,7 +9,7 @@ import { DealActivityBoard, DealCalendar } from './deal-views';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
-import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
@@ -333,7 +333,7 @@ export function DealsView() {
   };
 
   const deleteRow = async (deal: Deal) => {
-    if (!confirm(`Delete ${deal.name}? It moves to the recycle bin for 30 days.`)) return;
+    if (!(await confirmAction(`Delete ${deal.name}? It moves to the recycle bin for 30 days.`))) return;
     try {
       await api(`/deals/${deal.id}`, { method: 'DELETE' });
       setNotice({ ok: true, text: 'Deal moved to the recycle bin.' });
@@ -1127,7 +1127,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
                 disabled={pipeline.is_default}
                 title={pipeline.is_default ? 'Make another pipeline the default first' : undefined}
                 onClick={async () => {
-                  if (!confirm(`Delete the pipeline “${pipeline.name}”?`)) return;
+                  if (!(await confirmAction(`Delete the pipeline “${pipeline.name}”?`))) return;
                   try {
                     await api(`/deals/pipelines/${pipeline.id}`, { method: 'DELETE' });
                     onSaved('', 'Pipeline deleted.');
