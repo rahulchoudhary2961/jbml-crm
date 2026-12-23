@@ -14,6 +14,8 @@ export function formatNumber(n: number): string {
 
 /** Short rupee amounts for totals: 1840000 -> "₹18.4 L", 124000000 -> "₹12.40 Cr". */
 export function formatCompactINR(amount: number): string {
+  // Below a lakh the short form hides the amount (₹53,100 would read "₹0.5 L"), so it is written out.
+  if (Math.abs(amount) < 100_000) return formatINR(amount);
   if (amount >= 10_000_000) return `₹${(amount / 10_000_000).toFixed(2)} Cr`;
   return `₹${(amount / 100_000).toFixed(1)} L`;
 }
@@ -46,4 +48,9 @@ export function formatMoney(minor: number | null | undefined, cur: MoneyCurrency
 export function formatPhone(phone: string): string {
   const m = /^(?:\+91|91|0)?([6-9]\d{4})(\d{5})$/.exec(phone.replace(/[\s-]/g, ''));
   return m ? `+91 ${m[1]} ${m[2]}` : phone;
+}
+
+/** "1 invoice", "3 invoices". */
+export function plural(n: number, word: string): string {
+  return `${formatNumber(n)} ${word}${n === 1 ? '' : 's'}`;
 }

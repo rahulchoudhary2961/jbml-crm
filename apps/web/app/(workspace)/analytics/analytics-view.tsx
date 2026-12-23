@@ -7,7 +7,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, toCsv } from '@/lib/csv';
 import { formatDay, rupees, type Pipeline } from '@/lib/deals';
-import { formatCompactINR } from '@/lib/format';
+import { formatCompactINR, plural } from '@/lib/format';
 import { personById, type Person } from '@/lib/tasks';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 
@@ -180,10 +180,10 @@ export function AnalyticsView() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-            <KpiTile label="Invoiced" value={formatCompactINR(data.revenue.invoiced_in_paise / 100)} delta={`${data.revenue.invoice_count} invoices`} />
+            <KpiTile label="Invoiced" value={formatCompactINR(data.revenue.invoiced_in_paise / 100)} delta={plural(data.revenue.invoice_count, 'invoice')} />
             <KpiTile label="Collected" value={formatCompactINR(data.revenue.collected_in_paise / 100)} delta="payments received" />
             <KpiTile label="Outstanding" value={formatCompactINR(data.revenue.outstanding_in_paise / 100)} delta={`${data.revenue.overdue_count} overdue`} sentiment={data.revenue.overdue_count ? 'negative' : 'neutral'} />
-            <KpiTile label="Open pipeline" value={formatCompactINR(data.deals.open_value_in_paise / 100)} delta={`${data.deals.open} deals · ${formatCompactINR(data.deals.weighted_value_in_paise / 100)} weighted`} />
+            <KpiTile label="Open pipeline" value={formatCompactINR(data.deals.open_value_in_paise / 100)} delta={`${plural(data.deals.open, 'deal')} · ${formatCompactINR(data.deals.weighted_value_in_paise / 100)} weighted`} />
             <KpiTile label="Win rate" value={data.deals.win_rate_percent === null ? '—' : `${data.deals.win_rate_percent}%`} delta={`${data.deals.won} won · ${data.deals.lost} lost`} />
           </div>
 

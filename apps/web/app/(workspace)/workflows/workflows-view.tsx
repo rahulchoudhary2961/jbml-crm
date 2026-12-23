@@ -88,7 +88,7 @@ export function WorkflowsView() {
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-ink">Workflows</h1>
+          <h1 className="text-3xl font-semibold">Workflows</h1>
           <p className="text-base text-ink-500">Multi-step automation for leads, deals, contacts, companies, quotes and invoices.</p>
         </div>
         <div className="flex items-center gap-2">
@@ -98,8 +98,8 @@ export function WorkflowsView() {
 
       {view === 'workflows' && (
         <>
-          <div className="flex items-center justify-between gap-3">
-            <Tabs tabs={tabs} value={entity} onChange={(v) => setEntity(v as WorkflowEntity | 'all')} label="Record type" idPrefix="wf-entity" />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Tabs className="max-w-full overflow-x-auto" tabs={tabs} value={entity} onChange={(v) => setEntity(v as WorkflowEntity | 'all')} label="Record type" idPrefix="wf-entity" />
             <div className="flex items-center gap-2">
               <input
                 ref={fileInput}
@@ -117,6 +117,7 @@ export function WorkflowsView() {
               </Button>
               <Button
                 size="sm"
+                variant="primary"
                 onClick={() => setEditing('new')}
                 disabled={all.length >= WORKFLOW_LIMIT}
                 title={all.length >= WORKFLOW_LIMIT ? `Up to ${WORKFLOW_LIMIT} workflows` : undefined}
@@ -455,7 +456,9 @@ function WorkflowEditor({
         <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
-        <Button onClick={save} loading={saving} disabled={!name.trim() || steps.length === 0}>
+        {/* A greyed-out button must say what is missing. */}
+        {(!name.trim() || steps.length === 0) && <span className="mr-auto self-center text-sm text-ink-500">{!name.trim() ? 'Give the workflow a name to save it.' : 'Add at least one block to save it.'}</span>}
+        <Button variant="primary" onClick={save} loading={saving} disabled={!name.trim() || steps.length === 0}>
           Save workflow
         </Button>
       </div>

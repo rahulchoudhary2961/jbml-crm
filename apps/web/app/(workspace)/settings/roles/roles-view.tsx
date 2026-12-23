@@ -184,7 +184,7 @@ export function RolesView() {
           Loading the roles…
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[15rem_1fr]">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
           <nav aria-label="Roles" className="flex flex-col gap-2">
             <div className="flex flex-row flex-wrap gap-1 md:flex-col">
               {data.roles.map((r) => (
@@ -251,7 +251,7 @@ export function RolesView() {
             {locked && <p className="rounded-md border border-line bg-surface-subtle p-3 text-base text-ink-700">The Administrator role always allows everything and cannot be changed.</p>}
 
             <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-              <table className="w-full min-w-[40rem] text-left text-base">
+              <table className="w-full min-w-[56rem] text-left text-base">
                 <caption className="sr-only">What {active.name} may do with each kind of record</caption>
                 <thead>
                   <tr className="border-b border-line text-sm text-ink-500">
@@ -300,7 +300,7 @@ export function RolesView() {
                   The deal row above applies to every pipeline. Here a pipeline can differ: for example read all deals in Sales, but only your own in Renewals, or none in Partners.
                 </p>
                 <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-                  <table className="w-full min-w-[40rem] text-left text-base">
+                  <table className="w-full min-w-[56rem] text-left text-base">
                     <caption className="sr-only">What {active.name} may do with deals in each pipeline</caption>
                     <thead>
                       <tr className="border-b border-line text-sm text-ink-500">
@@ -351,7 +351,7 @@ export function RolesView() {
                 <h3 className="text-md font-semibold">Record types</h3>
                 <p className="text-sm text-ink-500">Each of the company’s own record types has its own levels: there’s no general row above these, so a type left blank here is “none” for this role.</p>
                 <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-                  <table className="w-full min-w-[40rem] text-left text-base">
+                  <table className="w-full min-w-[56rem] text-left text-base">
                     <caption className="sr-only">What {active.name} may do with each record type</caption>
                     <thead>
                       <tr className="border-b border-line text-sm text-ink-500">

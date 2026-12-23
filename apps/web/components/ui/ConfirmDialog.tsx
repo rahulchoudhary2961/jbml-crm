@@ -49,8 +49,10 @@ function ConfirmDialog({ ask }: { ask: Ask }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
-    if (ref.current && !ref.current.open) ref.current.showModal();
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
     return () => {
+      dialog?.close();
       if (opener?.isConnected) opener.focus();
     };
   }, [opener]);
