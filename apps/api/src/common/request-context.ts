@@ -7,6 +7,16 @@ export type RequestWho = { tenantId: string; userId: string };
 export const requestWho = new AsyncLocalStorage<RequestWho>();
 
 /**
+ * What led to the work being done now, while an automation rule or a workflow is acting: `by` is the one acting, `chain` holds every
+ * rule and workflow whose doing led here in one go, itself included. The database writes both on the events its changes cause, so the
+ * engines never start a rule or a workflow again by its own doing. Unset for what people do.
+ */
+export type Cause = { chain: string[]; by: string | null };
+export const causedBy = new AsyncLocalStorage<Cause>();
+/** After a wait this long (or a person's decision) things no longer happen in one go: "copy this deal every month" is meant to go on. */
+export const CHAIN_BREAK_MS = 60_000;
+
+/**
  * Many services pass only the company to the database. Rather than trust every one of them to pass the person as
  * well, the person is remembered for the whole request here, and the database layer fills them in. Row-level
  * security then applies the person's role to every query, including ones written before roles existed.

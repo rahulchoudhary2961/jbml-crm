@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient, types } from 'pg';
-import { requestWho } from '../common/request-context.js';
+import { causedBy, requestWho } from '../common/request-context.js';
 
 export type DbContext = { tenantId?: string; userId?: string; system?: boolean };
 
@@ -45,6 +45,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (tenantId) sets.push(`set_config('app.tenant_id', $${values.push(tenantId)}, true)`);
     if (userId) sets.push(`set_config('app.user_id', $${values.push(userId)}, true)`);
     if (context?.system || !userId) sets.push("set_config('app.system', 'on', true)");
+    // A rule or a workflow at work: the events its changes cause say so (CRM-44, CRM-46).
+    const cause = causedBy.getStore();
+    if (cause) sets.push(`set_config('app.chain', $${values.push(cause.chain.join(','))}, true)`, `set_config('app.chain_by', $${values.push(cause.by ?? '')}, true)`);
     // PostgreSQL's just-in-time compiler is for long analytic queries. Every query here carries row-level-security sub-plans, which
     // push its estimated cost over the JIT threshold, and compiling them took 30 s for a query that runs in 0.4 s without it. Set per
     // transaction, in the same round trip, because a connection pooler may refuse startup options or share one session between users.

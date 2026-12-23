@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Button, Labeled, StatusChip, confirmAction, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { plural } from '@/lib/format';
 import { newKey, type Catalogue, type StateButton, type Step, type WorkflowState } from '@/lib/workflows';
 import { BlockList, move } from './block-list';
 import { PeoplePicker, type StepContext } from './step-editor';
@@ -96,9 +97,9 @@ export function StatesEditor({ states, types, context, onChange }: { states: Wor
 
               {!shown && (
                 <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-500">
-                  {s.steps.length > 0 && <li>{s.steps.length === 1 ? '1 block' : `${s.steps.length} blocks`}</li>}
+                  {s.steps.length > 0 && <li>{plural(s.steps.length, 'block')}</li>}
                   {!s.final && s.buttons.map((b) => <li key={b.id}><span className="text-ink-700">{b.label || 'Button'}</span> → {nameOf(b.to)}</li>)}
-                  {!s.final && s.timeout && <li>After {s.timeout.amount} {s.timeout.unit} → {nameOf(s.timeout.to)}</li>}
+                  {!s.final && s.timeout && <li>After {plural(s.timeout.amount, s.timeout.unit.slice(0, -1))} → {nameOf(s.timeout.to)}</li>}
                   {!s.final && !s.buttons.length && !s.timeout && !s.steps.some((x) => x.type === 'goto') && <li className="text-warning-strong">No way out yet</li>}
                   {s.final && !s.steps.length && <li>The workflow ends here.</li>}
                 </ul>
@@ -167,7 +168,7 @@ function Buttons({ buttons, others, people, onChange }: { buttons: StateButton[]
             </div>
             {/* Nobody ticked would mean everybody, so the last one stays ticked. */}
             {some && <PeoplePicker tokens={WHO} value={b.who} people={people} onChange={(who) => who.length && patch(b.id, { who })} />}
-            {some && b.who.length === 1 && <p className="text-sm text-ink-500">At least one stays ticked. Choose “Anyone who can edit” to open it to everyone.</p>}
+            {some && <p className="text-sm text-ink-500">They must also be able to see the record.{b.who.length === 1 && ' At least one stays ticked: choose “Anyone who can edit” to open it to everyone.'}</p>}
             <Button size="sm" variant="ghost" className="self-end" aria-label={`Remove button ${b.label || i + 1}`} onClick={() => onChange(buttons.filter((x) => x.id !== b.id))}>Remove button</Button>
           </div>
         );

@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, OnModuleDestroy, OnModuleInit } from '
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
-import { requestWho } from '../common/request-context.js';
+import { CHAIN_BREAK_MS, causedBy, requestWho } from '../common/request-context.js';
 import { defOf, withDefaults, type AutoEntity } from './catalogue.js';
 import { meets, type Conditions } from './conditions.js';
 import { AutomationExecutors, type Outcome, type X } from './executors.js';
@@ -21,6 +21,9 @@ export const API_EVENTS = [
 export type ApiEvent = (typeof API_EVENTS)[number];
 /** A record that changes stage more than this often in 10 minutes by automation is stopped, so two rules cannot bounce it for ever. */
 const LOOP_LIMIT = 30;
+
+/** Something that happened to a record. `chain`: the rules and workflows whose doing led to it in one go; empty when a person did it. */
+type AutoEvent = { event: string; entity: AutoEntity; record_id: string; data: Record<string, any>; at: string; chain?: string[] };
 
 type Sys = { tenantId: string; system: true };
 const sys = (tenantId: string): Sys => ({ tenantId, system: true });
@@ -42,6 +45,9 @@ export async function companyTime(q: Q): Promise<CompanyTime> {
  * Exactly once: a job is claimed by one worker (SKIP LOCKED), and a step moves waiting -> running in its own transaction before it
  * acts. A step found "running" when its job is claimed again (the server stopped part-way) is marked failed, never repeated, so a
  * rule never acts twice. A failure is recorded on the step with its reason and does not hold up other records.
+ *
+ * Never without end: in one go, a rule is not run again by its own doing ("copy deal" on the first stage would copy its own copies for
+ * ever). Events carry the chain of rules that led to them; see advance.
  */
 @Injectable()
 export class AutomationEngine {
@@ -104,7 +110,7 @@ export class AutomationEngine {
   // ---- events --------------------------------------------------------------------------------------------------------------------
 
   private async onEvent(job: Job, now: Date) {
-    const p = job.payload as { event: string; entity: AutoEntity; record_id: string; data: Record<string, any>; at: string };
+    const p = job.payload as AutoEvent;
     if (p.event === 'removed') {
       await this.stopRecord(job.tenantId, p.record_id, 'The record went to the recycle bin');
       return;
@@ -119,7 +125,7 @@ export class AutomationEngine {
   }
 
   /** A record entered a stage: its other runs stop (unless one was waiting for this stage), and the stage's rules start. */
-  private async onEntered(tenantId: string, p: { entity: AutoEntity; record_id: string; data: Record<string, any>; at: string }, now: Date) {
+  private async onEntered(tenantId: string, p: AutoEvent, now: Date) {
     const resume: string[] = [];
     let started: string | null = null;
     await this.tx(tenantId, async (c) => {
@@ -143,6 +149,8 @@ export class AutomationEngine {
         }
       }
       await this.stopRecord(tenantId, p.record_id, `Moved to “${here?.name ?? 'another stage'}”`, resume, c as PoolClient);
+      // They go on because of this move, so what led to it is what leads to their next rules.
+      if (resume.length) await c.query(`UPDATE automation_runs SET chain = $2 WHERE id = ANY($1::uuid[])`, [resume, p.chain ?? []]);
       // The record has moved on since this event: a later event starts that stage's rules.
       if (stageOf(p.entity, rec) !== stage) return;
       const rules = (await c.query(
@@ -153,12 +161,12 @@ export class AutomationEngine {
       if (!rules.length) return;
       const looping = await this.loopGuard(c, p.record_id);
       const run = (await c.query(
-        `INSERT INTO automation_runs (tenant_id, entity, record_id, pipeline_id, stage, status, stop_reason, started_at, finished_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $6 = 'stopped' THEN now() END) RETURNING id`,
+        `INSERT INTO automation_runs (tenant_id, entity, record_id, pipeline_id, stage, status, stop_reason, started_at, finished_at, chain)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $6 = 'stopped' THEN now() END, $9) RETURNING id`,
         [tenantId, p.entity, p.record_id, pipelineOf(p.entity, rec), stage, looping ? 'stopped' : 'active',
          looping ? 'Stopped: rules moved this record between stages too often. Check for two rules that undo each other.' : null,
          // When it entered, by the database's clock, never later than this sweep's "now" (the two clocks differ by a few ms).
-         p.at && new Date(p.at).getTime() < now.getTime() ? p.at : now.toISOString()]
+         p.at && new Date(p.at).getTime() < now.getTime() ? p.at : now.toISOString(), p.chain ?? []]
       )).rows[0].id as string;
       let block = 0;
       for (const [i, r] of rules.entries()) {
@@ -238,8 +246,14 @@ export class AutomationEngine {
           }
           // A time already passed (the record arrived late) runs at once.
           const at = due.at.getTime() < now.getTime() ? now : due.at;
+          // After a wait only the rule itself is left in the chain: a deal copied on its close date gives a copy whose date has come too.
+          const waits = at.getTime() - now.getTime() >= CHAIN_BREAK_MS;
+          if (!waits && (run.chain as string[]).includes(rule.id)) {
+            await set('skipped', 'Not run again: this rule led here itself, and would have gone on for ever');
+            continue;
+          }
           await c.query(`UPDATE automation_steps SET status = 'waiting', run_at = $2 WHERE id = $1`, [s.id, at.toISOString()]);
-          await this.queue.enqueue({ tenantId, kind: 'automation.step', payload: { step_id: s.id }, runAt: at, key: `step:${s.id}`, maxAttempts: 1 }, c as PoolClient);
+          await this.queue.enqueue({ tenantId, kind: 'automation.step', payload: { step_id: s.id, waits, chain: waits ? [rule.id] : [...(run.chain as string[]), rule.id] }, runAt: at, key: `step:${s.id}`, maxAttempts: 1 }, c as PoolClient);
           queued++;
         }
         // Nothing to wait for in this block (every step finished at once): go straight on to the next.
@@ -277,12 +291,14 @@ export class AutomationEngine {
     if (!claimed) return;
     if (!claimed.skip) {
       const s = claimed.s;
-      const out = await this.runStep(tenantId, s.entity as AutoEntity, s.record_id, s.rule_id, s.run_id, now);
+      const out = await this.runStep(tenantId, s.entity as AutoEntity, s.record_id, s.rule_id, s.run_id, now, (job.payload.chain as string[] | undefined) ?? [s.rule_id].filter(Boolean));
       await this.tx(tenantId, async (c) => {
         await c.query(
           `UPDATE automation_steps SET status = $2, message = $3, error = $4, result = $5, run_as = $6, finished_at = $7 WHERE id = $1`,
           [stepId, out.status, out.message ? short(out.message) : null, out.error ? short(out.error) : null, out.result ? JSON.stringify(out.result) : null, out.runAs, now.toISOString()]
         );
+        // The rules after a wait are not in one go with what came before it.
+        if (job.payload.waits) await c.query(`UPDATE automation_runs SET chain = '{}' WHERE id = $1`, [s.run_id]);
         // "Change stage", "Change pipeline", converting or deleting: the record moved on, so the rest of this run stops.
         if (out.stop) {
           await c.query(`UPDATE automation_runs SET status = 'stopped', stop_reason = $2, finished_at = $3 WHERE id = $1 AND status = 'active'`, [s.run_id, short(out.stop, 300), now.toISOString()]);
@@ -316,7 +332,7 @@ export class AutomationEngine {
     return { record: rec, ...rel, stage, result: results, today: istParts(now).date };
   }
 
-  private async runStep(tenantId: string, entity: AutoEntity, recordId: string, ruleId: string | null, runId: string, now: Date) {
+  private async runStep(tenantId: string, entity: AutoEntity, recordId: string, ruleId: string | null, runId: string, now: Date, chain: string[]) {
     type Done = { status: 'done' | 'failed' | 'skipped'; message?: string; error?: string; result?: Record<string, unknown>; stop?: string; runAs: string | null };
     const prep = await this.tx(tenantId, async (c) => {
       const rule = ruleId ? (await c.query(`SELECT * FROM automation_rules WHERE id = $1`, [ruleId])).rows[0] : null;
@@ -338,7 +354,7 @@ export class AutomationEngine {
       schedule: prep.time.schedule, daysOff: prep.time.daysOff,
     };
     try {
-      const out: Outcome = await this.exec.run(prep.rule.type, x);
+      const out: Outcome = await causedBy.run({ chain, by: ruleId }, () => this.exec.run(prep.rule.type, x));
       return { status: out.skipped ? 'skipped' : 'done', message: out.message, result: out.result, stop: out.stop, runAs: prep.who } as Done;
     } catch (err) {
       return { status: 'failed', error: err instanceof Error ? err.message : String(err), runAs: prep.who } as Done;
@@ -370,9 +386,10 @@ export class AutomationEngine {
 
   /**
    * Something happened to a record: a trigger on a later stage (or an earlier one, when it may move records back) moves the record
-   * there, as the trigger's person (default: the owner). With several, the furthest stage wins.
+   * there, as the trigger's person (default: the owner). With several, the furthest stage wins. The move passes on what led here; a
+   * trigger needs no guard of its own, since it never hears of a stage, so every way back to it goes through a rule or a workflow.
    */
-  private async onTrigger(tenantId: string, p: { event: string; entity: AutoEntity; record_id: string; data: Record<string, any> }, now: Date) {
+  private async onTrigger(tenantId: string, p: AutoEvent, now: Date) {
     const plan = await this.tx(tenantId, async (c) => {
       await c.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`automation:${p.record_id}`]);
       const rec = await loadRecord(c, p.entity, p.record_id);
@@ -414,12 +431,14 @@ export class AutomationEngine {
       status = 'failed';
       error = plan.who.error;
     } else {
+      const userId = plan.who.id;
       const x: X = {
-        tenantId, userId: plan.who.id, entity: p.entity, recordId: p.record_id, record: plan.rec, s: {}, ruleId: plan.t.id, runId: null, now, test: false,
+        tenantId, userId, entity: p.entity, recordId: p.record_id, record: plan.rec, s: {}, ruleId: plan.t.id, runId: null, now, test: false,
         schedule: plan.time.schedule, daysOff: plan.time.daysOff,
       };
       try {
-        await requestWho.run({ tenantId, userId: plan.who.id }, () => this.exec.moveTo(x, plan.t.stage, `Moved by the trigger “${plan.t.name}”`));
+        const move = () => this.exec.moveTo(x, plan.t.stage, `Moved by the trigger “${plan.t.name}”`);
+        await causedBy.run({ chain: p.chain ?? [], by: null }, () => requestWho.run({ tenantId, userId }, move));
         message = `Moved it to “${plan.target.name}”`;
       } catch (err) {
         status = 'failed';

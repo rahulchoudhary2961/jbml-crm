@@ -115,6 +115,35 @@ describe('Workflow engine blocks (CRM-46)', () => {
     expect(await runRow(id)).toMatchObject({ status: 'failed', stop_reason: 'Choose a field to match' });
   });
 
+  it('a loop says how many records it did, which could not be done and why, and when there were too many', async () => {
+    const d = await deal();
+    const many = (source: string, n: number, who: string | null) =>
+      admin.query(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, status, source) SELECT $1, 'Looped ' || i, $2, $3, $4, 'open', $5 FROM generate_series(1, $6::int) i`, [tenant, pipeline, sNew, who, source, n]);
+    const loop = async (source: string) => {
+      const w = await def([{ id: 's0', type: 'loop', name: 'Each', settings: { source_entity: 'deal', field: 'source', value: source, steps: [{ id: 'i0', type: 'notification', name: 'Tell', settings: { to: ['owner'], text: 'About {{record.name}}' } }] } }]);
+      const id = await engine.start(tenant, w, 'deal', d, owner);
+      await sweep();
+      const step = (await admin.query('SELECT status, message, error FROM workflow_run_steps WHERE run_id = $1', [id])).rows[0];
+      return { ...step, run: (await runRow(id)).status };
+    };
+    await many('few', 2, owner);
+    await many('few', 1, null);
+    expect(await loop('few')).toMatchObject({ status: 'done', message: 'Ran it on 2 records; 1 could not be done (Choose who to tell)', run: 'done' });
+    await many('none', 2, null);
+    expect(await loop('none')).toMatchObject({ status: 'failed', error: 'None of the 2 records could be done: Choose who to tell', run: 'failed' });
+    await many('lots', 101, owner);
+    expect(await loop('lots')).toMatchObject({ status: 'done', message: 'Ran it on 100 records; more than 100 matched, so the rest were left out' });
+    expect(await loop('nobody has this')).toMatchObject({ status: 'done', message: 'Ran it on 0 records' });
+    await admin.query('DELETE FROM notifications WHERE tenant_id = $1', [tenant]);
+  });
+
+  it('{{today}} is the date in India, not in London', async () => {
+    const w = await def([{ id: 's0', type: 'set_variable', name: 'Day', settings: { key: 'day', value: '{{today}}' } }]);
+    // 01:30 at night on 2 February in India.
+    const id = await engine.start(tenant, w, 'deal', await deal(), owner, new Date('2031-02-01T20:00:00Z'));
+    expect((await admin.query('SELECT variables FROM workflow_runs WHERE id = $1', [id])).rows[0].variables).toEqual({ day: '2031-02-02' });
+  });
+
   it('a block that was running when the server stopped ends the run instead of leaving it waiting for ever', async () => {
     const d = await deal();
     const w = await def([{ id: 's0', type: 'notification', name: 'Tell', settings: { to: ['owner'], text: 'Hi' } }]);

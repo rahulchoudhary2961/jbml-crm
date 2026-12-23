@@ -390,7 +390,10 @@ function WorkflowEditor({
       )}
 
       {startMode !== 'manual' && (
-        <ConditionsInput legend="Starts only if" none="No conditions: it always starts." fields={fields} operators={catalogue.operators} value={conditions} onChange={setConditions} />
+        <>
+          <ConditionsInput legend="Starts only if" none="No conditions: it always starts." fields={fields} operators={catalogue.operators} value={conditions} onChange={setConditions} />
+          <p className="text-sm text-ink-500">{startMode === 'change' ? 'Changes it makes itself do not start it again.' : 'Records it adds itself do not start it again, unless it waited or asked someone first.'}</p>
+        </>
       )}
 
       {kind === 'states' ? (

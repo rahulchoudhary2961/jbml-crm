@@ -378,29 +378,28 @@ export class TasksService {
     );
     if (task.rows.length === 0) throw new NotFoundException('Task not found');
 
-    const [participants, checklist, subtasks, comments, history] = await Promise.all([
-      client.query(`SELECT user_id, role FROM task_participants WHERE task_id = $1`, [taskId]),
-      client.query(
-        `SELECT id, text, is_done, assignee_id, position FROM task_checklist_items
-         WHERE task_id = $1 ORDER BY position, created_at`,
-        [taskId]
-      ),
-      client.query(
-        `SELECT id, number, title, status, responsible_id, deadline, ${IS_OVERDUE} AS is_overdue
-         FROM tasks t WHERE parent_task_id = $1 ORDER BY created_at`,
-        [taskId]
-      ),
-      client.query(
-        `SELECT id, author_id, body, mentions, created_at FROM task_comments
-         WHERE task_id = $1 ORDER BY created_at`,
-        [taskId]
-      ),
-      client.query(
-        `SELECT id, actor_id, field, old_value, new_value, created_at FROM task_history
-         WHERE task_id = $1 ORDER BY created_at DESC LIMIT 200`,
-        [taskId]
-      ),
-    ]);
+    // One after the other: they share one connection.
+    const participants = await client.query(`SELECT user_id, role FROM task_participants WHERE task_id = $1`, [taskId]);
+    const checklist = await client.query(
+      `SELECT id, text, is_done, assignee_id, position FROM task_checklist_items
+       WHERE task_id = $1 ORDER BY position, created_at`,
+      [taskId]
+    );
+    const subtasks = await client.query(
+      `SELECT id, number, title, status, responsible_id, deadline, ${IS_OVERDUE} AS is_overdue
+       FROM tasks t WHERE parent_task_id = $1 ORDER BY created_at`,
+      [taskId]
+    );
+    const comments = await client.query(
+      `SELECT id, author_id, body, mentions, created_at FROM task_comments
+       WHERE task_id = $1 ORDER BY created_at`,
+      [taskId]
+    );
+    const history = await client.query(
+      `SELECT id, actor_id, field, old_value, new_value, created_at FROM task_history
+       WHERE task_id = $1 ORDER BY created_at DESC LIMIT 200`,
+      [taskId]
+    );
 
     return {
       ...task.rows[0],

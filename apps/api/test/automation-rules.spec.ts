@@ -4,6 +4,7 @@ import { DatabaseService } from '../src/database/database.service.js';
 import { AutomationEngine } from '../src/automation/engine.js';
 import { PgJobQueue } from '../src/automation/queue.js';
 import { RULES } from '../src/automation/catalogue.js';
+import { CurrenciesService } from '../src/currencies/currencies.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
@@ -418,6 +419,29 @@ describe('Automation rules on real records', () => {
     await ran(d);
     const count = (await one(`SELECT count(*)::int AS n FROM deals WHERE tenant_id = $1 AND owner_id = $2 AND deleted_at IS NULL`, [tenant, mia])).n;
     expect((await one(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'note'`, [d])).body).toBe(`${count} / Asha Rao`);
+  });
+
+  it('Get CRM data adds up different currencies in rupees, closed deals at the rate of the day they closed (CRM-42)', async () => {
+    // USD is worth ₹80 from January and ₹90 from June 2026.
+    const currencies = new CurrenciesService(db);
+    const a = { tenantId: tenant, userId: ann };
+    await currencies.create(a, { code: 'USD', rate: '80', rate_date: '2026-01-01' });
+    await currencies.setRate(a, 'USD', { rate: '90', rate_date: '2026-06-01' });
+    const add = (owner: string, value: number, currency: string, status: string, closed: string | null) =>
+      q(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, value, currency, status, status_updated_at, visible_to_all) VALUES ($1, 'Add me up', $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), false)`, [tenant, p1, s2, owner, value, currency, status, closed]);
+    await add(mia, 1_00_050, 'INR', 'open', null); // ₹1,000.50
+    await add(mia, 100_00, 'USD', 'open', null); // $100 at 90: ₹9,000
+    await add(mia, 100_00, 'USD', 'won', '2026-02-01T10:00:00+05:30'); // $100 at 80: ₹8,000
+    await add(raj, 500_00, 'USD', 'open', null); // not Mia's to see, so not in her total
+    await q(`INSERT INTO leads (tenant_id, name, owner_id, expected_value, currency, visible_to_all) VALUES ($1, 'Add me up', $2, 5000, 'USD', false), ($1, 'Add me up', $2, 25000, 'INR', false)`, [tenant, mia]);
+
+    const deals = await rule('deal', 'get_crm_data', { entity: 'deal', field: 'name', value: 'Add me up' }, { position: 0 });
+    const leads = await rule('deal', 'get_crm_data', { entity: 'lead', field: 'name', value: 'Add me up' }, { position: 1 });
+    await rule('deal', 'comment', { text: `{{result.${deals}.count}} deals, {{result.${deals}.total_value}}; {{result.${leads}.count}} leads, {{result.${leads}.total_value}}` }, { position: 2 });
+    const d = await deal();
+    const s = await ran(d);
+    expect(s[0].result).toMatchObject({ count: 3, total_value: 18_00_050 });
+    expect((await one(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'note'`, [d])).body).toBe('3 deals, ₹18,000.50; 2 leads, ₹4,750');
   });
 
   it('a rule that needs a provider fails with that reason if it was ever stored', async () => {

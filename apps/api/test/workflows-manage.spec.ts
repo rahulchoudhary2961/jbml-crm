@@ -111,6 +111,27 @@ describe('Managing workflows (CRM-46)', () => {
     (await one(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, status, visible_to_all) VALUES ($1, 'Acme renewal', $2, $3, $4, 'open', $5) RETURNING id`, [tenant, pipeline, sNew, owner, visible])).id as string;
   const byHand = (steps: unknown[], more: Record<string, unknown> = {}) => svc.create(ctx(boss), baseBody({ start_mode: 'manual', start_fields: [], start_conditions: [], steps, ...more }));
 
+  it('one run at a time: a workflow already running on a record cannot be started there again', async () => {
+    const w = await byHand([{ type: 'wait', name: 'Wait', settings: { amount: 2, unit: 'days' } }]);
+    const d = await dealOf(boss);
+    // Two people press Run at the same moment.
+    const both = await Promise.allSettled([svc.start(ctx(boss), w.id, d), svc.start(ctx(boss), w.id, d)]);
+    expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    await expect(svc.start(ctx(boss), w.id, d)).rejects.toMatchObject({ status: 400, message: '“Deal won” is already running on this record' });
+    // On another record, or once it has ended, it may.
+    await svc.start(ctx(boss), w.id, await dealOf(boss));
+    const [run] = await svc.runsFor(ctx(boss), 'deal', d);
+    await svc.stopRun(ctx(boss), run.id);
+    await svc.start(ctx(boss), w.id, d);
+    expect(await svc.runsFor(ctx(boss), 'deal', d)).toHaveLength(2);
+  });
+
+  it('refuses a variable name that {{var.name}} could never read', async () => {
+    const named = (key: string) => byHand([{ type: 'set_variable', name: 'Keep the budget', settings: { key, value: '1' } }]);
+    for (const bad of ['first name', 'बजट', 'a.b', 'x'.repeat(41)]) await expect(named(bad)).rejects.toThrow('“Keep the budget”: a variable\'s name can have English letters, numbers, - and _, for example budget_ok');
+    expect((await named('budget_ok-2')).id).toBeTruthy();
+  });
+
   it('lists only the approvals whose turn it is, with the name of the record', async () => {
     const w = await byHand([{ type: 'approval', name: 'Sign off', settings: { approvers: [member, boss], mode: 'turn' } }]);
     const d = await dealOf(boss);

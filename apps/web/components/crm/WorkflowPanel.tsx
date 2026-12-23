@@ -95,7 +95,11 @@ export function WorkflowPanel({ type, id, refreshKey }: { type: WorkflowEntity; 
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label="Workflow to run" className={`${fieldClass} min-w-0 flex-1`} value={chosen} onChange={(e) => setChosen(e.target.value)}>
             <option value="">Run a workflow…</option>
-            {data.manual.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            {data.manual.map((w) => {
+              // One run at a time on a record.
+              const running = active.some((r) => r.workflow_id === w.id);
+              return <option key={w.id} value={w.id} disabled={running}>{running ? `${w.name} (running now)` : w.name}</option>;
+            })}
           </select>
           <Button size="sm" variant="secondary" disabled={!chosen || busy} onClick={() => void start()}>Run</Button>
         </div>

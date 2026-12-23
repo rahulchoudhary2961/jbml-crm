@@ -23,6 +23,13 @@ Design rules: PRD first, then `designs/screens/`, only the tokens in `apps/web/t
 | Leads, Contacts, Invoices | A role with no view saw "0 leads" | "You don't have access" |
 | Lead value filter and sort, rule totals | Amounts in different currencies compared as if the same | Compared in rupees |
 | Job queue | `crm_jobs` grew for ever | Done jobs removed after 30 days, failed after 90 |
+| Import | A file of a few hundred rows was refused for its size; a wrong or empty file kept the rows of the one before it; a file with only headings could be "imported" | Up to the row limit; the old rows are cleared; refused with the reason |
+| Server | One lost database connection stopped the whole API | Only the request using it fails |
+| Automation | A "Copy deal" rule on a pipeline's first stage copied its own copies for ever (27 deals in 25 seconds) | No rule or workflow is set off again by its own doing in one go; the history says so |
+| Workflows | The same workflow could run twice at once on one record | Refused, and shown as "running now" |
+| Workflows | A loop stopped at 50 records and hid what failed | 100 records; says what could not be done and when more matched |
+| Workflows | A variable called "first name" was never filled in | Spaces become _, other characters are refused |
+| Workflows | `{{today}}` was yesterday's date until 05:30 | India's date |
 
 ## What was tested
 
@@ -46,7 +53,6 @@ Design rules: PRD first, then `designs/screens/`, only the tokens in `apps/web/t
 ## Not tested
 
 - Full keyboard-only and screen-reader passes.
-- The rupee conversion inside the automation "total value" rule (no test covers it).
 - Edit, bulk and drag on contacts, invoices, tasks and catalog.
 - Error, no-access and limit states on every screen (only those listed above).
 

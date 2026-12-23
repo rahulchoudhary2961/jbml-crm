@@ -26,13 +26,13 @@ export const STEP_LABELS: Record<StepType, string> = {
 };
 export const STEP_HINTS: Record<StepType, string> = {
   condition: 'Goes on only if the record meets this. Otherwise the workflow ends here.',
-  set_variable: 'Saves a value for later blocks: {{var.key}}.',
+  set_variable: 'Saves a value under a name, for later blocks to use.',
   set_field: 'Changes a field on the record.',
   notification: 'Tells someone, inside the app.',
   task: 'Creates a task, with a responsible person and observers.',
   approval: 'Waits for one person, or several in turn, to decide.',
   wait: 'Pauses the workflow for a while.',
-  loop: 'Runs a small set of blocks on every matching record.',
+  loop: 'Goes through every matching record, up to 100 of them.',
   rule: 'Runs one of the rules from the Automation page.',
   goto: 'Moves the record to another state. Blocks after this one do not run.',
 };

@@ -90,14 +90,24 @@ export function StepEditor({
   }
 
   if (step.type === 'set_variable') {
+    const name = String(s.key ?? '');
+    const bad = !!name && !/^[A-Za-z0-9_-]+$/.test(name);
     return (
-      <div className="grid grid-cols-2 gap-2">
-        <Labeled label="Variable name">
-          <input className={fieldClass} value={String(s.key ?? '')} onChange={(e) => set({ key: e.target.value })} placeholder="who" />
-        </Labeled>
-        <Captioned label="Value">
-          <TextWithTokens label="Value" value={s.value} tokens={tokens} onChange={(value) => set({ value })} />
-        </Captioned>
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <Labeled label="Variable name">
+            {/* {{var.name}} has no spaces in it, so none are taken here. */}
+            <input className={fieldClass} maxLength={40} aria-invalid={bad} value={name} onChange={(e) => set({ key: e.target.value.replace(/\s+/g, '_') })} placeholder="e.g. budget_ok" />
+          </Labeled>
+          <Captioned label="Value">
+            <TextWithTokens label="Value" value={s.value} tokens={tokens} onChange={(value) => set({ value })} />
+          </Captioned>
+        </div>
+        {bad ? (
+          <p role="alert" className="text-sm text-danger-text">Use only English letters, numbers, - and _ in the name.</p>
+        ) : (
+          name && <p className="text-sm text-ink-500">Later blocks use it as <code className="text-ink-700">{`{{var.${name}}}`}</code>. It is also in their list of fields.</p>
+        )}
       </div>
     );
   }

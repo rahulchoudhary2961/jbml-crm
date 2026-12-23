@@ -95,6 +95,9 @@ export class WorkflowsService {
     for (const [s, where] of [...steps.map((x) => [x, ''] as const), ...states.flatMap((st) => st.steps.map((x) => [x, `“${st.name}”, `] as const))]) {
       if (s.type === 'goto' && kind !== 'states') throw new BadRequestException(`“${s.name}” only works in a workflow with states`);
       if (s.type === 'condition') s.settings = { ...s.settings, conditions: cleanConditions(s.settings.conditions, fields) };
+      // {{var.<name>}} is only recognised with these characters, so any other name would never be filled in.
+      const key = s.type === 'set_variable' ? String(s.settings.key ?? '').trim() : '';
+      if (key && !/^[A-Za-z0-9_-]{1,40}$/.test(key)) throw new BadRequestException(`${where}“${s.name}”: a variable's name can have English letters, numbers, - and _, for example budget_ok`);
       const gap = ready ? missingIn(s, required) : null;
       if (gap) throw new BadRequestException(`${where}“${s.name}”: ${gap}. Or turn the workflow off to save it unfinished.`);
       if (s.type === 'rule' && s.settings.rule_type) {
