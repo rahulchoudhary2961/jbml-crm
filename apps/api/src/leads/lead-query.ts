@@ -53,6 +53,9 @@ export const LEAD_TABS = ['all', 'my', 'unassigned', 'in_work', 'closed', 'dupli
 export const LEAD_COUNTERS = COUNTER_IDS;
 
 
+/** A lead's expected value in ₹ paise at today's rate, so that leads in different currencies compare (CRM-42). */
+const VALUE_INR = `crm_to_inr(l.expected_value, l.currency, (now() AT TIME ZONE 'Asia/Kolkata')::date)`;
+
 /** Sortable list columns, by the ids the web list uses. Owner sorts by name. */
 const SORTS: Record<string, string> = {
   name: 'lower(l.name)',
@@ -65,7 +68,7 @@ const SORTS: Record<string, string> = {
   status: '(SELECT s.position FROM lead_stages s WHERE s.code = l.status)',
   // om is joined by the list query: SELECT id, lower(COALESCE(full_name, email)) FROM tenant_members().
   owner: 'om.owner_sort',
-  value: 'l.expected_value',
+  value: VALUE_INR,
   created: 'l.created_at',
   updated: 'l.updated_at',
   // The Activities view lists each column by the earliest deadline first.
@@ -229,8 +232,8 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
   }
   if (q.repeat === 'yes') parts.push('(l.contact_id IS NOT NULL OR l.company_id IS NOT NULL)');
   else if (q.repeat === 'no') parts.push('l.contact_id IS NULL AND l.company_id IS NULL');
-  if (q.value_min) parts.push(`l.expected_value >= ${p(q.value_min)}::bigint`);
-  if (q.value_max) parts.push(`l.expected_value <= ${p(q.value_max)}::bigint`);
+  if (q.value_min) parts.push(`${VALUE_INR} >= ${p(q.value_min)}::bigint`);
+  if (q.value_max) parts.push(`${VALUE_INR} <= ${p(q.value_max)}::bigint`);
   for (const [col, v] of [['created_by', q.created_by], ['updated_by', q.updated_by]] as const) {
     if (v === 'none') parts.push(`l.${col} IS NULL`);
     else if (v && v !== 'any') parts.push(`l.${col} = ${p(v)}`);

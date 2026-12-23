@@ -710,7 +710,9 @@ export class AutomationExecutors {
       params.push(String(x.s.value ?? ''));
       where = `${field}::text = $1`;
     }
-    const sum = what === 'deal' ? 'COALESCE(sum(value), 0)::bigint' : what === 'lead' ? 'COALESCE(sum(expected_value), 0)::bigint' : '0';
+    // In ₹, so records in different currencies add up (CRM-42).
+    const today = `(now() AT TIME ZONE 'Asia/Kolkata')::date`;
+    const sum = what === 'deal' ? 'COALESCE(sum(crm_deal_inr(value, currency, status, status_updated_at)), 0)::bigint' : what === 'lead' ? `COALESCE(sum(crm_to_inr(expected_value, currency, ${today})), 0)::bigint` : '0';
     const r = (await this.q(x).query(`SELECT count(*)::int AS count, ${sum} AS total_value FROM ${table} WHERE ${where}`, params)).rows[0];
     return { message: `${r.count} ${what}${r.count === 1 ? '' : 's'}`, result: r };
   }

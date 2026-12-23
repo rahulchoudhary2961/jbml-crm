@@ -118,6 +118,18 @@ describe('Currencies and units', () => {
       expect(usd).toMatchObject({ currency: 'USD', value: 10000, value_inr: 900000 });
     });
 
+    it('filters and sorts leads by value in ₹, whatever their currency', async () => {
+      // $1,000 is more than ₹80,000 at any of the rates; the other lead is ₹2,000.
+      const ids = (await admin.query(
+        `INSERT INTO leads (tenant_id, name, owner_id, expected_value, currency) VALUES ($1, 'Value USD', $2, 100000, 'USD'), ($1, 'Value INR', $2, 200000, 'INR') RETURNING id`,
+        [tenant, ann])).rows.map((r) => r.id);
+      const names = async (q: Record<string, string>) => (await as(ann, () => leads.list(A(ann), q, { take: 50 }))).leads.map((l: any) => l.name).filter((n: string) => n.startsWith('Value '));
+      expect(await names({ value_min: '5000000' })).toEqual(['Value USD']);
+      expect(await names({ value_max: '500000' })).toEqual(['Value INR']);
+      expect(await names({ sort: 'value', dir: 'desc' })).toEqual(['Value USD', 'Value INR']);
+      await admin.query('DELETE FROM leads WHERE id = ANY($1)', [ids]);
+    });
+
     it('a USD deal shows in reports at its ₹ value on its won date, even after the rate changes', async () => {
       usdWon = (await admin.query(
         `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, owner_id, value, currency, status, status_updated_at, created_at)
