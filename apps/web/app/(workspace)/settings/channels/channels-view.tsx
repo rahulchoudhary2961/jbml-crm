@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Labeled, Modal, Skeleton, StatusChip, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Skeleton, StatusChip, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api, ApiError } from '@/lib/api';
 import { useAccess } from '@/lib/access';
@@ -86,7 +86,7 @@ export function ChannelsView() {
     }
   };
   const removeWidget = async (w: Widget) => {
-    if (!confirm(`Remove the chat “${w.name}”? Its embed code stops working. Its conversations stay in the inbox.`)) return;
+    if (!(await confirmAction(`Remove the chat “${w.name}”? Its embed code stops working. Its conversations stay in the inbox.`))) return;
     try {
       setWidgets(await api(`/channels/widgets/${w.id}`, { method: 'DELETE' }));
     } catch (err) {

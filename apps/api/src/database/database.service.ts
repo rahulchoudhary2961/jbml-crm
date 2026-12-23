@@ -19,7 +19,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       connectionString: process.env.DATABASE_URL || 'postgresql://crm_app@localhost:5433/jbml_crm',
       max: 20,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 2000,
+      // Waiting for a free connection under load is better than failing the request after 2 s.
+      connectionTimeoutMillis: 10_000,
     });
   }
 

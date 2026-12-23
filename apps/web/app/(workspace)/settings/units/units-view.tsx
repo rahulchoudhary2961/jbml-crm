@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Labeled, Skeleton, fieldClass } from '@/components/ui';
+import { Button, Labeled, Skeleton, fieldClass, confirmAction } from '@/components/ui';
 import { InlineCell } from '@/components/crm/InlineCell';
 import { api, ApiError } from '@/lib/api';
 import { useAccess } from '@/lib/access';
@@ -71,8 +71,8 @@ export function UnitsView() {
     [ids[i], ids[j]] = [ids[j], ids[i]];
     void call(() => api<UnitList>('/units/order', { method: 'PUT', body: { ids } }), 'Order saved.');
   };
-  const remove = (u: Unit) => {
-    if (u.in_use && !confirm(`Products use “${u.code}”. They keep it, but it leaves the list. Remove it?`)) return;
+  const remove = async (u: Unit) => {
+    if (u.in_use && !(await confirmAction(`Products use “${u.code}”. They keep it, but it leaves the list. Remove it?`, { confirmLabel: 'Remove' }))) return;
     void call(() => api<UnitList>(`/units/${u.id}`, { method: 'DELETE' }), `“${u.code}” removed.`);
   };
 

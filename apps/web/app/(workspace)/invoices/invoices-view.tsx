@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
-import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass } from '@/components/ui';
+import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadExport, waNumber } from '@/lib/csv';
@@ -766,8 +766,8 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         {(isQuote || (inv.paid_amount_in_paise === 0 && inv.status !== 'cancelled')) && (
           <Button
             variant="danger"
-            onClick={() => {
-              if (!confirm(isQuote ? 'Delete this quote? It moves to the recycle bin for 30 days.' : 'Cancel this invoice? Its number stays used so the series has no gaps.')) return;
+            onClick={async () => {
+              if (!(await confirmAction(isQuote ? 'Delete this quote? It moves to the recycle bin for 30 days.' : 'Cancel this invoice? Its number stays used so the series has no gaps.'))) return;
               void api(`/invoices/${inv.id}`, { method: 'DELETE' }).then(() => {
                 onChanged(isQuote ? 'Quote moved to the recycle bin.' : 'Invoice cancelled.');
                 if (isQuote) onClose();

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import {
   api,
@@ -198,8 +198,8 @@ export function TaskPage({ id }: { id: string }) {
         </div>
         <div className="flex gap-2">
           <Button
-            onClick={() => {
-              if (confirm('Delete this task and its subtasks? This cannot be undone.')) {
+            onClick={async () => {
+              if (await confirmAction('Delete this task and its subtasks? This cannot be undone.')) {
                 void run(async () => {
                   await api(`/tasks/${id}`, { method: 'DELETE' });
                   router.push(task.project_id ? `/board?project=${task.project_id}` : '/tasks');

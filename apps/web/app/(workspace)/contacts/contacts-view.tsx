@@ -11,7 +11,8 @@ import { ListSelect } from '@/components/crm/ListSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
-import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass } from '@/components/ui';
+import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
+import { formatPhone } from '@/lib/format';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
@@ -325,7 +326,7 @@ export function ContactsView() {
   };
 
   const deleteRow = async (id: string, name: string) => {
-    if (!confirm(`Delete ${name}? It moves to the recycle bin for 30 days.`)) return;
+    if (!(await confirmAction(`Delete ${name}? It moves to the recycle bin for 30 days.`))) return;
     try {
       await api(`/${tab === 'people' ? 'contacts' : 'companies'}/bulk`, { method: 'POST', body: { ids: [id], action: 'delete' } });
       setNotice({ ok: true, text: `${name} moved to the recycle bin.` });
@@ -610,7 +611,7 @@ export function ContactsView() {
                             <InlineCell label="Industry" display={c.industry ?? '—'} raw={c.industry} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { industry: v })} />
                           </td>
                           <td className="whitespace-nowrap p-3 text-ink-700">
-                            <InlineCell label="Phone" kind="tel" display={c.phone ?? '—'} raw={c.phone} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { phone: v })} />
+                            <InlineCell label="Phone" kind="tel" display={c.phone ? formatPhone(c.phone) : '—'} raw={c.phone} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { phone: v })} />
                           </td>
                           <td className="p-3 text-ink-700">{c.contact_count}</td>
                           <td className="whitespace-nowrap p-3 text-ink-700">
@@ -765,7 +766,7 @@ function DetailPanel({
 
   const del = async () => {
     const what = person ? fullName(person) : company!.name;
-    if (!confirm(`Delete ${what}?${!person && company?.contact_count ? ' Its people stay, but lose the link until you restore it.' : ''} It moves to the recycle bin for 30 days.`)) return;
+    if (!(await confirmAction(`Delete ${what}?${!person && company?.contact_count ? ' Its people stay, but lose the link until you restore it.' : ''} It moves to the recycle bin for 30 days.`))) return;
     try {
       await api(person ? `/contacts/${person.id}` : `/companies/${company!.id}`, { method: 'DELETE' });
       onDeleted(`${what} deleted.`);
@@ -810,7 +811,7 @@ function DetailPanel({
         {(person?.phone || person?.phone_normalized) && <Item label="Phone" value={(person.phone || person.phone_normalized)!} />}
         {company?.gstin && <Item label="GSTIN" value={company.gstin} mono />}
         {company?.pan && <Item label="PAN" value={company.pan} mono />}
-        {company?.phone && !person && <Item label="Phone" value={company.phone} />}
+        {company?.phone && !person && <Item label="Phone" value={formatPhone(company.phone)} />}
         {company?.website && <Item label="Website" value={company.website} />}
         {(person?.billing_address || company?.billing_address) && <Item label="Billing address" value={(person?.billing_address || company?.billing_address)!} />}
         {(person?.shipping_address || company?.shipping_address) && <Item label="Shipping address" value={(person?.shipping_address || company?.shipping_address)!} />}

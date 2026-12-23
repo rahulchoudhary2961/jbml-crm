@@ -287,6 +287,17 @@ module.exports = {
         'input::placeholder, textarea::placeholder': {
           color: theme('colors.ink.placeholder'),
         },
+        // Tailwind 4 leaves buttons with the arrow cursor; clickable things show the hand.
+        'button:not(:disabled), [role="button"]:not([aria-disabled="true"]), select:not(:disabled), summary, input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled)':
+          { cursor: 'pointer' },
+        // A scrolling box must contain its own absolutely placed (screen-reader only) labels, or they widen the page.
+        '.overflow-x-auto, .overflow-auto': { position: 'relative' },
+        'button, summary': { userSelect: 'none', WebkitTapHighlightColor: 'transparent' },
+        // Keyboard focus is visible on every control, including plain links and inputs (WCAG 2.1 AA).
+        ':focus-visible': { outline: `2px solid ${theme('colors.primary.DEFAULT')}`, outlineOffset: '1px' },
+        '@media (prefers-reduced-motion: reduce)': {
+          '*, ::before, ::after': { animationDuration: '0.01ms !important', transitionDuration: '0.01ms !important' },
+        },
         // The browser defaults (#0075FF ticks, #767676 borders) leaked into the Figma file from
         // HTML inputs; this keeps them out of the product.
         'input[type="checkbox"], input[type="radio"]': {

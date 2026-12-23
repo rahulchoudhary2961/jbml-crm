@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { istTime, STEP_STATE, type AutoEntity, type RecordAutomation, type Step } from '@/lib/automation';
 
@@ -33,7 +33,7 @@ export function AutomationPanel({ type, id, refreshKey }: { type: AutoEntity; id
   }, [load, refreshKey]);
 
   const stop = async () => {
-    if (!confirm('Stop the rules still waiting on this record? Rules that already ran stay done.')) return;
+    if (!(await confirmAction('Stop the rules still waiting on this record? Rules that already ran stay done.'))) return;
     setBusy(true);
     try {
       setData(await api<RecordAutomation>(`/automation/record/${type}/${id}/stop`, { method: 'POST' }));

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button } from '@/components/ui';
+import { Button, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { LIST_INFO, setCrmLists, type CrmLists, type ListKey } from '@/lib/crm-lists';
@@ -141,8 +141,8 @@ export function ListsView() {
                 key={k}
                 type="button"
                 aria-current={k === active}
-                onClick={() => {
-                  if (dirty && !window.confirm('Discard the changes to this list?')) return;
+                onClick={async () => {
+                  if (dirty && !(await confirmAction('Discard the changes to this list?'))) return;
                   setActive(k);
                 }}
                 className={cn('flex items-center justify-between rounded-md px-3 py-2 text-left text-base hover:bg-surface-subtle', k === active && 'bg-surface-muted font-medium')}

@@ -5,13 +5,13 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
-import { Button, Labeled, Modal, StatusChip, Tabs } from '@/components/ui';
+import { Button, Labeled, Modal, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { parseRupees, rupees } from '@/lib/deals';
 import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
 import { CallLog } from '@/components/crm/CallLog';
-import { formatMoney } from '@/lib/format';
+import { formatMoney, formatPhone } from '@/lib/format';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
 import { activePeople, formatDate, formatDateTime, personById, type Person } from '@/lib/tasks';
@@ -541,7 +541,7 @@ function LeadsScreen() {
   };
 
   const deleteRow = async (lead: Lead) => {
-    if (!confirm(`Delete ${lead.name}? It moves to the recycle bin for 30 days.`)) return;
+    if (!(await confirmAction(`Delete ${lead.name}? It moves to the recycle bin for 30 days.`))) return;
     try {
       await api(`/leads/${lead.id}`, { method: 'DELETE' });
       setNotice({ tone: 'ok', text: 'Lead moved to the recycle bin.' });
@@ -1069,7 +1069,7 @@ function LeadsScreen() {
                           )}
                         </p>
                       </td>
-                      {columns.includes('phone') && <td className="whitespace-nowrap p-3 text-ink-700">{l.phone ? <a href={`tel:${l.phone}`} className="hover:underline">{l.phone}</a> : '—'}</td>}
+                      {columns.includes('phone') && <td className="whitespace-nowrap p-3 text-ink-700">{l.phone ? <a href={`tel:${l.phone}`} className="hover:underline">{formatPhone(l.phone)}</a> : '—'}</td>}
                       {columns.includes('email') && <td className="p-3 text-ink-700">{l.email ? <a href={`mailto:${l.email}`} className="hover:underline">{l.email}</a> : '—'}</td>}
                       {columns.includes('company') && (
                         <td className="p-3 text-ink-700">
@@ -1650,24 +1650,31 @@ function StageBar({ lead, canConvert, onMove }: { lead: Lead; canConvert: boolea
       </select>
     );
   }
+  const at = manual.findIndex((st) => st.code === lead.status);
   return (
-    <div role="group" aria-label={`Stage of ${lead.name}`} className="flex gap-0.5">
-      {manual.map((s) => (
-        <button
-          key={s.code}
-          type="button"
-          aria-pressed={lead.status === s.code}
-          onClick={() => onMove(lead.id, s.code)}
-          className={cn('h-6 whitespace-nowrap rounded border px-1.5 text-xs', lead.status === s.code ? 'border-ink bg-ink text-white' : 'border-line bg-surface text-ink-500 hover:bg-surface-subtle')}
-        >
-          {s.name}
-        </button>
-      ))}
-      {canConvert && (
-        <button type="button" onClick={() => onMove(lead.id, 'converted')} className="h-6 whitespace-nowrap rounded border border-success-line bg-surface px-1.5 text-xs text-success-strong hover:bg-surface-subtle">
-          Convert…
-        </button>
-      )}
+    <div className="flex w-40 flex-col">
+      <div role="group" aria-label={`Stage of ${lead.name}`} className="flex gap-0.5">
+        {manual.map((st, i) => (
+          // The button is taller than the bar it draws, so it is easy to hit.
+          <button
+            key={st.code}
+            type="button"
+            title={`Move to ${st.name}`}
+            aria-label={st.name}
+            aria-pressed={lead.status === st.code}
+            onClick={() => onMove(lead.id, st.code)}
+            className="group flex h-6 min-w-0 flex-1 items-center"
+          >
+            <span className={cn('h-2 w-full rounded-full transition-colors', i <= at ? 'bg-ink group-hover:bg-ink-700' : 'bg-surface-active group-hover:bg-ink-400')} />
+          </button>
+        ))}
+        {canConvert && (
+          <button type="button" title="Convert to a deal or contact" aria-label="Convert…" onClick={() => onMove(lead.id, 'converted')} className="group flex h-6 min-w-0 flex-1 items-center">
+            <span className="h-2 w-full rounded-full bg-success-subtle transition-colors group-hover:bg-success" />
+          </button>
+        )}
+      </div>
+      <span className="truncate text-xs text-ink-700">{name(lead.status)}</span>
     </div>
   );
 }
@@ -2076,8 +2083,8 @@ function LeadPanel({
                     type="button"
                     disabled={merging === d.id}
                     className="ml-2 text-primary hover:underline disabled:opacity-50"
-                    onClick={() => {
-                      if (!confirm(`Merge ${d.name} into ${lead.name}? Empty fields are filled from ${d.name}, its to-dos and history move here, and ${d.name} is removed.`)) return;
+                    onClick={async () => {
+                      if (!(await confirmAction(`Merge ${d.name} into ${lead.name}? Empty fields are filled from ${d.name}, its to-dos and history move here, and ${d.name} is removed.`))) return;
                       setMerging(d.id);
                       api<{ merged: number }>('/leads/merge', { method: 'POST', body: { keep_id: lead.id, merge_ids: [d.id] } })
                         .then(() => onChanged(`Merged ${d.name} into ${lead.name}.`))
@@ -2202,8 +2209,8 @@ function LeadPanel({
           <Button
             type="button"
             variant="danger"
-            onClick={() => {
-              if (confirm(`Delete ${lead.name}? It moves to the recycle bin for 30 days.`)) {
+            onClick={async () => {
+              if (await confirmAction(`Delete ${lead.name}? It moves to the recycle bin for 30 days.`)) {
                 void api(`/leads/${lead.id}`, { method: 'DELETE' }).then(() => {
                   onClose();
                   onChanged('Lead moved to the recycle bin.');
@@ -2711,7 +2718,7 @@ function FormsDialog({ onClose }: { onClose: () => void }) {
                     <Button size="sm" onClick={() => void act(() => api(`/lead-forms/${f.id}`, { method: 'PUT', body: { is_active: !f.is_active } }))}>
                       {f.is_active ? 'Turn off' : 'Turn on'}
                     </Button>
-                    <Button size="sm" onClick={() => confirm(`Delete the form “${f.name}”? Its link stops working.`) && void act(() => api(`/lead-forms/${f.id}`, { method: 'DELETE' }))}>
+                    <Button size="sm" onClick={async () => (await confirmAction(`Delete the form “${f.name}”? Its link stops working.`)) && void act(() => api(`/lead-forms/${f.id}`, { method: 'DELETE' }))}>
                       Delete
                     </Button>
                   </span>

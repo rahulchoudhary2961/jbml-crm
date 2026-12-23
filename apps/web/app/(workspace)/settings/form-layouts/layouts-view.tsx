@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button } from '@/components/ui';
+import { Button, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import type { CustomField } from '@/lib/custom-fields';
@@ -159,7 +159,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
     }
   };
   const reset = async () => {
-    if (!window.confirm(effectiveScope === 'me' ? 'Go back to the company’s layout?' : 'Go back to the built-in layout for everyone?')) return;
+    if (!(await confirmAction(effectiveScope === 'me' ? 'Go back to the company’s layout?' : 'Go back to the built-in layout for everyone?', { confirmLabel: 'Reset layout' }))) return;
     try {
       await api(`/form-layouts?entity=${entity}&scope=${effectiveScope}${entity === 'deal' && pipelineId ? `&pipeline_id=${pipelineId}` : ''}`, { method: 'DELETE' });
       refreshFormLayouts();
@@ -208,8 +208,8 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                 key={e}
                 type="button"
                 aria-current={e === entity}
-                onClick={() => {
-                  if (dirty && !window.confirm('Discard the changes to this layout?')) return;
+                onClick={async () => {
+                  if (dirty && !(await confirmAction('Discard the changes to this layout?'))) return;
                   setEntity(e);
                   setPipelineId('');
                 }}
@@ -228,8 +228,8 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                     key={s}
                     type="button"
                     aria-pressed={scope === s}
-                    onClick={() => {
-                      if (dirty && !window.confirm('Discard the changes to this layout?')) return;
+                    onClick={async () => {
+                      if (dirty && !(await confirmAction('Discard the changes to this layout?'))) return;
                       setScope(s);
                     }}
                     className={cn('h-8 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : '-ml-px rounded-r', scope === s ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}

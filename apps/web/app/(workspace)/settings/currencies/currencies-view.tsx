@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Labeled, Modal, Skeleton, StatusChip, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Skeleton, StatusChip, fieldClass, confirmAction } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { useAccess } from '@/lib/access';
 import { setCurrencies, type Currency, type CurrencyList } from '@/lib/currencies';
@@ -65,7 +65,7 @@ export function CurrenciesView() {
     }
   };
   const remove = async (c: Currency) => {
-    if (!confirm(`Remove ${c.code} and its rates?`)) return;
+    if (!(await confirmAction(`Remove ${c.code} and its rates?`))) return;
     try {
       took(await api<CurrencyList>(`/currencies/${c.code}`, { method: 'DELETE' }), `${c.code} removed.`);
     } catch (err) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Labeled, Modal, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, fieldClass, confirmAction } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { hasRight, useAccess } from '@/lib/access';
 import { formatDay, type Pipeline } from '@/lib/deals';
@@ -130,7 +130,7 @@ export function SchedulesTab({ people, pipelines, me }: { people: Person[]; pipe
                 <Button size="sm" onClick={() => void act(() => api(`/reports/schedules/${s.id}/send-now`, { method: 'POST' }), `Sent “${s.name}” now.`)}>Send now</Button>
                 <Button size="sm" onClick={() => void act(() => api(`/reports/schedules/${s.id}`, { method: 'PUT', body: { enabled: !s.enabled } }), s.enabled ? 'Paused.' : 'Resumed.')}>{s.enabled ? 'Pause' : 'Resume'}</Button>
                 <Button size="sm" onClick={() => { setFormError(''); setDraft({ id: s.id, name: s.name, report: s.report, period: s.period, pipeline_id: s.pipeline_id ?? '', weekday: s.weekday, send_time: s.send_time, recipient_ids: s.recipient_ids }); }}>Edit</Button>
-                <Button size="sm" variant="danger" onClick={() => { if (window.confirm(`Delete “${s.name}”?`)) void act(() => api(`/reports/schedules/${s.id}`, { method: 'DELETE' }), 'Deleted.'); }}>Delete</Button>
+                <Button size="sm" variant="danger" onClick={async () => { if (await confirmAction(`Delete “${s.name}”?`)) void act(() => api(`/reports/schedules/${s.id}`, { method: 'DELETE' }), 'Deleted.'); }}>Delete</Button>
               </div>
             </li>
           ))}

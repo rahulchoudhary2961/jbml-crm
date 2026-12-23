@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { isAdmin, useMe } from '@/lib/session';
@@ -126,7 +126,7 @@ export function RulesView() {
               <span className="flex items-center gap-2">
                 <StatusChip tone="success">On</StatusChip>
                 {admin && (
-                  <Button size="sm" onClick={() => confirm(`Delete the rule “${r.name}”?`) && void act(() => api(`/assignment-rules/${r.id}`, { method: 'DELETE' }), 'Rule deleted.')}>
+                  <Button size="sm" onClick={async () => (await confirmAction(`Delete the rule “${r.name}”?`)) && void act(() => api(`/assignment-rules/${r.id}`, { method: 'DELETE' }), 'Rule deleted.')}>
                     Delete
                   </Button>
                 )}

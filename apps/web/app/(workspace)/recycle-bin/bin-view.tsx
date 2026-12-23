@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/tasks';
@@ -101,9 +101,9 @@ export function BinView() {
     void once(() =>
       run('/recycle-bin/restore', { items: list.map((i) => ({ type: i.type, id: i.id })) }, (r) => `${r.restored} restored.${r.skipped ? ` ${r.skipped} could not be restored (older than ${data?.days} days, or deleted by someone else).` : ''}`),
     );
-  const destroy = (list: BinItem[] | 'all') => {
+  const destroy = async (list: BinItem[] | 'all') => {
     const what = list === 'all' ? `Destroy everything in the bin (${total})?` : `Destroy ${list.length} record${list.length === 1 ? '' : 's'} for good?`;
-    if (!window.confirm(`${what} They cannot be brought back.`)) return;
+    if (!(await confirmAction(`${what} They cannot be brought back.`))) return;
     void once(() => run('/recycle-bin/purge', list === 'all' ? { all: true } : { items: list.map((i) => ({ type: i.type, id: i.id })) }, (r) => `${r.removed} destroyed.`));
   };
 

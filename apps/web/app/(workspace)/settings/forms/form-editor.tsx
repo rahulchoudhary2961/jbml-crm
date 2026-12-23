@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Button, Labeled, fieldClass } from '@/components/ui';
+import { Button, Labeled, fieldClass, confirmAction } from '@/components/ui';
 import { WebFormView } from '@/components/forms/WebFormView';
 import { api } from '@/lib/api';
 import { useOnce } from '@/lib/use-once';
@@ -106,7 +106,7 @@ export function FormEditor({ initial, meta, company, onClose, onSaved }: { initi
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <button type="button" className="text-sm text-primary hover:underline" onClick={() => (!dirty || confirm('Leave without saving your changes?')) && onClose()}>← All forms</button>
+          <button type="button" className="text-sm text-primary hover:underline" onClick={async () => (!dirty || (await confirmAction('Leave without saving your changes?'))) && onClose()}>← All forms</button>
           <h1 className="text-3xl font-semibold">{f.name}</h1>
         </div>
         <div className="flex items-center gap-2">

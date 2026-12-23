@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, StatusChip, Tabs } from '@/components/ui';
+import { Button, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { StageColorSelect } from '@/components/crm/StageColor';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
@@ -131,8 +131,8 @@ export function DocumentStagesView() {
       <Tabs
         tabs={[{ id: 'quote', label: 'Quote stages' }, { id: 'invoice', label: 'Invoice stages' }]}
         value={kind}
-        onChange={(k) => {
-          if (dirty && !confirm('Leave without saving your changes?')) return;
+        onChange={async (k) => {
+          if (dirty && !(await confirmAction('Leave without saving your changes?'))) return;
           setKind(k as Kind);
         }}
         label="Kind of document"

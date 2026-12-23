@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Button, StatusChip } from '@/components/ui';
+import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { RecurringDialog } from '@/components/crm/RecurringDialog';
 import { api } from '@/lib/api';
 import { can, useAccess } from '@/lib/access';
@@ -116,8 +116,8 @@ export function RecurringView() {
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() => {
-                            if (confirm(`Delete the recurring deal “${t.name}”? Deals already made stay.`)) void act(`/recurring-deals/${t.id}`, 'DELETE', 'Recurring deal deleted.');
+                          onClick={async () => {
+                            if (await confirmAction(`Delete the recurring deal “${t.name}”? Deals already made stay.`)) void act(`/recurring-deals/${t.id}`, 'DELETE', 'Recurring deal deleted.');
                           }}
                         >
                           Delete

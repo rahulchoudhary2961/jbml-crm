@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Labeled, StatusChip, fieldBase, fieldClass } from '@/components/ui';
+import { Button, Labeled, StatusChip, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
@@ -417,7 +417,7 @@ export function DealPage({ id }: { id: string }) {
             type="button"
             className="self-start text-sm text-danger-text hover:underline"
             onClick={async () => {
-              if (!confirm(`Delete the deal “${deal.name}”? It moves to the recycle bin for 30 days, with its timeline.`)) return;
+              if (!(await confirmAction(`Delete the deal “${deal.name}”? It moves to the recycle bin for 30 days, with its timeline.`))) return;
               await api(`/deals/${id}`, { method: 'DELETE' });
               router.push('/deals');
             }}

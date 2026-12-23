@@ -17,3 +17,4 @@ export { Avatar, type AvatarProps, type AvatarTone, type AvatarSize } from './Av
 export { Tabs, type TabsProps, type TabItem } from './Tabs';
 export { Skeleton } from './Skeleton';
 export { Modal, Labeled, fieldBase, fieldClass } from './Modal';
+export { confirmAction, ConfirmHost, type ConfirmOptions } from './ConfirmDialog';
