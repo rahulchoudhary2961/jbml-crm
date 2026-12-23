@@ -1,0 +1,430 @@
+import { Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '../database/database.service.js';
+import { showDeleted } from '../common/recycle.js';
+import { AutomationEngine, companyTime } from '../automation/engine.js';
+import { meets, type Conditions } from '../automation/conditions.js';
+import { FIELDS, defOf } from '../automation/catalogue.js';
+import { PgJobQueue, type Job } from '../automation/queue.js';
+import { EXCLUDED_RULE_TYPES, type Step } from './catalogue.js';
+import { loadRecord, related, LINK, isAutoEntity, type WorkflowEntity } from './records.js';
+import { fillValue, peopleValue, offsetFrom, type WorkflowScope } from './values.js';
+
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+const sys = (tenantId: string) => ({ tenantId, system: true as const });
+const short = (s: unknown, n = 1000) => String(s as string).slice(0, n);
+
+/**
+ * The workflow run engine (CRM-46). A run is a sequential walk over its definition's steps, frozen at the moment the run
+ * started (workflow_runs.steps_snapshot), so editing the workflow later never changes a run under way.
+ *
+ * It shares the phase 7 automation engine's job queue (crm_jobs): this class registers its own job kinds
+ * ('workflow.event', 'workflow.step') on that engine's single worker, rather than running a second sweep against the same
+ * table, which would have the two engines claim and drop each other's jobs. 'rule' blocks call straight into
+ * AutomationEngine's AutomationExecutors, so "send a notification", "change the responsible person" and the rest of the
+ * phase 7 catalogue are never reimplemented here.
+ *
+ * Inline blocks (condition, set_variable) run immediately, inside the bookkeeping transaction, while the run row is held
+ * FOR UPDATE. Acting blocks (set_field, notification, task, rule, loop, wait, approval) get their own
+ * workflow_run_steps row and job, keyed on that row's id so a retried event can never enqueue the same step twice.
+ */
+@Injectable()
+export class WorkflowEngine {
+  constructor(private db: DatabaseService, private automation: AutomationEngine, private queue: PgJobQueue) {
+    automation.register('workflow.event', (job, now) => this.onEvent(job, now));
+    automation.register('workflow.step', (job, now) => this.onStep(job, now));
+  }
+
+  private tx<T>(tenantId: string, fn: (c: PoolClient) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (c) => {
+      await showDeleted(c);
+      return fn(c);
+    }, sys(tenantId));
+  }
+
+  /** Runs due jobs now (tests move the clock; production relies on AutomationEngine's own 15s timer, which drains every
+   * registered kind, this one included). */
+  sweep(now: Date = new Date(), tenants?: string[]): Promise<number> {
+    return this.automation.sweep(now, tenants);
+  }
+
+  // ---- starting a run --------------------------------------------------------------------------------------------------------
+
+  private async onEvent(job: Job, now: Date) {
+    const p = job.payload as { event: 'create' | 'change' | 'removed'; entity: WorkflowEntity; record_id: string; fields: string[]; actor: string | null };
+    const tenantId = job.tenantId;
+    if (p.event === 'removed') {
+      await this.stopRecord(tenantId, p.record_id, 'The record was removed', now);
+      return;
+    }
+    const started: string[] = [];
+    await this.tx(tenantId, async (c) => {
+      await c.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`workflow:${p.record_id}`]);
+      const rec = await loadRecord(c, p.entity, p.record_id);
+      if (!rec) return;
+      const defs = (await c.query(
+        `SELECT * FROM workflow_definitions WHERE tenant_id = $1 AND entity = $2 AND start_mode = $3 AND enabled AND deleted_at IS NULL ORDER BY created_at`,
+        [tenantId, p.entity, p.event]
+      )).rows;
+      for (const d of defs) {
+        if (p.event === 'change') {
+          const want = (d.start_fields ?? []) as string[];
+          if (want.length && !want.some((f) => p.fields.includes(f))) continue;
+        }
+        if (!meets(d.start_conditions as Conditions, rec, now)) continue;
+        // One active run of this workflow per record at a time: a loop guard, since "set field" can itself be a "change" trigger.
+        const already = (await c.query(`SELECT 1 FROM workflow_runs WHERE tenant_id = $1 AND workflow_id = $2 AND record_id = $3 AND status = 'active'`, [tenantId, d.id, p.record_id])).rows.length;
+        if (already) continue;
+        const steps = d.steps as Step[];
+        const vars: Record<string, unknown> = {};
+        for (const v of (d.variables ?? []) as { key: string; value: unknown }[]) vars[v.key] = v.value ?? null;
+        const run = (await c.query(
+          `INSERT INTO workflow_runs (tenant_id, workflow_id, workflow_name, entity, record_id, steps_snapshot, variables, actor_id, run_as, started_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+          [tenantId, d.id, d.name, p.entity, p.record_id, JSON.stringify(steps), JSON.stringify(vars), p.actor, d.run_as, now.toISOString()]
+        )).rows[0].id as string;
+        for (const [i, s] of steps.entries()) {
+          await c.query(`INSERT INTO workflow_run_steps (tenant_id, run_id, step_index, step_type, step_name, status) VALUES ($1, $2, $3, $4, $5, 'pending')`, [tenantId, run, i, s.type, s.name]);
+        }
+        started.push(run);
+      }
+    });
+    for (const run of started) await this.advance(tenantId, run, now);
+  }
+
+  /** Starts a run by hand ("Run" on a record). */
+  async start(tenantId: string, workflowId: string, entity: WorkflowEntity, recordId: string, actorId: string, now: Date = new Date()): Promise<string> {
+    const run = await this.tx(tenantId, async (c) => {
+      const d = (await c.query(`SELECT * FROM workflow_definitions WHERE tenant_id = $1 AND id = $2 AND entity = $3 AND deleted_at IS NULL`, [tenantId, workflowId, entity])).rows[0];
+      if (!d) throw new Error('That workflow was not found');
+      const rec = await loadRecord(c, entity, recordId);
+      if (!rec) throw new Error('That record was not found');
+      const steps = d.steps as Step[];
+      const vars: Record<string, unknown> = {};
+      for (const v of (d.variables ?? []) as { key: string; value: unknown }[]) vars[v.key] = v.value ?? null;
+      const id = (await c.query(
+        `INSERT INTO workflow_runs (tenant_id, workflow_id, workflow_name, entity, record_id, steps_snapshot, variables, actor_id, run_as, started_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+        [tenantId, d.id, d.name, entity, recordId, JSON.stringify(steps), JSON.stringify(vars), actorId, d.run_as, now.toISOString()]
+      )).rows[0].id as string;
+      for (const [i, s] of steps.entries()) {
+        await c.query(`INSERT INTO workflow_run_steps (tenant_id, run_id, step_index, step_type, step_name, status) VALUES ($1, $2, $3, $4, $5, 'pending')`, [tenantId, id, i, s.type, s.name]);
+      }
+      return id;
+    });
+    await this.advance(tenantId, run, now);
+    return run;
+  }
+
+  /** Stops every active run on a record (the recycle bin, "stop this run"). */
+  async stopRecord(tenantId: string, recordId: string, reason: string, now: Date, keep: string[] = []) {
+    await this.tx(tenantId, async (c) => {
+      const runs = (await c.query(
+        `UPDATE workflow_runs SET status = 'stopped', stop_reason = $2, finished_at = $3 WHERE record_id = $1 AND status = 'active' AND NOT (id = ANY($4::uuid[])) RETURNING id`,
+        [recordId, short(reason, 300), now.toISOString(), keep]
+      )).rows.map((r) => r.id as string);
+      if (runs.length) {
+        await c.query(`UPDATE workflow_run_steps SET status = 'stopped', message = $2, finished_at = $3 WHERE run_id = ANY($1::uuid[]) AND status IN ('pending', 'waiting')`, [runs, short(reason), now.toISOString()]);
+      }
+    });
+  }
+
+  // ---- the scope a block's values see ----------------------------------------------------------------------------------------
+
+  private async scope(c: Q, entity: WorkflowEntity, record: Record<string, any>, run: Record<string, any>, now: Date): Promise<WorkflowScope> {
+    const rel = await related(c, entity, record);
+    const actor = run.actor_id ? (await c.query(`SELECT id, COALESCE(full_name, email) AS name, email FROM tenant_members() WHERE id = $1`, [run.actor_id])).rows[0] ?? null : null;
+    return { record, ...rel, stage: null, result: {}, today: now.toISOString().slice(0, 10), var: run.variables ?? {}, actor };
+  }
+
+  /** The person a block acts as: its own "on behalf of", else the workflow's, else the record's owner, else who started the run. */
+  private async who(c: Q, tenantId: string, scope: WorkflowScope, runAsSetting: unknown, workflowRunAs: string | null, record: Record<string, any>, actorId: string | null): Promise<{ id: string } | { error: string }> {
+    let id: string | null = null;
+    if (runAsSetting) id = peopleValue(Array.isArray(runAsSetting) ? runAsSetting : [runAsSetting], scope, actorId ?? '')[0] ?? null;
+    id = id ?? workflowRunAs ?? record.owner_id ?? actorId ?? null;
+    if (!id) return { error: 'Nobody to act as: choose a person, or give the record an owner' };
+    const m = (await c.query(`SELECT COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = $1`, [id])).rows[0];
+    if (!m || m.status !== 'active') return { error: `${m?.name ?? 'That person'} is no longer an active member of this company` };
+    return { id };
+  }
+
+  // ---- advancing a run ---------------------------------------------------------------------------------------------------------
+
+  async advance(tenantId: string, runId: string, now: Date): Promise<void> {
+    for (let guard = 0; guard < 200; guard++) {
+      const again = await this.tx(tenantId, async (c) => {
+        const run = (await c.query(`SELECT * FROM workflow_runs WHERE id = $1 FOR UPDATE`, [runId])).rows[0];
+        if (!run || run.status !== 'active') return false;
+        const steps = (await c.query(`SELECT * FROM workflow_run_steps WHERE run_id = $1 ORDER BY step_index`, [runId])).rows;
+        if (steps.some((s) => s.status === 'waiting' || s.status === 'running')) return false;
+        const current = steps.find((s) => s.step_index === run.cursor);
+        if (!current) {
+          await c.query(`UPDATE workflow_runs SET status = 'done', finished_at = $2 WHERE id = $1`, [runId, now.toISOString()]);
+          return false;
+        }
+        const def = (run.steps_snapshot as Step[])[run.cursor];
+        const finishRecord = async () => {
+          const rec = await loadRecord(c, run.entity, run.record_id);
+          if (!rec) {
+            await c.query(`UPDATE workflow_run_steps SET status = 'stopped', message = 'The record was not found', finished_at = $2 WHERE id = $1`, [current.id, now.toISOString()]);
+            await c.query(`UPDATE workflow_runs SET status = 'stopped', stop_reason = 'The record was not found', finished_at = $2 WHERE id = $1`, [runId, now.toISOString()]);
+            return null;
+          }
+          return rec;
+        };
+        const advanceCursor = async () => c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [runId]);
+        const stopRun = async (reason: string, status: 'stopped' | 'failed' | 'done' = 'stopped') =>
+          c.query(`UPDATE workflow_runs SET status = $2, stop_reason = $3, finished_at = $4 WHERE id = $1`, [runId, status, short(reason, 300), now.toISOString()]);
+        const finishStep = async (status: string, message: string | null, error: string | null = null) =>
+          c.query(`UPDATE workflow_run_steps SET status = $2, message = $3, error = $4, finished_at = $5 WHERE id = $1`, [current.id, status, message ? short(message) : null, error ? short(error) : null, now.toISOString()]);
+
+        // Inline blocks: evaluated immediately, holding the run row.
+        if (def.type === 'condition') {
+          const rec = await finishRecord();
+          if (!rec) return false;
+          const ok = meets((def.settings.conditions ?? []) as Conditions, rec, now);
+          await finishStep(ok ? 'done' : 'stopped', ok ? 'The condition was met' : 'The condition was not met: the workflow stopped here');
+          if (!ok) {
+            await stopRun('The condition was not met', 'done');
+            return false;
+          }
+          await advanceCursor();
+          return true;
+        }
+        if (def.type === 'set_variable') {
+          const rec = await finishRecord();
+          if (!rec) return false;
+          const scope = await this.scope(c, run.entity, rec, run, now);
+          const key = String(def.settings.key ?? '').trim();
+          if (!key) {
+            await finishStep('failed', null, 'Choose a variable name');
+            await advanceCursor();
+            return true;
+          }
+          const raw = def.settings.value;
+          const val = raw && typeof raw === 'object' && 'amount' in (raw as object) ? offsetFrom(now, raw).toISOString() : fillValue(raw, scope);
+          await c.query(`UPDATE workflow_runs SET variables = jsonb_set(variables, $2, $3::jsonb, true) WHERE id = $1`, [runId, `{${key}}`, JSON.stringify(val ?? null)]);
+          await finishStep('done', `Set “${key}”`);
+          await advanceCursor();
+          return true;
+        }
+
+        // Everything else acts through a service, as a chosen person: its own job, so the bookkeeping transaction never
+        // waits on (or holds a lock through) a side effect.
+        const at = def.type === 'wait' ? offsetFrom(now, def.settings) : now;
+        await c.query(`UPDATE workflow_run_steps SET status = 'waiting', run_at = $2 WHERE id = $1`, [current.id, at.toISOString()]);
+        if (def.type !== 'approval') {
+          await this.queue.enqueue({ tenantId, kind: 'workflow.step', payload: { run_step_id: current.id }, runAt: at, key: `workflow-step:${current.id}`, maxAttempts: 1 }, c as PoolClient);
+          return false;
+        }
+        // Approvals are resumed by a decision (the API), not by the clock: build them now, inline, still holding the run.
+        const rec = await finishRecord();
+        if (!rec) return false;
+        const scope = await this.scope(c, run.entity, rec, run, now);
+        const whoRes = await this.who(c, tenantId, scope, def.settings.run_as, run.run_as, rec, run.actor_id);
+        const approvers = peopleValue(def.settings.approvers, scope, 'id' in whoRes ? whoRes.id : '');
+        if (!approvers.length) {
+          await finishStep('failed', null, 'Choose who approves');
+          return false;
+        }
+        for (const [i, a] of approvers.entries()) {
+          await c.query(`INSERT INTO workflow_approvals (tenant_id, run_step_id, approver_id, sequence) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [tenantId, current.id, a, i]);
+        }
+        if ('id' in whoRes) {
+          const title = `Approve: ${run.workflow_name}`;
+          for (const a of approvers) {
+            await c.query(
+              `INSERT INTO tasks (tenant_id, number, title, description, status, responsible_id, created_by, deadline, related_type, related_id, board_position)
+               SELECT $1, COALESCE((SELECT max(number) FROM tasks WHERE tenant_id = $1), 0) + 1, $2, $3, 'new', $4, $5, NULL, $6, $7, extract(epoch FROM clock_timestamp())`,
+              [tenantId, title, `Approval needed for the ${run.entity} "${String(rec.name ?? rec.title ?? rec.invoice_number ?? '').slice(0, 120)}"`, a, whoRes.id, run.entity === 'quote' ? 'invoice' : run.entity, run.record_id]
+            );
+          }
+        }
+        await c.query(`UPDATE workflow_run_steps SET message = 'Waiting for approval' WHERE id = $1`, [current.id]);
+        return false;
+      });
+      if (!again) return;
+    }
+  }
+
+  // ---- executing one acting step (its own job) ---------------------------------------------------------------------------------
+
+  private async onStep(job: Job, now: Date) {
+    const stepId = job.payload.run_step_id as string;
+    const tenantId = job.tenantId;
+    const claimed = await this.tx(tenantId, async (c) => {
+      const s = (await c.query(
+        `SELECT s.*, r.status AS run_status, r.entity, r.steps_snapshot, r.variables, r.actor_id, r.run_as, r.record_id, r.workflow_name
+           FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id WHERE s.id = $1 FOR UPDATE OF s`,
+        [stepId]
+      )).rows[0];
+      if (!s) return null;
+      if (s.status === 'running') {
+        await c.query(`UPDATE workflow_run_steps SET status = 'failed', error = $2, finished_at = $3 WHERE id = $1`,
+          [stepId, 'Stopped part-way (the server restarted). Not repeated. Check the record.', now.toISOString()]);
+        return { s, skip: true };
+      }
+      if (s.status !== 'waiting') return null;
+      if (s.run_status !== 'active') {
+        await c.query(`UPDATE workflow_run_steps SET status = 'stopped', finished_at = $2 WHERE id = $1`, [stepId, now.toISOString()]);
+        return null;
+      }
+      await c.query(`UPDATE workflow_run_steps SET status = 'running', started_at = $2 WHERE id = $1`, [stepId, now.toISOString()]);
+      return { s, skip: false };
+    });
+    if (!claimed) return;
+    if (!claimed.skip) {
+      const s = claimed.s;
+      const def = (s.steps_snapshot as Step[])[s.step_index];
+      const out = await this.runAction(tenantId, s.entity as WorkflowEntity, s.record_id, def, { ...s.variables }, s.actor_id, s.run_as, s.run_id, now);
+      await this.tx(tenantId, async (c) => {
+        await c.query(`UPDATE workflow_run_steps SET status = $2, message = $3, error = $4, result = $5, run_as = $6, finished_at = $7 WHERE id = $1`,
+          [stepId, out.status, out.message ? short(out.message) : null, out.error ? short(out.error) : null, out.result ? JSON.stringify(out.result) : null, out.who ?? null, now.toISOString()]);
+        if (out.status === 'failed') {
+          await c.query(`UPDATE workflow_runs SET status = 'failed', stop_reason = $2, finished_at = $3 WHERE id = $1 AND status = 'active'`, [s.run_id, short(out.error ?? 'A block failed', 300), now.toISOString()]);
+          await c.query(`UPDATE workflow_run_steps SET status = 'stopped', finished_at = $2 WHERE run_id = $1 AND status = 'pending'`, [s.run_id, now.toISOString()]);
+        } else {
+          await c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [s.run_id]);
+        }
+      });
+    }
+    await this.advance(tenantId, claimed.s.run_id, now);
+  }
+
+  /** What an acting block does. Reuses AutomationExecutors for lead/deal/quote/invoice where that fits ('rule' blocks, and
+   * set_field there, which needs the phase 7 catalogue's field validation); contacts and companies, which have no automation
+   * catalogue of their own, go through their services directly. */
+  private async runAction(tenantId: string, entity: WorkflowEntity, recordId: string, def: Step, variables: Record<string, unknown>, actorId: string | null, workflowRunAs: string | null, runId: string, now: Date) {
+    type Done = { status: 'done' | 'failed' | 'skipped'; message?: string; error?: string; result?: Record<string, unknown>; who?: string | null };
+    const exec = this.automation.exec;
+    return this.tx(tenantId, async (c) => {
+      const rec = await loadRecord(c, entity, recordId);
+      if (!rec) return { status: 'failed', error: 'The record was not found (deleted?)' } as Done;
+      const scope = await this.scope(c, entity, rec, { variables, actor_id: actorId }, now);
+      const whoRes = await this.who(c, tenantId, scope, def.settings.run_as, workflowRunAs, rec, actorId);
+      if ('error' in whoRes) return { status: 'failed', error: whoRes.error } as Done;
+      const who = whoRes.id;
+      const time = await companyTime(c);
+      const base = { tenantId, userId: who, entity: isAutoEntity(entity) ? entity : 'deal', recordId, record: rec, s: {}, ruleId: null, runId: null, now, test: false, schedule: time.schedule, daysOff: time.daysOff } as const;
+
+      try {
+        if (def.type === 'rule') {
+          if (!isAutoEntity(entity)) return { status: 'failed', error: '“Run an automation rule” only works on leads, deals, quotes and invoices', who } as Done;
+          const type = String(def.settings.rule_type ?? '');
+          const d = defOf('rule', type);
+          if (!d || d.status !== 'ready' || EXCLUDED_RULE_TYPES.has(type)) return { status: 'failed', error: 'Choose a rule that can run', who } as Done;
+          const out = await exec.run(type, { ...base, s: fillValue(def.settings.settings ?? {}, scope) as Record<string, any> });
+          return { status: out.skipped ? 'skipped' : 'done', message: out.message, result: out.result, who } as Done;
+        }
+
+        if (def.type === 'notification') {
+          const to = peopleValue(def.settings.to, scope, who);
+          if (!to.length) return { status: 'failed', error: 'Choose who to tell', who } as Done;
+          const text = String(fillValue(def.settings.text ?? '', scope) ?? '').trim().slice(0, 1000);
+          if (!text) return { status: 'failed', error: 'Write the message', who } as Done;
+          // No userId here (matching r_notify in executors.ts): the notice comes from no one, so it is never filtered
+          // out when it is sent to the same person the block acts as.
+          await exec.notifications.notify({ tenantId }, to, { type: 'automation', title: text, link: LINK(entity, recordId) });
+          return { status: 'done', message: `Told ${to.length} ${to.length === 1 ? 'person' : 'people'}`, who } as Done;
+        }
+
+        if (def.type === 'task') {
+          const title = String(fillValue(def.settings.title ?? '', scope) ?? '').trim().slice(0, 500);
+          if (!title) return { status: 'failed', error: 'Give the task a title', who } as Done;
+          const responsible = peopleValue(def.settings.responsible, scope, who)[0] ?? who;
+          const observers = peopleValue(def.settings.observers, scope, who).filter((o) => o !== responsible);
+          const deadline = offsetFrom(now, def.settings.due_in ?? { amount: 1, unit: 'days' });
+          const t = await exec.tasks.createTask({ tenantId, userId: who }, {
+            title, description: (fillValue(def.settings.description ?? '', scope) as string) || undefined, responsible_id: responsible,
+            watcher_ids: observers, deadline: deadline.toISOString(), related_type: entity === 'quote' ? 'invoice' : entity, related_id: recordId,
+          });
+          return { status: 'done', message: `Created the task “${title}”`, result: { task_id: t.id }, who } as Done;
+        }
+
+        if (def.type === 'set_field') {
+          const fields = (def.settings.fields && typeof def.settings.fields === 'object' ? def.settings.fields : {}) as Record<string, unknown>;
+          const filled = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, fillValue(v, scope)]));
+          if (isAutoEntity(entity)) {
+            const out = await exec.run('modify_item', { ...base, s: { fields: filled } });
+            return { status: 'done', message: out.message, who } as Done;
+          }
+          const allowed = FIELDS[entity].filter((f) => f.editable).map((f) => f.key);
+          const patch: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(filled)) {
+            if (!allowed.includes(k)) return { status: 'failed', error: `“${k}” cannot be changed`, who } as Done;
+            patch[k] = v === '' ? null : v;
+          }
+          if (!Object.keys(patch).length) return { status: 'failed', error: 'Choose at least one field', who } as Done;
+          if (entity === 'contact') await exec.contacts.updateContact(tenantId, recordId, patch as any, who);
+          else await exec.companies.updateCompany(tenantId, recordId, patch as any, who);
+          return { status: 'done', message: 'Updated the record', who } as Done;
+        }
+
+        if (def.type === 'loop') {
+          const src = String(def.settings.source_entity ?? entity) as WorkflowEntity;
+          const field = String(def.settings.field ?? '');
+          const value = fillValue(def.settings.value, scope);
+          const table = src === 'lead' ? 'leads' : src === 'deal' ? 'deals' : src === 'contact' ? 'contacts' : src === 'company' ? 'companies' : 'invoices';
+          if (!field) return { status: 'failed', error: 'Choose a field to match', who } as Done;
+          const rows = (await c.query(`SELECT * FROM ${table} WHERE ${field} = $1 LIMIT 50`, [value])).rows;
+          let n = 0;
+          for (const r of rows) {
+            for (const inner of (def.settings.steps ?? []) as Step[]) {
+              if (!['task', 'notification', 'set_field'].includes(inner.type)) continue;
+              await this.runAction(tenantId, src, r.id, inner, variables, actorId, workflowRunAs, runId, now).catch(() => null);
+            }
+            n++;
+          }
+          return { status: 'done', message: `Ran it on ${n} ${n === 1 ? 'record' : 'records'}`, who } as Done;
+        }
+
+        if (def.type === 'wait') return { status: 'done', message: 'Waited', who } as Done;
+
+        return { status: 'failed', error: 'This block cannot run yet', who } as Done;
+      } catch (err) {
+        return { status: 'failed', error: err instanceof Error ? err.message : String(err), who } as Done;
+      }
+    });
+  }
+
+  // ---- approvals: decided through the API, not the clock ----------------------------------------------------------------------
+
+  async decide(tenantId: string, approvalId: string, userId: string, approve: boolean, comment: string | null): Promise<void> {
+    const now = new Date();
+    const runId = await this.tx(tenantId, async (c) => {
+      const a = (await c.query(`SELECT * FROM workflow_approvals WHERE id = $1 AND approver_id = $2 AND status = 'pending' FOR UPDATE`, [approvalId, userId])).rows[0];
+      if (!a) throw new Error('There is nothing of yours to decide here');
+      await c.query(`UPDATE workflow_approvals SET status = $2, comment = $3, decided_at = $4 WHERE id = $1`, [approvalId, approve ? 'approved' : 'rejected', comment ? short(comment) : null, now.toISOString()]);
+      const step = (await c.query(`SELECT s.*, r.id AS run_id, r.steps_snapshot FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id WHERE s.id = $1 FOR UPDATE OF s`, [a.run_step_id])).rows[0];
+      if (!step || step.status !== 'waiting') return null;
+      const mode = String(((step.steps_snapshot ?? [])[step.step_index] ?? {})?.settings?.mode ?? 'all');
+      const all = (await c.query(`SELECT status FROM workflow_approvals WHERE run_step_id = $1`, [a.run_step_id])).rows as { status: string }[];
+      const rejected = all.find((x) => x.status === 'rejected');
+      const approved = all.filter((x) => x.status === 'approved');
+      if (mode === 'any') {
+        if (approved.length) {
+          await c.query(`UPDATE workflow_run_steps SET status = 'done', message = 'Approved', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
+          await c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [step.run_id]);
+          return step.run_id as string;
+        }
+        if (all.every((x) => x.status === 'rejected')) {
+          await c.query(`UPDATE workflow_run_steps SET status = 'failed', message = 'Rejected', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
+          await c.query(`UPDATE workflow_runs SET status = 'stopped', stop_reason = 'Rejected', finished_at = $2 WHERE id = $1`, [step.run_id, now.toISOString()]);
+        }
+        return null;
+      }
+      if (rejected) {
+        await c.query(`UPDATE workflow_run_steps SET status = 'failed', message = 'Rejected', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
+        await c.query(`UPDATE workflow_runs SET status = 'stopped', stop_reason = 'Rejected', finished_at = $2 WHERE id = $1`, [step.run_id, now.toISOString()]);
+        return null;
+      }
+      if (approved.length === all.length) {
+        await c.query(`UPDATE workflow_run_steps SET status = 'done', message = 'Approved', finished_at = $2 WHERE id = $1`, [a.run_step_id, now.toISOString()]);
+        await c.query(`UPDATE workflow_runs SET cursor = cursor + 1 WHERE id = $1`, [step.run_id]);
+        return step.run_id as string;
+      }
+      return null;
+    });
+    if (runId) await this.advance(tenantId, runId, now);
+  }
+}
