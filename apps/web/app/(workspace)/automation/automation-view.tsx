@@ -661,6 +661,8 @@ function SettingInput({ s, value, onChange, cat, entity, board, item, toks }: { 
     }
     case 'pipeline':
       return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{s.required ? 'Choose a pipeline' : 'The same pipeline'}</option>{cat.pipelines.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>{hint}</Labeled>;
+    case 'record_type':
+      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{cat.record_types.length ? 'Choose a record type' : 'Create a record type in Settings first'}</option>{cat.record_types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>{hint}</Labeled>;
     case 'stage':
       return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{s.required ? 'Choose a stage' : 'The first stage'}</option>{stagesFor().map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}</select>{hint}</Labeled>;
     case 'stages': {

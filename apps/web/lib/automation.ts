@@ -4,7 +4,7 @@ import type { ChipTone } from '@/components/ui';
 export type AutoEntity = 'lead' | 'deal' | 'quote' | 'invoice';
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset';
+  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type';
 export interface Setting {
   key: string;
   label: string;
@@ -39,6 +39,8 @@ export interface Catalogue {
   products: { id: string; name: string; price_in_paise: number }[];
   templates: { key: string; name: string; record_type: string }[];
   forms: { id: string; name: string }[];
+  /** The company's own record types (CRM-47), for the rules that act on their items. */
+  record_types: { id: string; name: string }[];
   stage_limit: number;
 }
 export interface Timing {
