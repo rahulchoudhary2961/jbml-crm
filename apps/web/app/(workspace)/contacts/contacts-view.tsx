@@ -575,7 +575,7 @@ export function ContactsView() {
                             </button>
                           </td>
                           <td className="p-3 text-ink-700">{p.company_name ?? '—'}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ? <a href={`tel:${p.phone_normalized}`} className="hover:underline">{p.phone_normalized}</a> : '—'}</td>
+                          <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ? <a href={`tel:${p.phone_normalized}`} className="hover:underline">{formatPhone(p.phone_normalized)}</a> : '—'}</td>
                           <td className="p-3 text-ink-700">{p.email ? <a href={`mailto:${p.email}`} className="hover:underline">{p.email}</a> : '—'}</td>
                           <td className="p-3 text-ink-700">
                             <InlineCell label="Title" display={p.title ?? '—'} raw={p.title} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => savePerson(p.id, { title: v })} />
@@ -808,7 +808,7 @@ function DetailPanel({
       </div>
       <dl className="flex flex-col gap-2 text-sm">
         {person?.email && <Item label="Email" value={person.email} />}
-        {(person?.phone || person?.phone_normalized) && <Item label="Phone" value={(person.phone || person.phone_normalized)!} />}
+        {(person?.phone || person?.phone_normalized) && <Item label="Phone" value={formatPhone((person.phone || person.phone_normalized)!)} />}
         {company?.gstin && <Item label="GSTIN" value={company.gstin} mono />}
         {company?.pan && <Item label="PAN" value={company.pan} mono />}
         {company?.phone && !person && <Item label="Phone" value={formatPhone(company.phone)} />}
