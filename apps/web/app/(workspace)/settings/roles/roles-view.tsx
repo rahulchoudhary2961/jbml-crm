@@ -19,6 +19,9 @@ interface Role {
   permissions: Record<Entity, Record<Action, Level>>;
   /** Deal permissions that differ for one pipeline (CRM-36): only the overrides; anything missing follows the general deal level. */
   pipeline_permissions: Record<string, Partial<Record<Action, Level>>>;
+  /** Levels on a company's own record types (CRM-47): there's no general "item" row above these to fall back on, so a type with
+   * nothing here is "none", not "as above". */
+  type_permissions: Record<string, Partial<Record<Action, Level>>>;
   member_ids: string[];
 }
 interface Person {
@@ -32,6 +35,7 @@ interface Person {
 interface RolesData {
   roles: Role[];
   pipelines: { id: string; name: string; is_default: boolean }[];
+  record_types: { id: string; name: string }[];
   people: Person[];
   entities: Entity[];
   actions: Action[];
@@ -86,7 +90,7 @@ export function RolesView() {
 
   const active = data?.roles.find((r) => r.id === activeId) ?? null;
   useEffect(() => {
-    setDraft(active ? { ...active, permissions: structuredClone(active.permissions), pipeline_permissions: structuredClone(active.pipeline_permissions ?? {}), rights: { ...active.rights } } : null);
+    setDraft(active ? { ...active, permissions: structuredClone(active.permissions), pipeline_permissions: structuredClone(active.pipeline_permissions ?? {}), type_permissions: structuredClone(active.type_permissions ?? {}), rights: { ...active.rights } } : null);
     setDirty(false);
   }, [active]);
 
@@ -104,6 +108,18 @@ export function RolesView() {
       if (level === null) delete mine[action];
       else mine[action] = level;
       return { ...d, pipeline_permissions: { ...d.pipeline_permissions, [pipelineId]: mine } };
+    });
+    setDirty(true);
+    setMessage('');
+  };
+  /** One cell of a record type's table; null means "none" (there's no general level to fall back on, unlike a pipeline). */
+  const setType = (typeId: string, action: Action, level: Level | null) => {
+    setDraft((d) => {
+      if (!d) return d;
+      const mine = { ...d.type_permissions[typeId] };
+      if (level === null) delete mine[action];
+      else mine[action] = level;
+      return { ...d, type_permissions: { ...d.type_permissions, [typeId]: mine } };
     });
     setDirty(true);
     setMessage('');
@@ -129,8 +145,11 @@ export function RolesView() {
     // Every pipeline and action is sent: a level sets the override, null takes it off.
     const overrides: Record<string, Record<string, Level | null>> = {};
     for (const p of data?.pipelines ?? []) overrides[p.id] = Object.fromEntries((data?.actions ?? []).map((a) => [a, draft.pipeline_permissions[p.id]?.[a] ?? null]));
+    // Every record type and action is sent too: a level sets it, null takes the row off (back to "none").
+    const typeOverrides: Record<string, Record<string, Level | null>> = {};
+    for (const t of data?.record_types ?? []) typeOverrides[t.id] = Object.fromEntries((data?.actions ?? []).map((a) => [a, draft.type_permissions[t.id]?.[a] ?? null]));
     await run(
-      () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions: draft.permissions, rights: draft.rights, pipeline_permissions: overrides } }),
+      () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions: draft.permissions, rights: draft.rights, pipeline_permissions: overrides, type_permissions: typeOverrides } }),
       'Saved. It applies to everyone in this role on their next click.',
     );
   };
@@ -312,6 +331,55 @@ export function RolesView() {
                                 onChange={(ev) => setPipeline(p.id, a, ev.target.value === '' ? null : (ev.target.value as Level))}
                               >
                                 <option value="">As above</option>
+                                {(YES_NO.includes(a) ? (['none', 'all'] as Level[]) : data.levels).map((l) => (
+                                  <option key={l} value={l}>
+                                    {YES_NO.includes(a) ? (l === 'none' ? 'No' : 'Yes') : LEVEL_LABEL[l]}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+            {(data.record_types ?? []).length > 0 && (
+              <section aria-label="Record types" className="flex flex-col gap-2">
+                <h3 className="text-md font-semibold">Record types</h3>
+                <p className="text-sm text-ink-500">Each of the company’s own record types has its own levels: there’s no general row above these, so a type left blank here is “none” for this role.</p>
+                <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+                  <table className="w-full min-w-[40rem] text-left text-base">
+                    <caption className="sr-only">What {active.name} may do with each record type</caption>
+                    <thead>
+                      <tr className="border-b border-line text-sm text-ink-500">
+                        <th scope="col" className="p-2 font-medium">
+                          Record type
+                        </th>
+                        {data.actions.map((a) => (
+                          <th key={a} scope="col" className="p-2 font-medium">
+                            {ACTION_LABEL[a]}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.record_types.map((t) => (
+                        <tr key={t.id} className="border-b border-line last:border-0">
+                          <th scope="row" className="p-2 font-medium">
+                            {t.name}
+                          </th>
+                          {data.actions.map((a) => (
+                            <td key={a} className="p-1">
+                              <select
+                                aria-label={`${ACTION_LABEL[a]} ${t.name.toLowerCase()}`}
+                                disabled={locked}
+                                className={cn(field, 'w-full min-w-28 px-2')}
+                                value={draft.type_permissions[t.id]?.[a] ?? 'none'}
+                                onChange={(ev) => setType(t.id, a, ev.target.value === 'none' ? null : (ev.target.value as Level))}
+                              >
                                 {(YES_NO.includes(a) ? (['none', 'all'] as Level[]) : data.levels).map((l) => (
                                   <option key={l} value={l}>
                                     {YES_NO.includes(a) ? (l === 'none' ? 'No' : 'Yes') : LEVEL_LABEL[l]}

@@ -17,10 +17,13 @@ type Ctx = { tenantId: string; userId: string };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Rules and triggers one stage can hold (the "limit reached" state). */
 export const STAGE_LIMIT = 30;
-const ACCESS: Record<AutoEntity, 'lead' | 'deal' | 'quote' | 'invoice'> = { lead: 'lead', deal: 'deal', quote: 'quote', invoice: 'invoice' };
+// 'item' is checked separately (crm_item_levels, per record type), not through requireCan: this value is never read for it.
+const ACCESS: Record<AutoEntity, 'lead' | 'deal' | 'quote' | 'invoice'> = { lead: 'lead', deal: 'deal', quote: 'quote', invoice: 'invoice', item: 'deal' };
+/** A deal's sub-group is a pipeline, an item's is its own record type (113): which table "pipeline_id" is checked against. */
+const GROUP_TABLE: Partial<Record<AutoEntity, string>> = { deal: 'pipelines', item: 'crm_record_types' };
 
 function entityOf(v: unknown): AutoEntity {
-  if (typeof v !== 'string' || !(ENTITIES as readonly string[]).includes(v)) throw new BadRequestException('Choose leads, deals, quotes or invoices');
+  if (typeof v !== 'string' || !(ENTITIES as readonly string[]).includes(v)) throw new BadRequestException('Choose leads, deals, quotes, invoices or a record type');
   return v as AutoEntity;
 }
 
@@ -41,15 +44,24 @@ export class AutomationService {
   }
 
   private async fieldKeys(ctx: Ctx, entity: AutoEntity) {
+    // An item's custom fields are per record type (crm_items.custom), not a flat entity in CustomFieldsService: left out here
+    // for now (a gap noted in the handback), so an item rule only reaches title, owner and stage.
+    if (entity === 'item') return FIELDS.item.map((f) => f.key);
     const custom = (await this.cf.defs(ctx.tenantId, entity as any)).map((d) => `custom.${d.code}`);
     return [...FIELDS[entity].map((f) => f.key), ...custom];
+  }
+
+  /** The level the person has on one record type, read from crm_item_levels (109/113): item automation's access check,
+   * parallel to requireCan/crm_deal_levels for leads, deals and documents. */
+  private async itemLevel(ctx: Ctx, typeId: string, action: 'read' | 'edit' = 'read'): Promise<string> {
+    return (await this.db.query(`SELECT crm_item_level($1, $2) AS level`, [typeId, action], ctx)).rows[0].level as string;
   }
 
   // ---- reading -------------------------------------------------------------------------------------------------------------------
 
   /** The catalogue, the fields rules can read, and the pickers' lists. */
   async catalogue(ctx: Ctx) {
-    const [people, pipelines, leadStages, docStages, products, templates, forms, custom] = await Promise.all([
+    const [people, pipelines, leadStages, docStages, products, templates, forms, custom, recordTypes] = await Promise.all([
       this.db.query(`SELECT id, COALESCE(full_name, email) AS name, role FROM tenant_members() WHERE status = 'active' ORDER BY 2`, [], ctx),
       this.db.query(
         `SELECT p.id, p.name, p.is_default, COALESCE(json_agg(json_build_object('key', s.id, 'name', s.name) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
@@ -63,6 +75,13 @@ export class AutomationService {
       this.db.query(`SELECT id::text AS key, name, record_type FROM document_templates ORDER BY lower(name)`, [], ctx),
       this.db.query(`SELECT id, name FROM lead_forms ORDER BY name`, [], ctx),
       this.db.query(`SELECT entity, code, label, type FROM custom_fields WHERE entity = ANY($1::text[]) ORDER BY entity, position`, [ENTITIES], ctx),
+      // Record types (CRM-47): for the "record_type" setting (spa_create/spa_get) and for picking which type's board to open.
+      this.db.query(
+        `SELECT t.id, t.name, COALESCE(json_agg(json_build_object('key', s.id, 'name', s.name) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
+           FROM crm_record_types t LEFT JOIN crm_record_type_stages s ON s.record_type_id = t.id GROUP BY t.id ORDER BY t.position, t.name`,
+        [],
+        ctx
+      ),
     ]);
     const customBy = (e: string) => custom.rows.filter((c) => c.entity === e).map((c) => ({ key: `custom.${c.code}`, label: c.label, type: c.type === 'date' ? 'date' : c.type === 'number' ? 'number' : 'text', editable: true }));
     return {
@@ -77,19 +96,28 @@ export class AutomationService {
       products: products.rows,
       templates: [...BUILTIN.map((t) => ({ key: t.key, name: t.name, record_type: t.recordType })), ...templates.rows],
       forms: forms.rows,
+      record_types: recordTypes.rows,
       stage_limit: STAGE_LIMIT,
     };
   }
 
-  /** One kind of record's stages with their rules and triggers, as the automation screen shows them. */
+  /** One kind of record's stages with their rules and triggers, as the automation screen shows them. For 'item' (CRM-47),
+   * pipelineRaw is the record type's id, and access follows that type's own permissions (crm_item_levels), not crm_level. */
   async board(ctx: Ctx, entityRaw: unknown, pipelineRaw?: unknown) {
     const entity = entityOf(entityRaw);
-    await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity === 'quote' ? 'quotes' : `${entity}s`}`);
     let pipelineId: string | null = null;
     if (entity === 'deal') {
+      await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity}s`);
       pipelineId = typeof pipelineRaw === 'string' && UUID.test(pipelineRaw) ? pipelineRaw : (await this.db.query(`SELECT id FROM pipelines ORDER BY is_default DESC, name LIMIT 1`, [], ctx)).rows[0]?.id ?? null;
       if (!pipelineId) throw new NotFoundException('There is no deal pipeline yet');
       if (!(await this.db.query(`SELECT 1 FROM pipelines WHERE id = $1`, [pipelineId], ctx)).rows.length) throw new NotFoundException('Pipeline not found');
+    } else if (entity === 'item') {
+      pipelineId = typeof pipelineRaw === 'string' && UUID.test(pipelineRaw) ? pipelineRaw : null;
+      if (!pipelineId) throw new BadRequestException('Choose a record type');
+      if (!(await this.db.query(`SELECT 1 FROM crm_record_types WHERE id = $1`, [pipelineId], ctx)).rows.length) throw new NotFoundException('Record type not found');
+      if ((await this.itemLevel(ctx, pipelineId)) === 'none') throw new ForbiddenException('You do not have access to this record type');
+    } else {
+      await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity === 'quote' ? 'quotes' : `${entity}s`}`);
     }
     return this.db.transaction(async (c) => {
       const stages = await stagesOf(c, entity, pipelineId);
@@ -162,11 +190,11 @@ export class AutomationService {
     await requireRight(this.db, ctx, 'automation', 'manage automation rules');
     const items = Array.isArray(body?.items) ? (body.items as Record<string, any>[]) : null;
     if (!items) throw new BadRequestException('Send the rules');
-    const pipelineId = entity === 'deal' ? String(body.pipeline_id ?? '') : null;
-    if (entity === 'deal' && !UUID.test(pipelineId!)) throw new BadRequestException('Choose a pipeline');
+    const pipelineId = entity === 'deal' || entity === 'item' ? String(body.pipeline_id ?? '') : null;
+    if ((entity === 'deal' || entity === 'item') && !UUID.test(pipelineId!)) throw new BadRequestException(entity === 'item' ? 'Choose a record type' : 'Choose a pipeline');
     const fields = await this.fieldKeys(ctx, entity);
     await this.db.transaction(async (c) => {
-      if (pipelineId && !(await c.query(`SELECT 1 FROM pipelines WHERE id = $1`, [pipelineId])).rows.length) throw new NotFoundException('Pipeline not found');
+      if (pipelineId && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [pipelineId])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
       const stageKeys = new Set((await stagesOf(c, entity, pipelineId)).map((s) => s.key));
       const members = new Set((await c.query(`SELECT id FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => r.id as string));
       const clean = [];
@@ -214,10 +242,10 @@ export class AutomationService {
     const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
     if (!ids.length) throw new BadRequestException('Select at least one rule');
     const mode = body.mode === 'copy' ? 'copy' : 'move';
-    const toPipeline = entity === 'deal' ? String(body.to_pipeline_id ?? '') : null;
+    const toPipeline = entity === 'deal' || entity === 'item' ? String(body.to_pipeline_id ?? '') : null;
     const toStage = String(body.to_stage ?? '');
     return this.db.transaction(async (c) => {
-      if (toPipeline && !(await c.query(`SELECT 1 FROM pipelines WHERE id = $1`, [toPipeline])).rows.length) throw new NotFoundException('Pipeline not found');
+      if (toPipeline && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [toPipeline])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
       if (!(await stagesOf(c, entity, toPipeline)).some((s) => s.key === toStage)) throw new BadRequestException('Choose a stage to move them to');
       const rows = (await c.query(`SELECT * FROM automation_rules WHERE id = ANY($1::uuid[]) AND entity = $2 ORDER BY kind, position FOR UPDATE`, [ids, entity])).rows;
       if (rows.length !== ids.length) throw new NotFoundException('Some of those rules no longer exist. Reload and try again.');

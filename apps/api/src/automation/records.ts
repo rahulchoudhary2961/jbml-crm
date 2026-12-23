@@ -3,23 +3,28 @@ import type { AutoEntity } from './catalogue.js';
 export type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 export type StageRow = { key: string; name: string; position: number; semantic: 'open' | 'won' | 'lost' };
 
-export const TABLE: Record<AutoEntity, 'leads' | 'deals' | 'invoices'> = { lead: 'leads', deal: 'deals', quote: 'invoices', invoice: 'invoices' };
-export const WHAT: Record<AutoEntity, string> = { lead: 'lead', deal: 'deal', quote: 'quote', invoice: 'invoice' };
-export const LINK = (entity: AutoEntity, id: string) => (entity === 'lead' ? `/leads?open=${id}` : entity === 'deal' ? `/deals/${id}` : `/invoices/${id}`);
+export const TABLE: Record<AutoEntity, 'leads' | 'deals' | 'invoices' | 'crm_items'> = { lead: 'leads', deal: 'deals', quote: 'invoices', invoice: 'invoices', item: 'crm_items' };
+export const WHAT: Record<AutoEntity, string> = { lead: 'lead', deal: 'deal', quote: 'quote', invoice: 'invoice', item: 'item' };
+export const LINK = (entity: AutoEntity, id: string) => (entity === 'lead' ? `/leads?open=${id}` : entity === 'deal' ? `/deals/${id}` : entity === 'item' ? `/records/item/${id}` : `/invoices/${id}`);
 
 /** The record as the current session may see it (null when it cannot, or it is in the recycle bin). */
 export async function loadRecord(q: Q, entity: AutoEntity, id: string): Promise<Record<string, any> | null> {
   if (entity === 'lead') return (await q.query(`SELECT * FROM leads WHERE id = $1 AND deleted_at IS NULL`, [id])).rows[0] ?? null;
   if (entity === 'deal') return (await q.query(`SELECT d.*, COALESCE(d.company_id, c.company_id) AS company_id FROM deals d LEFT JOIN contacts c ON c.id = d.contact_id WHERE d.id = $1 AND d.deleted_at IS NULL`, [id])).rows[0] ?? null;
+  if (entity === 'item') return (await q.query(`SELECT * FROM crm_items WHERE id = $1 AND deleted_at IS NULL`, [id])).rows[0] ?? null;
   return (await q.query(`SELECT * FROM invoices WHERE id = $1 AND invoice_type = $2 AND deleted_at IS NULL`, [id, entity])).rows[0] ?? null;
 }
 
-/** Where the record sits: a lead's stage code, a deal's stage (or "won" / "lost"), a document's stage. */
+/** Where the record sits: a lead's stage code, a deal's stage (or "won" / "lost"), an item's stage, a document's stage. */
 export const stageOf = (entity: AutoEntity, record: Record<string, any>): string | null =>
   (entity === 'lead' ? record.status : entity === 'deal' && (record.status === 'won' || record.status === 'lost') ? record.status : record.stage_id) ?? null;
-export const pipelineOf = (entity: AutoEntity, record: Record<string, any>): string | null => (entity === 'deal' ? record.pipeline_id : null);
+/** The sub-group a stage belongs to: a deal's pipeline, an item's record type. automation_rules/_runs keep this in their
+ * "pipeline_id" column for both (113): renaming it is not worth rewriting every query that already says
+ * "pipeline_id IS NOT DISTINCT FROM $n". */
+export const pipelineOf = (entity: AutoEntity, record: Record<string, any>): string | null =>
+  entity === 'deal' ? record.pipeline_id : entity === 'item' ? record.record_type_id : null;
 
-/** A record kind's stages in order: lead stages by code, a pipeline's stages, or the quote or invoice stages. */
+/** A record kind's stages in order: lead stages by code, a pipeline's stages, a record type's stages, or the quote or invoice stages. */
 export async function stagesOf(q: Q, entity: AutoEntity, pipelineId?: string | null): Promise<StageRow[]> {
   if (entity === 'lead') return (await q.query(`SELECT code AS key, name, position, semantic FROM lead_stages ORDER BY position`)).rows;
   if (entity === 'deal') {
@@ -29,6 +34,10 @@ export async function stagesOf(q: Q, entity: AutoEntity, pipelineId?: string | n
     if (!rows.length) return rows;
     const last = rows[rows.length - 1].position;
     return [...rows, { key: 'won', name: 'Won', position: last + 1, semantic: 'won' }, { key: 'lost', name: 'Lost', position: last + 2, semantic: 'lost' }];
+  }
+  if (entity === 'item') {
+    if (!pipelineId) return [];
+    return (await q.query(`SELECT id::text AS key, name, position, semantic FROM crm_record_type_stages WHERE record_type_id = $1 ORDER BY position`, [pipelineId])).rows;
   }
   return (await q.query(`SELECT id::text AS key, name, position, semantic FROM document_stages WHERE kind = $1 ORDER BY position`, [entity])).rows;
 }

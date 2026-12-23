@@ -184,6 +184,32 @@ describe('Automation triggers on real records', () => {
     await expect(engine.emit({ tenantId: tenant }, 'lead', e, 'nope' as any)).rejects.toThrow('Unknown automation event');
   });
 
+  it('channels: incoming email, inbound/missed/outbound calls (CRM-13/14/15 — our own channel is the provider now)', async () => {
+    await trigger('lead', 'email_incoming', 'contacted');
+    const a = await lead();
+    expect(await engine.emit({ tenantId: tenant }, 'lead', a, 'email_incoming', { from: 'x@example.com' })).toBe(true);
+    await sweep();
+    expect(await leadStage(a)).toBe('contacted');
+
+    await trigger('deal', 'call_inbound', s2);
+    const b = await deal();
+    await engine.emit({ tenantId: tenant }, 'deal', b, 'call_inbound', { durationSeconds: 42 });
+    await sweep();
+    expect(await dealStage(b)).toBe(s2);
+
+    await trigger('deal', 'call_missed', s3);
+    const c = await deal();
+    await engine.emit({ tenantId: tenant }, 'deal', c, 'call_missed', {});
+    await sweep();
+    expect(await dealStage(c)).toBe(s3);
+
+    await trigger('lead', 'call_outbound', 'qualified');
+    const e = await lead();
+    await engine.emit({ tenantId: tenant }, 'lead', e, 'call_outbound', {});
+    await sweep();
+    expect(await leadStage(e)).toBe('qualified');
+  });
+
   it('Invoice paid (an invoice of the deal is paid in full)', async () => {
     await trigger('deal', 'invoice_paid', s3);
     const d = await deal();

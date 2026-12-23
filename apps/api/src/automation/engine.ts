@@ -12,8 +12,12 @@ import { DEFAULT_SCHEDULE, dueAt, istParts, type Schedule, type Timing } from '.
 import { fill, type Scope } from './values.js';
 
 const WAITS = ['wait_lead_stage', 'wait_deal_stage'];
-/** Events the API reports itself (the database sees the rest). */
-export const API_EVENTS = ['chat_first_message', 'chat_accepted', 'chat_accepted_time', 'chat_message', 'document_viewed'] as const;
+/** Events the API reports itself (the database sees the rest). Channel events (CRM-13/14/15) come through here too: our own
+ * channel is the provider for them now, so they no longer wait on "Needs a provider". */
+export const API_EVENTS = [
+  'chat_first_message', 'chat_accepted', 'chat_accepted_time', 'chat_message', 'document_viewed',
+  'email_incoming', 'call_inbound', 'call_missed', 'call_outbound',
+] as const;
 export type ApiEvent = (typeof API_EVENTS)[number];
 /** A record that changes stage more than this often in 10 minutes by automation is stopped, so two rules cannot bounce it for ever. */
 const LOOP_LIMIT = 30;
