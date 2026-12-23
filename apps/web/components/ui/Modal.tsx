@@ -29,13 +29,19 @@ export function Modal({
       (field('input:not([type=hidden], [type=checkbox], [type=radio], [type=file], [type=date]), textarea') ?? field('select'))?.focus();
     }
     return () => {
+      // Next.js keeps the page you leave mounted but hidden. A modal dialog left open there cannot be seen and
+      // still blocks every click on the new page, so it is closed (which calls onClose, below).
+      dialog?.close();
       if (opener?.isConnected) opener.focus();
     };
   }, [opener]);
   return (
     <dialog
       ref={ref}
-      onClose={onClose}
+      // A close event can arrive after the dialog was opened again (development runs effects twice).
+      onClose={() => {
+        if (!ref.current?.open) onClose();
+      }}
       aria-label={title}
       className={cn('m-auto w-full rounded-lg border border-line bg-surface p-0 text-ink backdrop:bg-ink/40', wide ? 'max-w-2xl' : 'max-w-lg')}
     >

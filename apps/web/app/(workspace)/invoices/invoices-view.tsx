@@ -10,7 +10,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadExport, waNumber } from '@/lib/csv';
 import { formatDay, parseRupees, rupees } from '@/lib/deals';
-import { formatCompactINR } from '@/lib/format';
+import { formatCompactINR, plural } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, SEMANTIC_TONE, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type DocumentStage, type Invoice, type InvoiceSummary } from '@/lib/invoices';
 import { stageTone } from '@/components/crm/StageColor';
 import { InvoiceBoard, InvoiceDeadlines } from './invoice-views';
@@ -282,10 +282,10 @@ export function InvoicesView() {
 
       {tab === 'invoice' && stats && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <KpiTile label="Outstanding" value={formatCompactINR(stats.outstanding / 100)} delta={`${stats.outstanding_count} invoices`} />
-          <KpiTile label="Overdue" value={formatCompactINR(stats.overdue / 100)} delta={`${stats.overdue_count} invoices`} sentiment="negative" />
-          <KpiTile label="Paid this month" value={formatCompactINR(stats.paid_month / 100)} delta={`${stats.paid_month_count} invoices`} />
-          <KpiTile label="Total billed" value={formatCompactINR(stats.billed / 100)} delta={`${stats.billed_count} invoices`} />
+          <KpiTile label="Outstanding" value={formatCompactINR(stats.outstanding / 100)} delta={plural(stats.outstanding_count, 'invoice')} />
+          <KpiTile label="Overdue" value={formatCompactINR(stats.overdue / 100)} delta={plural(stats.overdue_count, 'invoice')} sentiment={stats.overdue_count ? 'negative' : 'neutral'} />
+          <KpiTile label="Paid this month" value={formatCompactINR(stats.paid_month / 100)} delta={plural(stats.paid_month_count, 'invoice')} />
+          <KpiTile label="Total billed" value={formatCompactINR(stats.billed / 100)} delta={plural(stats.billed_count, 'invoice')} />
         </div>
       )}
 

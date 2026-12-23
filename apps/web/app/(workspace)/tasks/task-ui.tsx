@@ -186,6 +186,8 @@ export function NewTaskDialog({
     } else if (!open && d.open) {
       d.close();
     }
+    // Leaving the page only hides it (Next.js keeps it mounted): an open modal dialog would block the next page.
+    return () => d.close();
   }, [open]);
 
   // Reset the form each time it opens.
@@ -247,7 +249,9 @@ export function NewTaskDialog({
   return (
     <dialog
       ref={dialogRef}
-      onClose={onClose}
+      onClose={() => {
+        if (!dialogRef.current?.open) onClose();
+      }}
       aria-labelledby="new-task-title"
       className="m-auto w-full max-w-xl rounded-lg border border-line bg-surface p-0 text-ink backdrop:bg-ink/40"
     >
