@@ -97,7 +97,7 @@ export function ItemImport({ type, fields, onClose, onAdded }: { type: RecordTyp
           </ul>
           <div className="flex flex-wrap items-center gap-3">
             <Button size="sm" onClick={template}>Download template</Button>
-            <input type="file" className="text-base" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" disabled={busy} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
+            <input type="file" className="text-base" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" disabled={busy} onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
           </div>
         </>
       )}

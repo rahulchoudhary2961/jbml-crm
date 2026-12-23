@@ -6,6 +6,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadText, parseCsv, rowsToObjects, toCsv } from '@/lib/csv';
 import { parseRupees, rupees } from '@/lib/deals';
+import { plural } from '@/lib/format';
 import { GST_SLABS } from '@/lib/invoices';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
@@ -62,6 +63,7 @@ export function CatalogView() {
       sku: ['sku', 'code', 'item code'],
     });
     if (missing.includes('name') || missing.includes('price')) return setNotice({ ok: false, text: 'The sheet needs Name and Price columns.' });
+    if (!objects.length) return setNotice({ ok: false, text: 'The file has headings but no rows under them.' });
     let ok = 0;
     const bad: number[] = [];
     for (const [i, r] of objects.entries()) {
@@ -75,7 +77,7 @@ export function CatalogView() {
         bad.push(i + 2);
       }
     }
-    setNotice({ ok: bad.length === 0, text: `${ok} products imported.${bad.length ? ` Rows with problems: ${bad.slice(0, 10).join(', ')}.` : ''}` });
+    setNotice({ ok: bad.length === 0, text: `${plural(ok, 'product')} imported.${bad.length ? ` Rows with problems: ${bad.slice(0, 10).join(', ')}.` : ''}` });
     await load();
   };
 
@@ -89,7 +91,7 @@ export function CatalogView() {
         <div className="flex flex-wrap gap-2">
           <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Import CSV
-            <input type="file" accept=".csv,text/csv,.xlsx" className="sr-only" onChange={(e) => e.target.files?.[0] && void importCsv(e.target.files[0])} />
+            <input type="file" accept=".csv,text/csv,.xlsx" className="sr-only" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void importCsv(e.target.files[0])} />
           </label>
           <Button
             onClick={() => downloadText('products.csv', toCsv(['Name', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %'], (products.length ? products : [{ name: 'Raw silk', sku: '', hsn_sac_code: '5007', unit: 'metre', price_in_paise: 120000, gst_rate: '5' } as Product]).map((p) => [p.name, p.sku, p.hsn_sac_code, p.unit, (p.price_in_paise / 100).toFixed(2), Number(p.gst_rate)])))}

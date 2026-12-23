@@ -13,7 +13,7 @@ import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
 import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
-import { formatPhone } from '@/lib/format';
+import { formatPhone, plural } from '@/lib/format';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
@@ -1236,6 +1236,8 @@ function ImportContacts({ onClose, onDone }: { onClose: () => void; onDone: (msg
   const [busy, setBusy] = useState(false);
   const read = async (file: File) => {
     setError('');
+    // Whatever goes wrong below, the file chosen before this one must not stay ready to import.
+    setRows(null);
     if (/\.xlsx?$/i.test(file.name)) return setError('Please save the sheet as CSV first: in Excel choose File → Save As → CSV UTF-8.');
     const { objects, missing } = rowsToObjects(parseCsv(await file.text()), {
       name: ['name', 'full name', 'contact name'],
@@ -1247,6 +1249,7 @@ function ImportContacts({ onClose, onDone }: { onClose: () => void; onDone: (msg
       email: ['email', 'email address', 'e-mail'],
     });
     if (missing.includes('name') && missing.includes('first_name')) return setError('The first row needs a "Name" or "First name" column.');
+    if (!objects.length) return setError('The file has headings but no rows under them.');
     setRows(objects);
   };
   const upload = async () => {
@@ -1254,7 +1257,7 @@ function ImportContacts({ onClose, onDone }: { onClose: () => void; onDone: (msg
     try {
       const r = await api<{ created: number; companies_created: number; errors: { row: number; message: string }[] }>('/contacts/import', { method: 'POST', body: { rows } });
       onDone(
-        `${r.created} contacts imported${r.companies_created ? `, ${r.companies_created} new companies` : ''}.${r.errors.length ? ` ${r.errors.length} rows skipped: ${r.errors.slice(0, 3).map((e) => `row ${e.row} ${e.message}`).join('; ')}.` : ''}`,
+        `${plural(r.created, 'contact')} imported${r.companies_created ? `, ${r.companies_created === 1 ? '1 new company' : `${r.companies_created} new companies`}` : ''}.${r.errors.length ? ` ${plural(r.errors.length, 'row')} skipped: ${r.errors.slice(0, 3).map((e) => `row ${e.row} ${e.message}`).join('; ')}.` : ''}`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed');
@@ -1269,12 +1272,12 @@ function ImportContacts({ onClose, onDone }: { onClose: () => void; onDone: (msg
           Download template
         </Button>
       </div>
-      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
-      {rows && <p className="text-base">{rows.length} rows ready.</p>}
+      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
+      {rows && <p className="text-base">{plural(rows.length, 'row')} ready.</p>}
       {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
       <div className="flex justify-end">
         <Button variant="primary" disabled={!rows || busy} onClick={() => void upload()}>
-          {busy ? 'Importing…' : `Import ${rows?.length ?? ''} contacts`}
+          {busy ? 'Importing…' : rows ? `Import ${plural(rows.length, 'contact')}` : 'Import contacts'}
         </Button>
       </div>
     </Modal>

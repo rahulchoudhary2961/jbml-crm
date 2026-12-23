@@ -11,7 +11,7 @@ import { api } from '@/lib/api';
 import { parseRupees, rupees } from '@/lib/deals';
 import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
 import { CallLog } from '@/components/crm/CallLog';
-import { formatMoney, formatPhone } from '@/lib/format';
+import { formatMoney, formatPhone, plural } from '@/lib/format';
 import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
 import { activePeople, formatDate, formatDateTime, personById, type Person } from '@/lib/tasks';
@@ -2533,9 +2533,10 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
   const read = async (file: File) => {
     setError('');
     setResult(null);
+    // Whatever goes wrong below, the file chosen before this one must not stay ready to import.
+    setRows(null);
     setFileName(file.name);
     if (/\.xlsx?$/i.test(file.name)) {
-      setRows(null);
       return setError('Please save the sheet as CSV first: in Excel choose File → Save As → CSV UTF-8, then pick that file.');
     }
     const text = await file.text();
@@ -2551,10 +2552,8 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
       title: ['title', 'designation', 'job title'],
       city: ['city', 'town'],
     });
-    if (missing.includes('name')) {
-      setRows(null);
-      return setError('The first row must have a "Name" column. Download the template to see the layout.');
-    }
+    if (missing.includes('name')) return setError('The first row must have a "Name" column. Download the template to see the layout.');
+    if (!raw.length) return setError('The file has headings but no rows under them.');
     // Only the main columns are worth a warning; company, title and city are extras.
     setMissing(missing.filter((m) => ['phone', 'email', 'source', 'gstin'].includes(m)));
     // Custom field columns move into each row's custom values.
@@ -2580,7 +2579,7 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
     try {
       const r = await api<NonNullable<typeof result>>('/leads/import', { method: 'POST', body: { rows, allowDuplicates } });
       setResult(r);
-      if (r.duplicates.length === 0 && r.errors.length === 0) onDone(`${r.created} leads imported.`);
+      if (r.duplicates.length === 0 && r.errors.length === 0) onDone(`${plural(r.created, 'lead')} imported.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed');
     } finally {
@@ -2598,14 +2597,14 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
           Download template
         </Button>
       </div>
-      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
+      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
       {rows && (
         <div className="rounded-md border border-line bg-surface-subtle p-3 text-base">
           <p>
-            <span className="font-medium">{fileName}</span>: {rows.length} rows ready.
+            <span className="font-medium">{fileName}</span>: {plural(rows.length, 'row')} ready.
             {missing.length > 0 && ` No ${missing.join(', ')} column — those will be empty.`}
           </p>
-          <p className="text-sm text-ink-500">First row: {Object.values(rows[0] ?? {}).filter(Boolean).join(' · ')}</p>
+          <p className="text-sm text-ink-500">First row: {Object.values(rows[0] ?? {}).flatMap((v: unknown) => (v && typeof v === 'object' ? Object.values(v) : [v])).filter(Boolean).join(' · ')}</p>
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" checked={allowDuplicates} onChange={(e) => setAllowDuplicates(e.target.checked)} />
             Import rows even if a lead with the same phone, email or GSTIN exists
@@ -2615,7 +2614,7 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
       {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
       {result && (
         <div role="status" className="rounded-md border border-line p-3 text-base">
-          <p className="font-medium">{result.created} leads imported.</p>
+          <p className="font-medium">{plural(result.created, 'lead')} imported.</p>
           {result.duplicates.length > 0 && (
             <p className="text-sm text-ink-700">
               Skipped {result.duplicates.length} duplicate{result.duplicates.length === 1 ? '' : 's'} ({result.duplicates.length === 1 ? 'row' : 'rows'} {result.duplicates.slice(0, 10).map((d) => d.row).join(', ')}
@@ -2627,7 +2626,7 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
               {result.errors.length} row{result.errors.length === 1 ? '' : 's'} had problems: {result.errors.slice(0, 5).map((e) => `row ${e.row}: ${e.message}`).join('; ')}
             </p>
           )}
-          <Button size="sm" className="mt-2" onClick={() => onDone(`${result.created} leads imported.`)}>
+          <Button size="sm" className="mt-2" onClick={() => onDone(`${plural(result.created, 'lead')} imported.`)}>
             Done
           </Button>
         </div>
@@ -2635,7 +2634,7 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
       {!result && (
         <div className="flex justify-end">
           <Button variant="primary" disabled={!rows || busy} onClick={() => void upload()}>
-            {busy ? 'Importing…' : `Import ${rows?.length ?? ''} leads`}
+            {busy ? 'Importing…' : rows ? `Import ${plural(rows.length, 'lead')}` : 'Import leads'}
           </Button>
         </div>
       )}
