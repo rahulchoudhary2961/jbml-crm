@@ -1,4 +1,5 @@
 import type { AutoEntity } from './catalogue.js';
+import { shownCustom } from './custom.js';
 
 export type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 export type StageRow = { key: string; name: string; position: number; semantic: 'open' | 'won' | 'lost' };
@@ -50,5 +51,5 @@ export async function related(q: Q, record: Record<string, any>) {
   const owner = record.owner_id
     ? (await q.query(`SELECT id, COALESCE(full_name, email) AS name, email FROM tenant_members() WHERE id = $1`, [record.owner_id])).rows[0] ?? null
     : null;
-  return { contact, company, owner };
+  return { contact, company, owner, shown: await shownCustom(q, record.custom) };
 }

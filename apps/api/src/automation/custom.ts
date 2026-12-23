@@ -1,5 +1,7 @@
 import { canSee, type FieldDef as CustomDef } from '../custom-fields/custom-fields.service.js';
 import type { FieldDef } from './catalogue.js';
+import { istLabel } from './timing.js';
+import { inr } from './values.js';
 
 type Row = Pick<CustomDef, 'code' | 'label' | 'type' | 'options' | 'visible_to'>;
 
@@ -21,6 +23,27 @@ export function customFields(defs: Row[], userId?: string): FieldDef[] {
       editable: d.type !== 'record',
       ...(d.type === 'list' || d.type === 'multilist' ? { options: d.options.map((o) => ({ id: o.code, name: o.label })) } : {}),
     }));
+}
+
+/** A record's custom values in words, for messages and titles: ₹2,500, the choice's name, Yes, a person's name, 24 Dec 2026. */
+export async function shownCustom(q: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, custom: unknown): Promise<Record<string, string>> {
+  const values = (custom && typeof custom === 'object' ? custom : {}) as Record<string, unknown>;
+  if (!Object.keys(values).length) return {};
+  const defs = (await q.query(`SELECT code, type, options FROM custom_fields WHERE code = ANY($1::text[])`, [Object.keys(values)])).rows as Pick<CustomDef, 'code' | 'type' | 'options'>[];
+  const ids = defs.filter((d) => d.type === 'person').map((d) => values[d.code]);
+  const people = ids.length ? (await q.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members() WHERE id::text = ANY($1::text[])`, [ids])).rows : [];
+  const words = (d: Pick<CustomDef, 'type' | 'options'>, v: unknown): string => {
+    if (v === null || v === undefined || v === '') return '';
+    if (Array.isArray(v)) return v.map((x) => words(d, x)).join(', ');
+    if (d.type === 'money') return inr(v);
+    if (d.type === 'boolean') return v === true ? 'Yes' : 'No';
+    if (d.type === 'person') return people.find((p) => p.id === v)?.name ?? '';
+    if (d.type === 'list' || d.type === 'multilist') return d.options.find((o) => o.code === v)?.label ?? '';
+    if (d.type === 'datetime') return istLabel(new Date(v as string));
+    if (d.type === 'date') return istLabel(new Date(`${v as string}T00:00:00+05:30`)).split(',')[0];
+    return String(v as string);
+  };
+  return Object.fromEntries(defs.map((d) => [d.code, words(d, values[d.code])]));
 }
 
 /** The catalogue's name for one record type's fields (CRM-47): the same as its custom fields' entity. */

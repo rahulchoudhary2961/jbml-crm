@@ -1,10 +1,11 @@
 /** Automation rules and triggers (CRM-44, CRM-45, CRM-36): what the API sends, and the words the screens use. */
 import type { ChipTone } from '@/components/ui';
 
-export type AutoEntity = 'lead' | 'deal' | 'quote' | 'invoice';
+/** 'item' is an item of one of the company's own record types (CRM-47). */
+export type AutoEntity = 'lead' | 'deal' | 'quote' | 'invoice' | 'item';
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type';
+  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field';
 export interface Setting {
   key: string;
   label: string;
@@ -25,13 +26,15 @@ export interface Def {
   settings: Setting[];
   returns?: string[];
 }
-export interface FieldDef { key: string; label: string; type: string; editable?: boolean }
+/** A field rules can read, the record's own or a custom one ("custom.<code>"). `options` are its choices. */
+export interface FieldDef { key: string; label: string; type: string; editable?: boolean; options?: { id: string; name: string }[] }
 export interface StageRow { key: string; name: string; semantic?: string }
 export interface Catalogue {
   rules: Def[];
   triggers: Def[];
   trigger_common: Setting[];
   operators: Record<string, string>;
+  /** By kind of record; a record type's own are under "type:<id>". */
   fields: Record<string, FieldDef[]>;
   people: { id: string; name: string; role: string }[];
   pipelines: { id: string; name: string; is_default: boolean; stages: StageRow[] }[];
@@ -40,7 +43,7 @@ export interface Catalogue {
   templates: { key: string; name: string; record_type: string }[];
   forms: { id: string; name: string }[];
   /** The company's own record types (CRM-47), for the rules that act on their items. */
-  record_types: { id: string; name: string }[];
+  record_types: { id: string; name: string; stages: StageRow[] }[];
   stage_limit: number;
 }
 export interface Timing {
@@ -111,7 +114,7 @@ export interface RecordAutomation {
   can_stop: boolean;
 }
 
-export const ENTITY_LABEL: Record<AutoEntity, string> = { lead: 'Leads', deal: 'Deals', quote: 'Quotes', invoice: 'Invoices' };
+export const ENTITY_LABEL: Record<AutoEntity, string> = { lead: 'Leads', deal: 'Deals', quote: 'Quotes', invoice: 'Invoices', item: 'Items' };
 
 /** How a step's state reads on a record: done, failed, waiting, not run. */
 export const STEP_STATE: Record<Step['status'], { label: string; tone: ChipTone }> = {

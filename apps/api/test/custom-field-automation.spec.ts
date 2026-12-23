@@ -91,6 +91,7 @@ describe('Custom fields in workflows and item rules', () => {
     const w = await as(ann, () => wf.create(ctx(ann), { entity: 'deal', name: 'Big budget', start_mode: 'manual', steps: [
       { type: 'condition', name: 'Big?', settings: { conditions: [[{ field: `custom.${budget.code}`, op: 'gte', value: 1000000 }]] } },
       { type: 'set_field', name: 'Mark', settings: { fields: { [`custom.${region.code}`]: code(region, 'East') } } },
+      { type: 'task', name: 'Write', settings: { title: `${'{{record.custom.'}${budget.code}}} in {{record.custom.${region.code}}}` } },
     ] }));
     const [small, big] = [await deal({ [budget.code]: 999999 }), await deal({ [budget.code]: 1000000 })];
     for (const d of [small, big]) await as(ann, () => wf.start(ctx(ann), w.id, d));
@@ -98,6 +99,8 @@ describe('Custom fields in workflows and item rules', () => {
     const region_ = async (id: string) => (await admin.query('SELECT custom FROM deals WHERE id = $1', [id])).rows[0].custom[region.code];
     expect(await region_(small)).toBeUndefined();
     expect(await region_(big)).toBe(code(region, 'East'));
+    // Inside text a value reads as people write it, not as paise or a choice code.
+    expect((await admin.query('SELECT title FROM tasks WHERE related_id = $1', [big])).rows.map((t) => t.title)).toEqual(['₹10,000 in East']);
   });
 
   it('lists custom fields with their choices, hides private ones, and refuses a field that does not exist', async () => {

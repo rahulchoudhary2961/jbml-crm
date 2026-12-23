@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, Modal, Skeleton, Tabs, fieldBase } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { Activities } from '@/components/crm/Activities';
+import { AutomationPanel } from '@/components/crm/AutomationPanel';
 import { ItemForm, type ItemValues } from '@/components/crm/ItemForm';
 import { LinkedItems } from '@/components/crm/LinkedItems';
 import { ProductLines } from '@/components/crm/ProductLines';
@@ -143,6 +144,7 @@ export function ItemPage({ id }: { id: string }) {
     { id: 'timeline', label: 'Timeline' },
     { id: 'activities', label: 'Activities' },
     ...(type.has_products ? [{ id: 'products', label: 'Products', count: item.products_count || undefined }] : []),
+    { id: 'automation', label: 'Automation' },
     { id: 'links', label: 'Links', count: item.links.length || undefined },
   ];
 
@@ -231,6 +233,7 @@ export function ItemPage({ id }: { id: string }) {
         {tab === 'timeline' && <RecordTimeline type="item" id={item.id} canEdit={item.can_edit} refreshKey={String(refreshKey)} />}
         {tab === 'activities' && <Activities type="item" id={item.id} people={people} canEdit={item.can_edit} onChanged={() => setRefreshKey((k) => k + 1)} />}
         {tab === 'products' && type.has_products && <ProductLines kind="items" id={item.id} onChanged={() => void load()} />}
+        {tab === 'automation' && <AutomationPanel type="item" id={item.id} groupId={type.id} refreshKey={refreshKey} />}
         {tab === 'links' && (
           <div className="flex flex-col gap-4">
             <Links item={item} type={type} onChanged={after} />

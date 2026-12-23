@@ -1,7 +1,11 @@
 'use client';
 
 import { Labeled, fieldClass } from '@/components/ui';
-import type { FieldDef, RuleDef, Step } from '@/lib/workflows';
+import { ConditionsInput } from '@/components/crm/ConditionsInput';
+import { FieldValues, SettingInput, changeSetting, recordTokens, withChoices } from '@/components/crm/RuleSettings';
+import { Captioned, TextWithTokens, ValueInput, type Token } from '@/components/crm/ValueInput';
+import type { AutoEntity, Catalogue as RuleCatalogue, Condition, FieldDef } from '@/lib/automation';
+import { ENTITIES, type RuleDef, type Step, type WorkflowEntity } from '@/lib/workflows';
 
 type Person = { id: string; name: string };
 const TOKENS = [
@@ -30,55 +34,32 @@ const num = (v: unknown, fallback = 1) => (Number.isFinite(Number(v)) ? Number(v
 /** The settings form for one block, by its type. Every value may hold a {{record.field}}, {{var.key}} or plain text. */
 export function StepEditor({
   step,
-  fields,
+  entity,
+  fieldsOf,
+  tokens,
+  operators,
   people,
   rules,
+  ruleCatalogue,
   onChange,
 }: {
   step: Step;
-  fields: FieldDef[];
+  entity: WorkflowEntity;
+  /** Every kind of record's fields: a loop runs over another kind. */
+  fieldsOf: Record<WorkflowEntity, FieldDef[]>;
+  tokens: Token[];
+  operators: Record<string, string>;
   people: Person[];
   rules: RuleDef[];
+  ruleCatalogue: RuleCatalogue;
   onChange: (settings: Record<string, unknown>) => void;
 }) {
   const s = step.settings;
   const set = (patch: Record<string, unknown>) => onChange({ ...s, ...patch });
-  const editable = fields.filter((f) => f.editable);
+  const fields = fieldsOf[entity];
 
   if (step.type === 'condition') {
-    const conds = (s.conditions as any[][])?.[0] ?? [];
-    return (
-      <Labeled label="Stops here unless">
-        <div className="flex flex-col gap-1">
-          {conds.map((c, i) => (
-            <div key={i} className="flex items-center gap-2 text-sm">
-              <select className={fieldClass} value={c.field ?? ''} onChange={(e) => set({ conditions: [replaceAt(conds, i, { ...c, field: e.target.value })] })}>
-                <option value="">Field…</option>
-                {fields.map((f) => (
-                  <option key={f.key} value={f.key}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-              <select className={fieldClass} value={c.op ?? 'eq'} onChange={(e) => set({ conditions: [replaceAt(conds, i, { ...c, op: e.target.value })] })}>
-                {['eq', 'ne', 'gt', 'lt', 'gte', 'lte', 'contains', 'empty', 'not_empty'].map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-              <input className={fieldClass} value={String(c.value ?? '')} onChange={(e) => set({ conditions: [replaceAt(conds, i, { ...c, value: e.target.value })] })} />
-              <button type="button" className="text-sm text-danger-text" onClick={() => set({ conditions: [conds.filter((_, j) => j !== i)] })}>
-                Remove
-              </button>
-            </div>
-          ))}
-          <button type="button" className="self-start text-sm text-primary" onClick={() => set({ conditions: [[...conds, { field: fields[0]?.key ?? '', op: 'eq', value: '' }]] })}>
-            + Add condition
-          </button>
-        </div>
-      </Labeled>
-    );
+    return <ConditionsInput legend="Goes on only if" none="Nothing to check yet: it always goes on." fields={fields} operators={operators} value={(s.conditions as Condition[][]) ?? []} onChange={(conditions) => set({ conditions })} />;
   }
 
   if (step.type === 'set_variable') {
@@ -87,40 +68,26 @@ export function StepEditor({
         <Labeled label="Variable name">
           <input className={fieldClass} value={String(s.key ?? '')} onChange={(e) => set({ key: e.target.value })} placeholder="who" />
         </Labeled>
-        <Labeled label="Value">
-          <input className={fieldClass} value={String(s.value ?? '')} onChange={(e) => set({ value: e.target.value })} placeholder="{{record.name}}" />
-        </Labeled>
+        <Captioned label="Value">
+          <TextWithTokens label="Value" value={s.value} tokens={tokens} onChange={(value) => set({ value })} />
+        </Captioned>
       </div>
     );
   }
 
   if (step.type === 'set_field') {
-    const map = (s.fields as Record<string, unknown>) ?? {};
-    return (
-      <div className="flex flex-col gap-2">
-        {editable.map((f) => (
-          <Labeled key={f.key} label={f.label} className="flex-row items-center gap-2">
-            <input
-              className={fieldClass}
-              value={String(map[f.key] ?? '')}
-              placeholder="Leave empty to not change it"
-              onChange={(e) => set({ fields: { ...map, [f.key]: e.target.value || undefined } })}
-            />
-          </Labeled>
-        ))}
-      </div>
-    );
+    return <FieldValues label="Fields to change" fields={fields.filter((f) => f.editable)} value={s.fields} tokens={tokens} onChange={(v) => set({ fields: v })} />;
   }
 
   if (step.type === 'notification') {
     return (
       <div className="flex flex-col gap-2">
-        <Labeled label="To">
+        <Captioned label="To">
           <PeoplePicker value={(s.to as string[]) ?? []} people={people} onChange={(v) => set({ to: v })} />
-        </Labeled>
-        <Labeled label="Message">
-          <textarea className={fieldClass} rows={2} value={String(s.text ?? '')} onChange={(e) => set({ text: e.target.value })} placeholder="{{record.name}} needs attention" />
-        </Labeled>
+        </Captioned>
+        <Captioned label="Message">
+          <TextWithTokens label="Message" multiline value={s.text} tokens={tokens} placeholder="This deal needs your attention" onChange={(text) => set({ text })} />
+        </Captioned>
       </div>
     );
   }
@@ -129,19 +96,19 @@ export function StepEditor({
     const due = (s.due_in as { amount?: number; unit?: string }) ?? { amount: 1, unit: 'days' };
     return (
       <div className="flex flex-col gap-2">
-        <Labeled label="Title">
-          <input className={fieldClass} value={String(s.title ?? '')} onChange={(e) => set({ title: e.target.value })} placeholder="Prepare documents" />
-        </Labeled>
-        <Labeled label="Description (optional)">
-          <textarea className={fieldClass} rows={2} value={String(s.description ?? '')} onChange={(e) => set({ description: e.target.value })} />
-        </Labeled>
+        <Captioned label="Title">
+          <TextWithTokens label="Title" value={s.title} tokens={tokens} placeholder="Prepare documents" onChange={(title) => set({ title })} />
+        </Captioned>
+        <Captioned label="Description (optional)">
+          <TextWithTokens label="Description" multiline value={s.description} tokens={tokens} onChange={(description) => set({ description })} />
+        </Captioned>
         <div className="grid grid-cols-2 gap-2">
-          <Labeled label="Responsible">
+          <Captioned label="Responsible">
             <PeoplePicker value={(s.responsible as string[]) ?? []} people={people} onChange={(v) => set({ responsible: v.slice(-1) })} />
-          </Labeled>
-          <Labeled label="Observers">
+          </Captioned>
+          <Captioned label="Observers">
             <PeoplePicker value={(s.observers as string[]) ?? []} people={people} onChange={(v) => set({ observers: v })} />
-          </Labeled>
+          </Captioned>
         </div>
         <Labeled label="Due in">
           <div className="flex items-center gap-2">
@@ -162,9 +129,9 @@ export function StepEditor({
     const nameOf = (id: string) => [...TOKENS, ...people].find((p) => p.id === id)?.name ?? 'Someone who left';
     return (
       <div className="flex flex-col gap-2">
-        <Labeled label="Approvers">
+        <Captioned label="Approvers">
           <PeoplePicker value={(s.approvers as string[]) ?? []} people={people} onChange={(v) => set({ approvers: v })} />
-        </Labeled>
+        </Captioned>
         <Labeled label="Needs">
           <select className={fieldClass} value={String(s.mode ?? 'all')} onChange={(e) => set({ mode: e.target.value })}>
             <option value="all">Every approver</option>
@@ -215,77 +182,72 @@ export function StepEditor({
   }
 
   if (step.type === 'rule') {
-    const chosen = rules.find((r) => r.type === s.rule_type);
+    const chosen = ruleCatalogue.rules.find((r) => r.type === s.rule_type);
+    const settings = (s.settings as Record<string, unknown> | undefined) ?? {};
+    const auto = entity as AutoEntity;
+    const target = { entity: auto, fields, stages: (fields.find((f) => f.type === 'stage')?.options ?? []).map((o) => ({ key: o.id, name: o.name })) };
     return (
       <div className="flex flex-col gap-2">
         <Labeled label="Rule">
-          <select className={fieldClass} value={String(s.rule_type ?? '')} onChange={(e) => set({ rule_type: e.target.value, settings: {} })}>
+          <select className={fieldClass} value={String(s.rule_type ?? '')} onChange={(e) => {
+            // A new rule starts with its own usual settings, as it does on the Automation page.
+            const def = ruleCatalogue.rules.find((r) => r.type === e.target.value);
+            set({ rule_type: e.target.value, settings: Object.fromEntries((def?.settings ?? []).filter((x) => x.default !== undefined).map((x) => [x.key, x.default])) });
+          }}>
             <option value="">Choose a rule…</option>
-            {rules.map((r) => (
-              <option key={r.type} value={r.type}>
-                {r.group} — {r.label}
-              </option>
+            {[...new Set(rules.map((r) => r.group))].map((g) => (
+              <optgroup key={g} label={g}>
+                {rules.filter((r) => r.group === g).map((r) => <option key={r.type} value={r.type}>{r.label}</option>)}
+              </optgroup>
             ))}
           </select>
         </Labeled>
-        {chosen && chosen.settings.length > 0 && (
-          <div className="flex flex-col gap-2 rounded-md border border-line p-2">
-            {chosen.settings.map((st) => (
-              <Labeled key={st.key} label={st.label} className="flex-row items-center gap-2">
-                <input
-                  className={fieldClass}
-                  value={String(((s.settings as Record<string, unknown>) ?? {})[st.key] ?? '')}
-                  onChange={(e) => set({ settings: { ...(s.settings as Record<string, unknown> | undefined), [st.key]: e.target.value } })}
-                />
-              </Labeled>
-            ))}
-          </div>
-        )}
+        {!rules.length && <p className="text-sm text-ink-500">Automation rules run on leads, deals, quotes and invoices.</p>}
+        {chosen?.note && <p className="text-xs text-ink-500">{chosen.note}</p>}
+        {chosen?.settings.map((st) => (
+          <SettingInput key={st.key} s={st} value={settings[st.key]} onChange={(v) => set({ settings: changeSetting(settings, chosen, st.key, v) })} cat={ruleCatalogue} target={target} type={chosen.type} settings={settings} tokens={tokens} />
+        ))}
       </div>
     );
   }
 
   if (step.type === 'loop') {
     const inner = (s.steps as Step[]) ?? [];
+    const over = String(s.source_entity ?? 'deal') as WorkflowEntity;
+    // One value per record is matched: a field with many choices, or an exact moment, cannot be.
+    const matchable = withChoices(fieldsOf[over], people).filter((f) => f.type !== 'list' && f.type !== 'datetime');
+    const by = matchable.find((f) => f.key === s.field);
+    const tell = (patch: Record<string, unknown>) => set({ steps: [{ id: inner[0]?.id ?? 'inner', type: 'notification', name: 'Tell', settings: { ...inner[0]?.settings, ...patch } }] });
     return (
       <div className="flex flex-col gap-2">
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
           <Labeled label="Over">
-            <select className={fieldClass} value={String(s.source_entity ?? 'deal')} onChange={(e) => set({ source_entity: e.target.value })}>
-              {['lead', 'deal', 'contact', 'company', 'invoice'].map((e) => (
-                <option key={e} value={e}>
-                  {e}
-                </option>
-              ))}
+            <select className={fieldClass} value={over} onChange={(e) => set({ source_entity: e.target.value, field: '', value: '' })}>
+              {ENTITIES.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
             </select>
           </Labeled>
-          <Labeled label="Where field">
-            <input className={fieldClass} value={String(s.field ?? '')} onChange={(e) => set({ field: e.target.value })} placeholder="owner_id" />
-          </Labeled>
-          <Labeled label="Equals">
-            <input className={fieldClass} value={String(s.value ?? '')} onChange={(e) => set({ value: e.target.value })} placeholder="{{record.owner_id}}" />
+          <Labeled label="Where">
+            <select className={fieldClass} value={String(s.field ?? '')} onChange={(e) => set({ field: e.target.value, value: '' })}>
+              <option value="">Choose a field</option>
+              {!!s.field && !by && <option value={String(s.field)}>A removed or private field</option>}
+              {matchable.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+            </select>
           </Labeled>
         </div>
-        <Labeled label="On each one, send a notification (the only nested block this screen builds; import a file for more)">
-          <div className="flex flex-col gap-2 rounded-md border border-line p-2">
-            <PeoplePicker value={(inner[0]?.settings.to as string[]) ?? []} people={people} onChange={(v) => set({ steps: [{ id: inner[0]?.id ?? 'inner', type: 'notification', name: 'Tell', settings: { ...inner[0]?.settings, to: v } }] })} />
-            <input
-              className={fieldClass}
-              placeholder="Message"
-              value={String(inner[0]?.settings.text ?? '')}
-              onChange={(e) => set({ steps: [{ id: inner[0]?.id ?? 'inner', type: 'notification', name: 'Tell', settings: { ...inner[0]?.settings, text: e.target.value } }] })}
-            />
-          </div>
-        </Labeled>
+        {by && (
+          <Captioned label="Equals">
+            <ValueInput field={by} label="Equals" value={s.value} tokens={tokens} onChange={(value) => set({ value })} />
+          </Captioned>
+        )}
+        <Captioned label="For each one, tell">
+          <PeoplePicker value={(inner[0]?.settings.to as string[]) ?? []} people={people} onChange={(to) => tell({ to })} />
+        </Captioned>
+        <Captioned label="Message">
+          <TextWithTokens label="Message" multiline value={inner[0]?.settings.text} tokens={recordTokens(fieldsOf[over])} onChange={(text) => tell({ text })} />
+        </Captioned>
       </div>
     );
   }
 
   return null;
-}
-
-function replaceAt<T>(arr: T[], i: number, v: T): T[] {
-  const copy = [...arr];
-  copy[i] = v;
-  return copy;
 }

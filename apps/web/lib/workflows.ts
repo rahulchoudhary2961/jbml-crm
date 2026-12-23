@@ -1,4 +1,5 @@
 /** Workflows (CRM-46): what the API sends, and the words the designer screen uses. */
+import type { Condition, FieldDef } from './automation';
 
 export type WorkflowEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice';
 export const ENTITIES: { id: WorkflowEntity; label: string }[] = [
@@ -23,7 +24,7 @@ export const STEP_LABELS: Record<StepType, string> = {
   rule: 'Run an automation rule',
 };
 export const STEP_HINTS: Record<StepType, string> = {
-  condition: 'Stops the workflow here if not met.',
+  condition: 'Goes on only if the record meets this. Otherwise the workflow ends here.',
   set_variable: 'Saves a value for later blocks: {{var.key}}.',
   set_field: 'Changes a field on the record.',
   notification: 'Tells someone, inside the app.',
@@ -31,7 +32,7 @@ export const STEP_HINTS: Record<StepType, string> = {
   approval: 'Waits for one person, or several in turn, to decide.',
   wait: 'Pauses the workflow for a while.',
   loop: 'Runs a small set of blocks on every matching record.',
-  rule: 'Runs one of the automation rules from Company → Automation.',
+  rule: 'Runs one of the rules from the Automation page.',
 };
 
 export interface Step {
@@ -41,7 +42,6 @@ export interface Step {
   settings: Record<string, unknown>;
 }
 
-export interface FieldDef { key: string; label: string; type: string; editable?: boolean }
 export interface RuleDef { type: string; label: string; group: string; entities: WorkflowEntity[]; settings: { key: string; label: string; type: string }[] }
 export interface Catalogue {
   step_types: { type: StepType; label: string }[];
@@ -60,7 +60,7 @@ export interface Workflow {
   description: string | null;
   start_mode: 'create' | 'change' | 'manual';
   start_fields: string[];
-  start_conditions: unknown[][];
+  start_conditions: Condition[][];
   steps: Step[];
   variables: { key: string; label?: string; value?: unknown }[];
   run_as: string | null;

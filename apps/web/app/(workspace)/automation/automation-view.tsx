@@ -1,9 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { ConditionsInput } from '@/components/crm/ConditionsInput';
+import { SettingInput, changeSetting, recordTokens, withChoices, type RuleTarget } from '@/components/crm/RuleSettings';
+import type { Token } from '@/components/crm/ValueInput';
 import { api, ApiError } from '@/lib/api';
 import {
   newKey,
@@ -12,10 +16,8 @@ import {
   type AutoEntity,
   type Board,
   type Catalogue,
-  type Condition,
   type Def,
   type Item,
-  type Setting,
   type StageRow,
   type Timing,
 } from '@/lib/automation';
@@ -29,6 +31,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'deal', label: 'Deal rules' },
   { id: 'quote', label: 'Quote rules' },
   { id: 'invoice', label: 'Invoice rules' },
+  { id: 'item', label: 'Record type rules' },
   { id: 'hours', label: 'Working hours' },
 ];
 
@@ -45,7 +48,9 @@ export function AutomationView() {
   const router = useRouter();
   const initial = (params.get('entity') as Tab | null) ?? 'deal';
   const [tab, setTab] = useState<Tab>(TABS.some((t) => t.id === initial) ? initial : 'deal');
-  const [pipeline, setPipeline] = useState<string | null>(params.get('pipeline_id'));
+  const [pipeline, setPipeline] = useState<string | null>(initial === 'item' ? null : params.get('pipeline_id'));
+  /** Which of the company's own record types is open (CRM-47): the first one, until another is chosen. */
+  const [recordType, setRecordType] = useState<string | null>(initial === 'item' ? params.get('pipeline_id') : null);
   const [cat, setCat] = useState<Catalogue | null>(null);
   const [board, setBoard] = useState<Board | null>(null);
   const [draft, setDraft] = useState<Item[]>([]);
@@ -62,26 +67,33 @@ export function AutomationView() {
   const entity: AutoEntity | null = tab === 'hours' ? null : tab;
   const dirty = useMemo(() => !!board && JSON.stringify(strip(draft)) !== JSON.stringify(strip(withKeys(board.items))), [board, draft]);
 
+  const typeId = recordType ?? cat?.record_types[0]?.id ?? null;
+  const group = entity === 'deal' ? pipeline : entity === 'item' ? typeId : null;
+  const asked = useRef(0);
+
   const load = useCallback(async () => {
-    if (!entity) return;
+    if (!entity || (entity === 'item' && !group)) return;
+    // Only the last board asked for is shown, however the answers arrive.
+    const turn = ++asked.current;
     try {
-      const b = await api<Board>(`/automation/board?entity=${entity}${entity === 'deal' && pipeline ? `&pipeline_id=${pipeline}` : ''}`);
+      const b = await api<Board>(`/automation/board?entity=${entity}${group ? `&pipeline_id=${group}` : ''}`);
+      if (turn !== asked.current) return;
       setBoard(b);
       setDraft(withKeys(clone(b.items)));
-      if (entity === 'deal' && b.pipeline_id !== pipeline) setPipeline(b.pipeline_id);
+      if (entity === 'deal' && b.pipeline_id !== group) setPipeline(b.pipeline_id);
       setError(null);
     } catch (err) {
-      setError(err);
+      if (turn === asked.current) setError(err);
     }
-  }, [entity, pipeline]);
+  }, [entity, group]);
 
-  useEffect(() => {
-    api<Catalogue>('/automation/catalogue').then(setCat).catch(setError);
-  }, []);
+  const loadCatalogue = useCallback(() => void api<Catalogue>('/automation/catalogue').then(setCat).catch(setError), []);
+  useEffect(loadCatalogue, [loadCatalogue]);
   useEffect(() => {
     // Loading the board from the API when the tab or pipeline changes is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setBoard(null);
+    setError(null);
     void load();
   }, [load]);
 
@@ -150,12 +162,35 @@ export function AutomationView() {
       return next;
     });
 
-  const fieldLabel = (f: string) => (entity && cat ? cat.fields[entity]?.find((x) => x.key === f)?.label ?? f : f);
-
-  if (!cat && !error) return <LoadingBoard />;
-  if (error && !board) return <Shell tab={tab} onTab={chooseTab}>{error instanceof ApiError && error.status === 403 ? <StateBox title="You don't have access">Ask an admin to give you access to these records.</StateBox> : <ErrorState error={error} onRetry={() => { setError(null); void load(); }} what="automation rules" />}</Shell>;
   if (tab === 'hours') return <Shell tab={tab} onTab={chooseTab}><WorkHours /></Shell>;
-  if (!board || !cat || !entity) return <Shell tab={tab} onTab={chooseTab}><LoadingBoard inner /></Shell>;
+  if (!cat || !entity) return error ? <Shell tab={tab} onTab={chooseTab}><ErrorState error={error} onRetry={() => { setError(null); loadCatalogue(); }} what="automation rules" /></Shell> : <LoadingBoard />;
+  if (entity === 'item' && !cat.record_types.length) {
+    return (
+      <Shell tab={tab} onTab={chooseTab}>
+        <StateBox title="No record types yet" action={<Link className="text-primary hover:underline" href="/settings/record-types">Create a record type</Link>}>
+          Record types are your own kinds of record, such as Projects or Repairs. Once you have one, you can add rules to its stages here.
+        </StateBox>
+      </Shell>
+    );
+  }
+  const picker = (entity === 'deal' || entity === 'item') && (
+    <label className="flex items-center gap-2 text-base">
+      <span className="text-ink-500">{entity === 'deal' ? 'Pipeline' : 'Record type'}</span>
+      <select className={cn(fieldBase, 'w-56')} value={(board?.pipeline_id ?? group) ?? ''} onChange={(e) => {
+        // Read the choice now: by the time the person answers the question the select shows the old one again.
+        const next = e.target.value;
+        void leave(() => (entity === 'deal' ? setPipeline(next) : setRecordType(next)));
+      }}>
+        {(entity === 'deal' ? cat.pipelines : cat.record_types).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+    </label>
+  );
+  if (error && !board) return <Shell tab={tab} onTab={chooseTab}>{picker}{error instanceof ApiError && error.status === 403 ? <StateBox title="You don't have access">Ask an admin to give you access to these records.</StateBox> : <ErrorState error={error} onRetry={() => { setError(null); void load(); }} what="automation rules" />}</Shell>;
+  if (!board || board.entity !== entity) return <Shell tab={tab} onTab={chooseTab}><LoadingBoard inner /></Shell>;
+
+  const fields = withChoices(cat.fields[entity === 'item' ? `type:${board.pipeline_id}` : entity] ?? [], cat.people, board.stages);
+  const target: RuleTarget = { entity, fields, stages: board.stages };
+  const fieldLabel = (f: string) => fields.find((x) => x.key === f)?.label ?? 'a removed or private field';
 
   const canEdit = board.can_edit;
   const limit = cat.stage_limit;
@@ -189,19 +224,8 @@ export function AutomationView() {
       }
     >
       <div className="flex flex-wrap items-center gap-3">
-        {entity === 'deal' && (
-          <label className="flex items-center gap-2 text-base">
-            <span className="text-ink-500">Pipeline</span>
-            <select className={cn(fieldBase, 'w-56')} value={board.pipeline_id ?? ''} onChange={(e) => {
-              // Read the choice now: by the time the person answers the question the select shows the old one again.
-              const next = e.target.value;
-              void leave(() => setPipeline(next));
-            }}>
-              {cat.pipelines.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
-        )}
-        <p className="text-sm text-ink-500">Triggers move a {entity === 'quote' ? 'quote' : entity} into a stage. Rules run when it arrives.</p>
+        {picker}
+        <p className="text-sm text-ink-500">Triggers move {entity === 'invoice' || entity === 'item' ? 'an' : 'a'} {entity} into a stage. Rules run when it arrives.</p>
       </div>
 
       {!canEdit && <p role="status" className="rounded-lg border border-line bg-surface-subtle p-3 text-base">You can look at these rules. Changing them needs the “Manage automation rules” permission.</p>}
@@ -305,8 +329,7 @@ export function AutomationView() {
       {editing && (
         <Editor
           cat={cat}
-          entity={entity}
-          board={board}
+          target={target}
           item={editing}
           earlier={draft.filter((i) => i.stage === editing.stage && i.kind === 'rule' && i.key !== editing.key && i.id && (cat.rules.find((d) => d.type === i.type)?.returns?.length ?? 0) > 0)}
           onClose={() => setEditing(null)}
@@ -356,7 +379,7 @@ function Shell({ tab, onTab, actions, children }: { tab: Tab; onTab: (t: Tab) =>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-semibold">Automation</h1>
-          <p className="text-base text-ink-500">Rules that run by themselves when a lead, deal, quote or invoice reaches a stage.</p>
+          <p className="text-base text-ink-500">Rules that run by themselves when a lead, deal, quote, invoice or one of your own records reaches a stage.</p>
         </div>
         <div className="flex gap-2">{actions}</div>
       </div>
@@ -482,7 +505,8 @@ function AddDialog({ cat, entity, kind, onClose, onPick }: { cat: Catalogue; ent
 
 function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat: Catalogue; entity: AutoEntity; board: Board; mode: 'move' | 'copy'; count: number; onClose: () => void; onDone: (pipelineId: string | null, stage: string) => Promise<void> }) {
   const [pipelineId, setPipelineId] = useState(board.pipeline_id);
-  const stages: StageRow[] = entity === 'deal' ? cat.pipelines.find((p) => p.id === pipelineId)?.stages ?? [] : board.stages;
+  const groups = entity === 'deal' ? cat.pipelines : [];
+  const stages: StageRow[] = groups.find((p) => p.id === pipelineId)?.stages ?? board.stages;
   const [stage, setStage] = useState(stages[0]?.key ?? '');
   const [busy, setBusy] = useState(false);
   return (
@@ -500,7 +524,7 @@ function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat:
         </select>
       </Labeled>
       <div className="flex gap-2">
-        <Button variant="primary" disabled={!stage || busy} onClick={() => { setBusy(true); void onDone(entity === 'deal' ? pipelineId : null, stage).finally(() => setBusy(false)); }}>
+        <Button variant="primary" disabled={!stage || busy} onClick={() => { setBusy(true); void onDone(pipelineId, stage).finally(() => setBusy(false)); }}>
           {mode === 'move' ? 'Move' : 'Copy'}
         </Button>
         <Button onClick={onClose}>Cancel</Button>
@@ -510,28 +534,19 @@ function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat:
 }
 
 /** Values a text setting can take from the record, its people and earlier rules. */
-function tokens(cat: Catalogue, entity: AutoEntity, earlier: Item[]) {
-  const out: { value: string; label: string }[] = [
-    ...cat.fields[entity].map((f) => ({ value: `{{record.${f.key}}}`, label: `Record: ${f.label}` })),
-    { value: '{{owner.name}}', label: 'Owner: name' },
-    { value: '{{contact.first_name}}', label: 'Contact: first name' },
-    { value: '{{contact.phone}}', label: 'Contact: phone' },
-    { value: '{{company.name}}', label: 'Company: name' },
-    { value: '{{stage.name}}', label: 'Stage name' },
-    { value: '{{today}}', label: 'Today' },
-  ];
+function tokens(cat: Catalogue, target: RuleTarget, earlier: Item[]): Token[] {
+  const out = [...recordTokens(target.fields, target.entity !== 'item'), { value: '{{stage.name}}', label: 'Stage name' }];
   for (const r of earlier) for (const k of cat.rules.find((d) => d.type === r.type)?.returns ?? []) out.push({ value: `{{result.${r.id}.${k}}}`, label: `${r.name}: ${k.replace(/_/g, ' ')}` });
   return out;
 }
 
-function Editor({ cat, entity, board, item, earlier, onClose, onApply }: { cat: Catalogue; entity: AutoEntity; board: Board; item: Item; earlier: Item[]; onClose: () => void; onApply: (i: Item) => void }) {
+function Editor({ cat, target, item, earlier, onClose, onApply }: { cat: Catalogue; target: RuleTarget; item: Item; earlier: Item[]; onClose: () => void; onApply: (i: Item) => void }) {
   const [it, setIt] = useState<Item>(item);
   const def = (it.kind === 'rule' ? cat.rules : cat.triggers).find((d) => d.type === it.type);
-  const set = (k: string, v: unknown) => setIt((x) => ({ ...x, settings: { ...x.settings, [k]: v } }));
   const setTiming = (t: Partial<Timing>) => setIt((x) => ({ ...x, timing: { ...x.timing, ...t } }));
-  const fields = cat.fields[entity];
+  const fields = target.fields;
   const dateFields = fields.filter((f) => f.type === 'date' || f.type === 'datetime');
-  const toks = tokens(cat, entity, earlier);
+  const toks = tokens(cat, target, earlier);
   const settings = [...(def?.settings ?? []), ...(it.kind === 'trigger' ? cat.trigger_common : [])];
 
   return (
@@ -544,7 +559,7 @@ function Editor({ cat, entity, board, item, earlier, onClose, onApply }: { cat: 
         <div className="flex flex-col gap-3">
           <Labeled label="Name"><input className={fieldClass} value={it.name} onChange={(e) => setIt({ ...it, name: e.target.value })} /></Labeled>
           {settings.map((s) => (
-            <SettingInput key={s.key} s={s} value={it.settings[s.key]} onChange={(v) => set(s.key, v)} cat={cat} entity={entity} board={board} item={it} toks={toks} />
+            <SettingInput key={s.key} s={s} value={it.settings[s.key]} onChange={(v) => setIt((x) => ({ ...x, settings: changeSetting(x.settings, def, s.key, v) }))} cat={cat} target={target} type={it.type} settings={it.settings} tokens={toks} />
           ))}
 
           {it.kind === 'rule' && (
@@ -598,7 +613,7 @@ function Editor({ cat, entity, board, item, earlier, onClose, onApply }: { cat: 
             </select>
           </Labeled>
 
-          <ConditionsInput fields={fields} operators={cat.operators} people={cat.people} stages={board.stages} value={it.conditions} onChange={(c) => setIt({ ...it, conditions: c })} />
+          <ConditionsInput fields={fields} operators={cat.operators} value={it.conditions} onChange={(c) => setIt({ ...it, conditions: c })} />
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={it.enabled} onChange={(e) => setIt({ ...it, enabled: e.target.checked })} /> On</label>
         </div>
         <div className="mt-4 flex gap-2 border-t border-line pt-3">
@@ -611,197 +626,6 @@ function Editor({ cat, entity, board, item, earlier, onClose, onApply }: { cat: 
   );
 }
 
-function SettingInput({ s, value, onChange, cat, entity, board, item, toks }: { s: Setting; value: any; onChange: (v: unknown) => void; cat: Catalogue; entity: AutoEntity; board: Board; item: Item; toks: { value: string; label: string }[] }) {
-  const label = `${s.label}${s.required ? ' *' : ''}`;
-  const hint = s.hint ? <span className="text-xs text-ink-500">{s.hint}</span> : null;
-  const stagesFor = (): StageRow[] => {
-    if (entity === 'deal' && item.settings.pipeline_id && ['change_pipeline', 'tunnel'].includes(item.type)) return cat.pipelines.find((p) => p.id === item.settings.pipeline_id)?.stages.filter((x) => x.key !== 'won' && x.key !== 'lost') ?? [];
-    return board.stages;
-  };
-  const insert = (
-    <select className={cn(fieldBase, 'w-40')} aria-label={`Insert a value into ${s.label}`} value="" onChange={(e) => e.target.value && onChange(`${value ?? ''}${e.target.value}`)}>
-      <option value="">Insert value…</option>
-      {toks.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-    </select>
-  );
-  switch (s.type) {
-    case 'text':
-      return <Labeled label={label}><div className="flex gap-2"><input className={cn(fieldBase, 'min-w-0 flex-1')} value={value ?? ''} onChange={(e) => onChange(e.target.value)} />{insert}</div>{hint}</Labeled>;
-    case 'textarea':
-      return <Labeled label={label}><textarea className="min-h-20 w-full rounded-md border border-line bg-surface px-3 py-2 text-base" value={value ?? ''} onChange={(e) => onChange(e.target.value)} />{insert}{hint}</Labeled>;
-    case 'number':
-      return <Labeled label={label}><input type="number" className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />{hint}</Labeled>;
-    case 'money':
-      return <Labeled label={`${label} (₹)`}><input type="number" min={0} step="0.01" className={fieldClass} value={value == null || value === '' ? '' : Number(value) / 100} onChange={(e) => onChange(e.target.value === '' ? null : Math.round(Number(e.target.value) * 100))} />{hint}</Labeled>;
-    case 'bool':
-      return <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /> {s.label}</label>;
-    case 'select':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value)}>{!s.required && <option value="">—</option>}{s.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>{hint}</Labeled>;
-    case 'person':
-      return (
-        <Labeled label={label}>
-          <select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
-            <option value="">{s.required ? 'Choose a person' : 'The record’s owner'}</option>
-            {cat.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </Labeled>
-      );
-    case 'people': {
-      const list: string[] = Array.isArray(value) ? value : [];
-      const toggle = (id: string) => onChange(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
-      return (
-        <fieldset className="flex flex-col gap-1">
-          <legend className="text-sm font-medium text-ink-700">{label}</legend>
-          <div className="flex max-h-40 flex-col gap-1 overflow-y-auto rounded-md border border-line p-2">
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={list.includes('owner')} onChange={() => toggle('owner')} /> The record&apos;s owner</label>
-            {cat.people.map((p) => <label key={p.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={list.includes(p.id)} onChange={() => toggle(p.id)} /> {p.name}</label>)}
-          </div>
-        </fieldset>
-      );
-    }
-    case 'pipeline':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{s.required ? 'Choose a pipeline' : 'The same pipeline'}</option>{cat.pipelines.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>{hint}</Labeled>;
-    case 'record_type':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{cat.record_types.length ? 'Choose a record type' : 'Create a record type in Settings first'}</option>{cat.record_types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>{hint}</Labeled>;
-    case 'stage':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{s.required ? 'Choose a stage' : 'The first stage'}</option>{stagesFor().map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}</select>{hint}</Labeled>;
-    case 'stages': {
-      const list: string[] = Array.isArray(value) ? value : [];
-      return (
-        <fieldset className="flex flex-col gap-1">
-          <legend className="text-sm font-medium text-ink-700">{label}</legend>
-          {board.stages.map((x) => <label key={x.key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={list.includes(x.key)} onChange={() => onChange(list.includes(x.key) ? list.filter((k) => k !== x.key) : [...list, x.key])} /> {x.name}</label>)}
-        </fieldset>
-      );
-    }
-    case 'product':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{s.required ? 'Choose a product' : 'Any product'}</option>{cat.products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Labeled>;
-    case 'template':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">{s.required ? 'Choose a template' : 'Any template'}</option>{cat.templates.filter((t) => t.record_type === entity).map((t) => <option key={t.key} value={t.key}>{t.name}</option>)}</select></Labeled>;
-    case 'form':
-      return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}><option value="">Any CRM form</option>{cat.forms.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></Labeled>;
-    case 'field': {
-      const list: string[] = Array.isArray(value) ? value : [];
-      return (
-        <fieldset className="flex flex-col gap-1">
-          <legend className="text-sm font-medium text-ink-700">{label}</legend>
-          <div className="flex max-h-40 flex-col gap-1 overflow-y-auto rounded-md border border-line p-2">
-            {cat.fields[entity].map((f) => <label key={f.key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={list.includes(f.key)} onChange={() => onChange(list.includes(f.key) ? list.filter((k) => k !== f.key) : [...list, f.key])} /> {f.label}</label>)}
-          </div>
-          {hint}
-        </fieldset>
-      );
-    }
-    case 'date_offset': {
-      const v = (value ?? { amount: 1, unit: 'days' }) as { amount: number; unit: string };
-      return (
-        <Labeled label={label}>
-          <div className="flex gap-2">
-            <input type="number" min={0} className={cn(fieldBase, 'w-24')} value={v.amount} onChange={(e) => onChange({ ...v, amount: Number(e.target.value) })} />
-            <select className={cn(fieldBase, 'w-32')} value={v.unit} onChange={(e) => onChange({ ...v, unit: e.target.value })}>
-              <option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option>
-            </select>
-          </div>
-          {hint}
-        </Labeled>
-      );
-    }
-    case 'fields': {
-      const group = item.type === 'modify_contact' ? 'contact' : item.type === 'modify_company' ? 'company' : item.type === 'modify_details' ? 'details' : entity;
-      const options = cat.fields[group].filter((f) => f.editable);
-      const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
-      const rows = Object.entries(v);
-      return (
-        <fieldset className="flex flex-col gap-2">
-          <legend className="text-sm font-medium text-ink-700">{label}</legend>
-          {rows.map(([k, x]) => {
-            const f = options.find((o) => o.key === k);
-            return (
-              <div key={k} className="flex items-center gap-2">
-                <span className="w-32 truncate text-sm">{f?.label ?? k}</span>
-                <input className={cn(fieldBase, 'min-w-0 flex-1')} aria-label={f?.label ?? k} value={f?.type === 'money' && typeof x === 'number' ? x / 100 : String(x ?? '')} type={f?.type === 'money' ? 'number' : 'text'} onChange={(e) => onChange({ ...v, [k]: e.target.value === '' ? '' : f?.type === 'money' ? Math.round(Number(e.target.value) * 100) : f?.type === 'number' ? Number(e.target.value) : e.target.value })} />
-                <IconBtn label={`Remove ${f?.label ?? k}`} onClick={() => { const n = { ...v }; delete n[k]; onChange(n); }}>×</IconBtn>
-              </div>
-            );
-          })}
-          <select className={fieldClass} aria-label="Add a field" value="" onChange={(e) => e.target.value && onChange({ ...v, [e.target.value]: '' })}>
-            <option value="">Add a field…</option>
-            {options.filter((o) => !(o.key in v)).map((o) => <option key={o.key} value={o.key}>{o.label}{o.type === 'money' ? ' (₹)' : ''}</option>)}
-          </select>
-        </fieldset>
-      );
-    }
-  }
-}
-
 /** What a newly chosen kind of timing starts with: the same values the inputs show. */
 const startTiming = (kind: Timing['kind']): Partial<Timing> =>
   kind === 'delay' ? { kind, amount: 1, unit: 'hours' } : kind === 'date' ? { kind, amount: 1, unit: 'days', direction: 'before' } : { kind };
-
-/** One side of a condition. Amounts are typed in rupees and kept in paise; people and stages are picked by name. */
-const isList = (op: string) => op === 'in' || op === 'not_in';
-
-function ConditionValue({ label, type, time, list, value, options, onChange }: { label: string; type?: string; time: boolean; list: boolean; value: unknown; options?: { id: string; name: string }[]; onChange: (v: unknown) => void }) {
-  if (options && list) {
-    return (
-      <select multiple size={Math.min(options.length, 5) || 1} className="w-32 rounded-md border border-line bg-surface p-1 text-base focus-visible:outline-none focus-visible:ring" aria-label={label} value={Array.isArray(value) ? (value as string[]) : []} onChange={(e) => onChange(Array.from(e.target.selectedOptions, (o) => o.value))}>
-        {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-      </select>
-    );
-  }
-  if (options) {
-    return (
-      <select className={cn(fieldBase, 'w-32')} aria-label={label} value={String(value ?? '')} onChange={(e) => onChange(e.target.value)}>
-        <option value="">Choose</option>
-        {options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-      </select>
-    );
-  }
-  if (type === 'money') {
-    return <input type="number" min={0} step="0.01" className={cn(fieldBase, 'w-28')} aria-label={`${label} (₹)`} placeholder="₹" value={value == null || value === '' ? '' : Number(value) / 100} onChange={(e) => onChange(e.target.value === '' ? '' : Math.round(Number(e.target.value) * 100))} />;
-  }
-  return <input className={cn(fieldBase, 'w-28')} aria-label={label} placeholder={time ? '09:00' : list ? 'a, b, c' : ''} value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} />;
-}
-
-function ConditionsInput({ fields, operators, people, stages, value, onChange }: { fields: Catalogue['fields'][string]; operators: Record<string, string>; people: Catalogue['people']; stages: StageRow[]; value: Condition[][]; onChange: (c: Condition[][]) => void }) {
-  const optionsFor = (key: string) => {
-    const type = fields.find((f) => f.key === key)?.type;
-    return type === 'person' ? people : type === 'stage' ? stages.map((s) => ({ id: s.key, name: s.name })) : undefined;
-  };
-  const all = [...fields, { key: '$time', label: 'Time of day (IST)', type: 'time' }];
-  const setCond = (g: number, c: number, next: Condition | null) =>
-    onChange(value.map((grp, gi) => (gi !== g ? grp : grp.flatMap((x, ci) => (ci !== c ? [x] : next ? [next] : [])))).filter((grp) => grp.length));
-  const blank = (): Condition => ({ field: fields[0]?.key ?? 'name', op: 'eq', value: '' });
-  return (
-    <fieldset className="flex flex-col gap-2 rounded-md border border-line p-3">
-      <legend className="px-1 text-sm font-medium text-ink-700">Conditions</legend>
-      {!value.length && <p className="text-xs text-ink-500">None: it always runs.</p>}
-      {value.map((grp, g) => (
-        <div key={g} className="flex flex-col gap-1">
-          {g > 0 && <span className="text-xs font-semibold text-ink-500">OR</span>}
-          <div className="flex flex-col gap-1 rounded-md bg-surface-subtle p-2">
-            {grp.map((c, ci) => (
-              <div key={ci} className="flex flex-wrap items-center gap-1">
-                {ci > 0 && <span className="text-xs font-semibold text-ink-500">AND</span>}
-                <select className={cn(fieldBase, 'w-32')} aria-label="Field" value={c.field} onChange={(e) => setCond(g, ci, { field: e.target.value, op: e.target.value === '$time' ? 'between' : c.op, value: '' })}>
-                  {all.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-                </select>
-                <select className={cn(fieldBase, 'w-32')} aria-label="Compare" value={c.op} onChange={(e) => setCond(g, ci, { ...c, op: e.target.value, value: isList(c.op) !== isList(e.target.value) && optionsFor(c.field) ? '' : c.value })}>
-                  {Object.entries(operators).filter(([k]) => !(isList(k) && fields.find((f) => f.key === c.field)?.type === 'money')).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-                </select>
-                {c.op !== 'empty' && c.op !== 'not_empty' && (
-                  <ConditionValue label="Value" type={fields.find((f) => f.key === c.field)?.type} time={c.field === '$time'} list={isList(c.op)} value={c.value} options={optionsFor(c.field)} onChange={(x) => setCond(g, ci, { ...c, value: x })} />
-                )}
-                {c.op === 'between' && <ConditionValue label="And" type={fields.find((f) => f.key === c.field)?.type} time={c.field === '$time'} list={false} value={c.value2} onChange={(x) => setCond(g, ci, { ...c, value2: x })} />}
-                <IconBtn label="Remove condition" onClick={() => setCond(g, ci, null)}>×</IconBtn>
-              </div>
-            ))}
-            <button type="button" className="self-start text-xs text-primary hover:underline" onClick={() => onChange(value.map((grp2, gi) => (gi === g ? [...grp2, blank()] : grp2)))}>+ AND</button>
-          </div>
-        </div>
-      ))}
-      <button type="button" className="self-start text-sm text-primary hover:underline" onClick={() => onChange([...value, [blank()]])}>{value.length ? '+ OR group' : '+ Add a condition'}</button>
-      <p className="text-xs text-ink-500">AND is checked before OR. A time range sits within one day: to cross midnight, add two OR groups.</p>
-    </fieldset>
-  );
-}

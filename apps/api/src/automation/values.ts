@@ -13,6 +13,8 @@ export type Scope = {
   stage?: Record<string, unknown> | null;
   result: Record<string, Record<string, unknown>>;
   today: string;
+  /** The record's custom values as people read them, by code: rupees, choice names, Yes / No. Used inside text. */
+  shown?: Record<string, string>;
 };
 
 const TOKEN = /\{\{\s*([a-z_]+(?:\.[A-Za-z0-9_-]+)*)\s*\}\}/g;
@@ -34,14 +36,15 @@ const asText = (v: unknown): string => (v === null || v === undefined ? '' : v i
 /** Amounts are stored in paise; written into a text they read as rupees. */
 const MONEY = new Set(['value', 'expected_value', 'total_in_paise', 'price_in_paise', 'total_value']);
 export const inr = (paise: unknown): string => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: Number(paise) % 100 ? 2 : 0 }).format(Number(paise) / 100);
-const inText = (path: string, v: unknown): string => (MONEY.has(path.split('.').pop()!) && v !== null && v !== '' && Number.isFinite(Number(v)) ? inr(v) : asText(v));
+const inText = (path: string, v: unknown, shown?: Record<string, string>): string =>
+  path.startsWith('record.custom.') ? shown?.[path.slice(14)] ?? asText(v) : (MONEY.has(path.split('.').pop()!) && v !== null && v !== '' && Number.isFinite(Number(v)) ? inr(v) : asText(v));
 
 /** Fills placeholders in one value, and in every string inside arrays and objects. */
 export function fill(v: unknown, scope: Scope): unknown {
   if (typeof v === 'string') {
     const whole = WHOLE.exec(v);
     if (whole) return lookup(scope, whole[1]) ?? null;
-    return v.replace(TOKEN, (_m, p: string) => inText(p, lookup(scope, p)));
+    return v.replace(TOKEN, (_m, p: string) => inText(p, lookup(scope, p), scope.shown));
   }
   if (Array.isArray(v)) return v.map((x) => fill(x, scope));
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, scope)]));

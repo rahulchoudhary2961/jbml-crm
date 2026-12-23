@@ -1,4 +1,5 @@
 import type { AutoEntity } from '../automation/catalogue.js';
+import { shownCustom } from '../automation/custom.js';
 import { loadRecord as loadAutoRecord, related as relatedAuto, type Q } from '../automation/records.js';
 
 /** The record kinds a workflow can run on: the automation engine's four, plus contacts and companies (CRM-46). */
@@ -23,9 +24,10 @@ export async function loadRecord(q: Q, entity: WorkflowEntity, id: string): Prom
 /** The people a record is linked to, for {{contact.*}}, {{company.*}} and {{owner.*}} (contacts/companies have no owner of their own). */
 export async function related(q: Q, entity: WorkflowEntity, record: Record<string, any>) {
   if (isAutoEntity(entity)) return relatedAuto(q, record);
+  const shown = await shownCustom(q, record.custom);
   if (entity === 'contact') {
     const company = record.company_id ? (await q.query(`SELECT * FROM companies WHERE id = $1`, [record.company_id])).rows[0] ?? null : null;
-    return { contact: record, company, owner: null };
+    return { contact: record, company, owner: null, shown };
   }
-  return { contact: null, company: record, owner: null };
+  return { contact: null, company: record, owner: null, shown };
 }

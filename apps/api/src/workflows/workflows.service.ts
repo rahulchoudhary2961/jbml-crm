@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { canEditSql, requireCan, requireRight, hasRight } from '../common/access.js';
-import { FIELDS, type FieldDef } from '../automation/catalogue.js';
+import { FIELDS } from '../automation/catalogue.js';
 import { customFields } from '../automation/custom.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { cleanConditions, OPERATORS } from '../automation/conditions.js';
@@ -36,7 +36,6 @@ export class WorkflowsService {
   constructor(private db: DatabaseService, private engine: WorkflowEngine) {
     this.cf = new CustomFieldsService(db);
   }
-
 
   /** The stages a "Stage" condition can compare with, by the value stored on the record. */
   private async stages(ctx: Ctx): Promise<Partial<Record<WorkflowEntity, { id: string; name: string }[]>>> {

@@ -1,8 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass, confirmAction } from '@/components/ui';
+import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
+import { cn } from '@/components/ui/cn';
+import { ConditionsInput } from '@/components/crm/ConditionsInput';
+import { recordTokens, withChoices } from '@/components/crm/RuleSettings';
 import { api, ApiError } from '@/lib/api';
+import type { Catalogue as RuleCatalogue, Condition, FieldDef } from '@/lib/automation';
 import { ENTITIES, STEP_HINTS, STEP_LABELS, emptyStep, newKey, type Catalogue, type Step, type Workflow, type WorkflowEntity, type WorkflowRun } from '@/lib/workflows';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { StepEditor } from './step-editor';
@@ -19,6 +23,7 @@ export function WorkflowsView() {
   const [view, setView] = useState<View>('workflows');
   const [entity, setEntity] = useState<WorkflowEntity | 'all'>('all');
   const [cat, setCat] = useState<Catalogue | null>(null);
+  const [rules, setRules] = useState<RuleCatalogue | null>(null);
   const [all, setAll] = useState<Workflow[] | null>(null);
   const [runs, setRuns] = useState<WorkflowRun[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -28,8 +33,9 @@ export function WorkflowsView() {
 
   const load = useCallback(async () => {
     try {
-      const [c, list] = await Promise.all([api<Catalogue>('/workflows/catalogue'), api<Workflow[]>('/workflows')]);
+      const [c, r, list] = await Promise.all([api<Catalogue>('/workflows/catalogue'), api<RuleCatalogue>('/automation/catalogue'), api<Workflow[]>('/workflows')]);
       setCat(c);
+      setRules(r);
       setAll(list);
       setError(null);
     } catch (err) {
@@ -80,7 +86,7 @@ export function WorkflowsView() {
   };
 
   if (error) return <ErrorState error={error} onRetry={load} what="workflows" />;
-  if (!all || !cat) return <WorkflowsSkeleton />;
+  if (!all || !cat || !rules) return <WorkflowsSkeleton />;
 
   const tabs = [{ id: 'all', label: 'All' }, ...ENTITIES.map((e) => ({ id: e.id, label: e.label, count: all.filter((w) => w.entity === e.id).length }))];
 
@@ -182,6 +188,7 @@ export function WorkflowsView() {
       {editing && (
         <WorkflowEditor
           catalogue={cat}
+          ruleCatalogue={rules}
           workflow={editing === 'new' ? null : editing}
           defaultEntity={entity === 'all' ? 'deal' : entity}
           onClose={() => setEditing(null)}
@@ -243,12 +250,14 @@ function RunsPanel({ runs, error, onRetry }: { runs: WorkflowRun[] | null; error
 /** Create or edit a workflow: its name, when it starts, its start conditions, and its ordered blocks. */
 function WorkflowEditor({
   catalogue,
+  ruleCatalogue,
   workflow,
   defaultEntity,
   onClose,
   onSaved,
 }: {
   catalogue: Catalogue;
+  ruleCatalogue: RuleCatalogue;
   workflow: Workflow | null;
   defaultEntity: WorkflowEntity;
   onClose: () => void;
@@ -259,23 +268,17 @@ function WorkflowEditor({
   const [description, setDescription] = useState(workflow?.description ?? '');
   const [startMode, setStartMode] = useState<'create' | 'change' | 'manual'>(workflow?.start_mode ?? 'change');
   const [startFields, setStartFields] = useState<string[]>(workflow?.start_fields ?? []);
-  const [condField, setCondField] = useState('');
-  const [condOp, setCondOp] = useState('eq');
-  const [condValue, setCondValue] = useState('');
-  const [conditions, setConditions] = useState<Record<string, unknown>[]>((workflow?.start_conditions?.[0] as Record<string, unknown>[]) ?? []);
+  const [conditions, setConditions] = useState<Condition[][]>(workflow?.start_conditions ?? []);
   const [steps, setSteps] = useState<Step[]>(workflow?.steps ?? []);
   const [enabled, setEnabled] = useState(workflow?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const fields = catalogue.fields[entity] ?? [];
-
-  const addCondition = () => {
-    if (!condField || !condValue) return;
-    setConditions((c) => [...c, { field: condField, op: condOp, value: condValue }]);
-    setCondField('');
-    setCondValue('');
-  };
+  const fieldsOf = useMemo(() => Object.fromEntries(Object.entries(catalogue.fields).map(([k, f]) => [k, withChoices(f, catalogue.people)])) as Record<WorkflowEntity, FieldDef[]>, [catalogue]);
+  const fields = fieldsOf[entity];
+  // What a block can read: the record, the people around it, who started the run, and variables set by any block.
+  const variables = [...new Set(steps.filter((s) => s.type === 'set_variable' && s.settings.key).map((s) => String(s.settings.key)))];
+  const tokens = [...recordTokens(fields), { value: '{{actor.name}}', label: 'Who started it: name' }, ...variables.map((k) => ({ value: `{{var.${k}}}`, label: `Variable: ${k}` }))];
 
   const save = async () => {
     setSaving(true);
@@ -287,7 +290,7 @@ function WorkflowEditor({
         description: description || null,
         start_mode: startMode,
         start_fields: startMode === 'change' ? startFields : [],
-        start_conditions: conditions.length ? [conditions] : [],
+        start_conditions: conditions,
         steps,
         variables: workflow?.variables ?? [],
         enabled,
@@ -311,7 +314,12 @@ function WorkflowEditor({
       </Labeled>
       <div className="grid grid-cols-2 gap-3">
         <Labeled label="Record type">
-          <select className={fieldClass} value={entity} onChange={(e) => setEntity(e.target.value as WorkflowEntity)} disabled={!!workflow}>
+          <select className={fieldClass} value={entity} onChange={(e) => {
+              // Another kind of record has other fields.
+              setEntity(e.target.value as WorkflowEntity);
+              setStartFields([]);
+              setConditions([]);
+            }} disabled={!!workflow}>
             {ENTITIES.map((e) => (
               <option key={e.id} value={e.id}>
                 {e.label}
@@ -329,8 +337,9 @@ function WorkflowEditor({
       </div>
 
       {startMode === 'change' && (
-        <Labeled label="Only when one of these fields changes (empty: any field)">
-          <div className="flex flex-wrap gap-2">
+        <fieldset className="flex flex-col gap-1">
+          <legend className="mb-1 text-sm font-medium text-ink-700">Only when one of these changes (none ticked: any field)</legend>
+          <div className="flex max-h-40 flex-wrap gap-x-4 gap-y-2 overflow-y-auto rounded-md border border-line p-2">
             {fields.map((f) => (
               <label key={f.key} className="flex items-center gap-1 text-sm">
                 <input
@@ -342,45 +351,11 @@ function WorkflowEditor({
               </label>
             ))}
           </div>
-        </Labeled>
+        </fieldset>
       )}
 
       {startMode !== 'manual' && (
-        <Labeled label="And, start conditions (all must be met)">
-          <div className="flex flex-col gap-2">
-            {conditions.map((c, i) => (
-              <div key={i} className="flex items-center gap-2 text-sm">
-                <span className="flex-1">
-                  {fields.find((f) => f.key === c.field)?.label ?? String(c.field)} {catalogue.operators[String(c.op)] ?? String(c.op)} {String(c.value)}
-                </span>
-                <Button size="sm" variant="ghost" onClick={() => setConditions((cs) => cs.filter((_, j) => j !== i))}>
-                  Remove
-                </Button>
-              </div>
-            ))}
-            <div className="flex items-center gap-2">
-              <select className={fieldClass} value={condField} onChange={(e) => setCondField(e.target.value)}>
-                <option value="">Field…</option>
-                {fields.map((f) => (
-                  <option key={f.key} value={f.key}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-              <select className={fieldClass} value={condOp} onChange={(e) => setCondOp(e.target.value)}>
-                {Object.entries(catalogue.operators).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-              <input className={fieldClass} value={condValue} onChange={(e) => setCondValue(e.target.value)} placeholder="Value" />
-              <Button size="sm" variant="secondary" onClick={addCondition}>
-                Add
-              </Button>
-            </div>
-          </div>
-        </Labeled>
+        <ConditionsInput legend="Starts only if" none="No conditions: it always starts." fields={fields} operators={catalogue.operators} value={conditions} onChange={setConditions} />
       )}
 
       <div className="flex flex-col gap-2 border-t border-line pt-3">
@@ -411,14 +386,15 @@ function WorkflowEditor({
             {steps.map((s, i) => (
               <li key={s.id} className="rounded-lg border border-line bg-surface-subtle p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-sm text-white">{i + 1}</span>
                     <input
-                      className={`${fieldClass} w-auto font-medium`}
+                      aria-label={`Name of block ${i + 1}`}
+                      className={cn(fieldBase, 'min-w-0 flex-1 font-medium')}
                       value={s.name}
                       onChange={(e) => setSteps((cur) => cur.map((x) => (x.id === s.id ? { ...x, name: e.target.value } : x)))}
                     />
-                    <span className="text-sm text-ink-500">{STEP_LABELS[s.type]}</span>
+                    {s.name !== STEP_LABELS[s.type] && <span className="hidden whitespace-nowrap text-sm text-ink-500 md:inline">{STEP_LABELS[s.type]}</span>}
                   </div>
                   <div className="flex items-center gap-1">
                     <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => setSteps((cur) => move(cur, i, i - 1))} aria-label="Move up">
@@ -435,9 +411,13 @@ function WorkflowEditor({
                 <p className="mb-2 text-sm text-ink-500">{STEP_HINTS[s.type]}</p>
                 <StepEditor
                   step={s}
-                  fields={fields}
+                  entity={entity}
+                  fieldsOf={fieldsOf}
+                  tokens={tokens}
+                  operators={catalogue.operators}
                   people={catalogue.people}
                   rules={catalogue.rules.filter((r) => r.entities.includes(entity))}
+                  ruleCatalogue={ruleCatalogue}
                   onChange={(settings) => setSteps((cur) => cur.map((x) => (x.id === s.id ? { ...x, settings } : x)))}
                 />
               </li>

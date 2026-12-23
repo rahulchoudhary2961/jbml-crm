@@ -7,10 +7,10 @@ import { api, ApiError } from '@/lib/api';
 import { istTime, STEP_STATE, type AutoEntity, type RecordAutomation, type Step } from '@/lib/automation';
 
 /**
- * The Automation box on a lead, deal, quote or invoice (CRM-44): each rule of the stage as done, failed (with the reason), waiting (with
+ * The Automation box on a lead, deal, quote, invoice or an item of a record type (CRM-44): each rule of the stage as done, failed (with the reason), waiting (with
  * when) or not run, earlier stages' runs below, and "Stop remaining rules".
  */
-export function AutomationPanel({ type, id, refreshKey }: { type: AutoEntity; id: string; refreshKey?: string | number }) {
+export function AutomationPanel({ type, id, groupId, refreshKey }: { type: AutoEntity; id: string; /** An item's record type, so "Rules" opens its own board. */ groupId?: string; refreshKey?: string | number }) {
   const [data, setData] = useState<RecordAutomation | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
@@ -71,7 +71,7 @@ export function AutomationPanel({ type, id, refreshKey }: { type: AutoEntity; id
     <section aria-label="Automation" className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-md font-semibold">Automation</h2>
-        <Link href={`/automation?entity=${type}`} className="text-sm text-primary hover:underline">Rules</Link>
+        <Link href={`/automation?entity=${type}${groupId ? `&pipeline_id=${groupId}` : ''}`} className="text-sm text-primary hover:underline">Rules</Link>
       </div>
       {empty ? (
         <p className="text-base text-ink-500">No rules have run on this record. Rules run when it enters a stage that has them.</p>
