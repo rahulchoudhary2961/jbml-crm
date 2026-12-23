@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass } from '@/components/ui';
+import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass, confirmAction } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { ENTITIES, STEP_HINTS, STEP_LABELS, emptyStep, newKey, type Catalogue, type Step, type Workflow, type WorkflowEntity, type WorkflowRun } from '@/lib/workflows';
 import { ErrorState, StateBox } from '../tasks/task-ui';
@@ -52,7 +52,7 @@ export function WorkflowsView() {
   const filtered = useMemo(() => (entity === 'all' ? all : all?.filter((w) => w.entity === entity)) ?? null, [all, entity]);
 
   const remove = async (w: Workflow) => {
-    if (!confirm(`Delete “${w.name}”? Its past runs stay, but it will never start again.`)) return;
+    if (!(await confirmAction(`Delete “${w.name}”? Its past runs stay, but it will never start again.`))) return;
     await api(`/workflows/${w.id}`, { method: 'DELETE' });
     setAll((prev) => prev?.filter((x) => x.id !== w.id) ?? null);
   };

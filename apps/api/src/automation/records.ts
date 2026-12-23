@@ -5,7 +5,7 @@ export type StageRow = { key: string; name: string; position: number; semantic: 
 
 export const TABLE: Record<AutoEntity, 'leads' | 'deals' | 'invoices' | 'crm_items'> = { lead: 'leads', deal: 'deals', quote: 'invoices', invoice: 'invoices', item: 'crm_items' };
 export const WHAT: Record<AutoEntity, string> = { lead: 'lead', deal: 'deal', quote: 'quote', invoice: 'invoice', item: 'item' };
-export const LINK = (entity: AutoEntity, id: string) => (entity === 'lead' ? `/leads?open=${id}` : entity === 'deal' ? `/deals/${id}` : entity === 'item' ? `/records/item/${id}` : `/invoices/${id}`);
+export const LINK = (entity: AutoEntity, id: string) => (entity === 'lead' ? `/leads?open=${id}` : entity === 'deal' ? `/deals/${id}` : entity === 'item' ? `/records/item/${id}` : `/invoices?open=${id}`);
 
 /** The record as the current session may see it (null when it cannot, or it is in the recycle bin). */
 export async function loadRecord(q: Q, entity: AutoEntity, id: string): Promise<Record<string, any> | null> {

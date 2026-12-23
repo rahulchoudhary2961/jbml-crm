@@ -4,14 +4,14 @@ import { loadRecord as loadAutoRecord, related as relatedAuto, type Q } from '..
 /** The record kinds a workflow can run on: the automation engine's four, plus contacts and companies (CRM-46). */
 export const WORKFLOW_ENTITIES = ['lead', 'deal', 'quote', 'invoice', 'contact', 'company'] as const;
 export type WorkflowEntity = (typeof WORKFLOW_ENTITIES)[number];
-export const isAutoEntity = (e: WorkflowEntity): e is AutoEntity => e === 'lead' || e === 'deal' || e === 'quote' || e === 'invoice';
+export const isAutoEntity = (e: WorkflowEntity): e is Exclude<AutoEntity, 'item'> => e === 'lead' || e === 'deal' || e === 'quote' || e === 'invoice';
 
 export const LINK = (entity: WorkflowEntity, id: string): string =>
   entity === 'lead' ? `/leads?open=${id}`
   : entity === 'deal' ? `/deals/${id}`
-  : entity === 'contact' ? `/contacts/${id}`
-  : entity === 'company' ? `/companies/${id}`
-  : `/invoices/${id}`;
+  : entity === 'contact' ? `/contacts?open=${id}`
+  : entity === 'company' ? `/contacts?company=${id}`
+  : `/invoices?open=${id}`;
 
 /** The record as the current session may see it (null when it cannot, or it was deleted). */
 export async function loadRecord(q: Q, entity: WorkflowEntity, id: string): Promise<Record<string, any> | null> {
