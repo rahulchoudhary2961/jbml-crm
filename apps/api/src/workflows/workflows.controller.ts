@@ -50,6 +50,11 @@ export class WorkflowsController {
     return this.workflows.stopRun(ctx(req), id);
   }
 
+  @Post('runs/:id/press')
+  press(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.workflows.press(ctx(req), id, body ?? {});
+  }
+
   @Get(':id')
   get(@NestRequest() req: any, @Param('id') id: string) {
     return this.workflows.get(ctx(req), id);

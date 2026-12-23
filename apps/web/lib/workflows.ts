@@ -11,7 +11,7 @@ export const ENTITIES: { id: WorkflowEntity; label: string }[] = [
   { id: 'invoice', label: 'Invoices' },
 ];
 
-export type StepType = 'condition' | 'set_variable' | 'set_field' | 'notification' | 'task' | 'approval' | 'wait' | 'loop' | 'rule';
+export type StepType = 'condition' | 'set_variable' | 'set_field' | 'notification' | 'task' | 'approval' | 'wait' | 'loop' | 'rule' | 'goto';
 export const STEP_LABELS: Record<StepType, string> = {
   condition: 'Condition',
   set_variable: 'Set variable',
@@ -22,6 +22,7 @@ export const STEP_LABELS: Record<StepType, string> = {
   wait: 'Wait',
   loop: 'Loop over records',
   rule: 'Run an automation rule',
+  goto: 'Go to a state',
 };
 export const STEP_HINTS: Record<StepType, string> = {
   condition: 'Goes on only if the record meets this. Otherwise the workflow ends here.',
@@ -33,6 +34,7 @@ export const STEP_HINTS: Record<StepType, string> = {
   wait: 'Pauses the workflow for a while.',
   loop: 'Runs a small set of blocks on every matching record.',
   rule: 'Runs one of the rules from the Automation page.',
+  goto: 'Moves the record to another state. Blocks after this one do not run.',
 };
 
 export interface Step {
@@ -40,6 +42,18 @@ export interface Step {
   type: StepType;
   name: string;
   settings: Record<string, unknown>;
+}
+
+/** A button people press to leave a state. `who` empty: anyone who can edit the record. */
+export interface StateButton { id: string; label: string; to: string; who: string[] }
+/** One state of a state-based workflow: its blocks run when a record enters it. */
+export interface WorkflowState {
+  id: string;
+  name: string;
+  final: boolean;
+  steps: Step[];
+  buttons: StateButton[];
+  timeout: { amount: number; unit: 'minutes' | 'hours' | 'days'; to: string } | null;
 }
 
 export interface RuleDef { type: string; label: string; group: string; entities: WorkflowEntity[]; settings: { key: string; label: string; type: string }[] }
@@ -61,7 +75,9 @@ export interface Workflow {
   start_mode: 'create' | 'change' | 'manual';
   start_fields: string[];
   start_conditions: Condition[][];
+  kind: 'sequential' | 'states';
   steps: Step[];
+  states: WorkflowState[];
   variables: { key: string; label?: string; value?: unknown }[];
   run_as: string | null;
   enabled: boolean;
@@ -73,8 +89,10 @@ export interface Workflow {
 export interface RunStep {
   id: string;
   step_index: number;
-  step_type: StepType;
+  /** 'button' and 'timeout' are how a run left a state, not blocks. */
+  step_type: StepType | 'button' | 'timeout';
   step_name: string;
+  state_name: string | null;
   status: string;
   message: string | null;
   error: string | null;
@@ -115,9 +133,18 @@ export interface WorkflowRun {
   stop_reason: string | null;
   started_at: string;
   finished_at: string | null;
+  record_name?: string | null;
+  /** Where a state-based run is now, and the buttons I may press there. */
+  state?: string | null;
+  state_name?: string | null;
+  buttons?: { id: string; label: string; to: string }[];
   steps?: RunStep[];
   waiting_on?: string | null;
 }
+
+/** The page that opens a record. */
+export const recordHref = (entity: WorkflowEntity, id: string) =>
+  ({ lead: `/leads?open=${id}`, deal: `/deals/${id}`, contact: `/contacts?open=${id}`, company: `/contacts?company=${id}`, quote: `/invoices?open=${id}`, invoice: `/invoices?open=${id}` })[entity];
 
 export const newKey = () => `s${Math.random().toString(36).slice(2, 10)}`;
 

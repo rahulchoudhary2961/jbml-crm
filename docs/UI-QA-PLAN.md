@@ -54,5 +54,5 @@ Design rules: PRD first, then `designs/screens/`, only the tokens in `apps/web/t
 
 - "New invoice" creates a numbered draft at once, so an accidental click uses a number (it stays as cancelled). Decide whether to ask first.
 - "Outstanding" and "Total billed" include draft invoices. The PRD does not define either; decide.
-- State-based workflows; approval "in turn" behaves like "all"; custom fields in workflow conditions.
+- In the workflow designer a loop can only hold a notification; other loop bodies work through import.
 - WhatsApp, email, SMS and telephony need provider accounts.

@@ -15,11 +15,11 @@ const TOKENS = [
 ];
 
 /** A small, fixed picker: people plus the special tokens every value in this engine understands. */
-function PeoplePicker({ value, people, onChange }: { value: string[]; people: Person[]; onChange: (v: string[]) => void }) {
+export function PeoplePicker({ value, people, tokens = TOKENS, onChange }: { value: string[]; people: Person[]; tokens?: Person[]; onChange: (v: string[]) => void }) {
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
   return (
     <div className="flex max-h-32 flex-col gap-1 overflow-y-auto rounded-md border border-line p-2">
-      {[...TOKENS, ...people].map((p) => (
+      {[...tokens, ...people].map((p) => (
         <label key={p.id} className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={value.includes(p.id)} onChange={() => toggle(p.id)} />
           {p.name}
@@ -31,6 +31,22 @@ function PeoplePicker({ value, people, onChange }: { value: string[]; people: Pe
 
 const num = (v: unknown, fallback = 1) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
 
+/** What every block of a workflow needs to know to be filled in. */
+export interface StepContext {
+  entity: WorkflowEntity;
+  /** Every kind of record's fields: a loop runs over another kind. */
+  fieldsOf: Record<WorkflowEntity, FieldDef[]>;
+  tokens: Token[];
+  operators: Record<string, string>;
+  people: Person[];
+  rules: RuleDef[];
+  ruleCatalogue: RuleCatalogue;
+  /** The block belongs to a state of a state-based workflow. */
+  inState?: boolean;
+  /** The states it may lead to; not set in a step-by-step workflow or in a final state. */
+  states?: { id: string; name: string }[];
+}
+
 /** The settings form for one block, by its type. Every value may hold a {{record.field}}, {{var.key}} or plain text. */
 export function StepEditor({
   step,
@@ -41,25 +57,36 @@ export function StepEditor({
   people,
   rules,
   ruleCatalogue,
+  states,
   onChange,
-}: {
+}: StepContext & {
   step: Step;
-  entity: WorkflowEntity;
-  /** Every kind of record's fields: a loop runs over another kind. */
-  fieldsOf: Record<WorkflowEntity, FieldDef[]>;
-  tokens: Token[];
-  operators: Record<string, string>;
-  people: Person[];
-  rules: RuleDef[];
-  ruleCatalogue: RuleCatalogue;
   onChange: (settings: Record<string, unknown>) => void;
 }) {
   const s = step.settings;
   const set = (patch: Record<string, unknown>) => onChange({ ...s, ...patch });
   const fields = fieldsOf[entity];
 
+  // A block's way to another state: "" keeps the usual behaviour.
+  const goTo = (key: 'state' | 'else_to' | 'reject_to', label: string, none: string) =>
+    states && (
+      <Labeled label={label}>
+        <select className={fieldClass} value={String(s[key] ?? '')} onChange={(e) => set({ [key]: e.target.value || undefined })}>
+          <option value="">{none}</option>
+          {states.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </select>
+      </Labeled>
+    );
+
+  if (step.type === 'goto') return goTo('state', 'State', 'Choose a state') ?? <p className="text-sm text-danger-text">A final state cannot be left. Remove this block.</p>;
+
   if (step.type === 'condition') {
-    return <ConditionsInput legend="Goes on only if" none="Nothing to check yet: it always goes on." fields={fields} operators={operators} value={(s.conditions as Condition[][]) ?? []} onChange={(conditions) => set({ conditions })} />;
+    return (
+      <div className="flex flex-col gap-2">
+        <ConditionsInput legend="Goes on only if" none="Nothing to check yet: it always goes on." fields={fields} operators={operators} value={(s.conditions as Condition[][]) ?? []} onChange={(conditions) => set({ conditions })} />
+        {goTo('else_to', 'If not met', 'Skip the rest of this state’s blocks')}
+      </div>
+    );
   }
 
   if (step.type === 'set_variable') {
@@ -161,6 +188,7 @@ export function StepEditor({
             </ol>
           </div>
         )}
+        {goTo('reject_to', 'If rejected', 'Stop the workflow')}
       </div>
     );
   }

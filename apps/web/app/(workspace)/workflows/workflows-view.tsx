@@ -1,21 +1,22 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
-import { cn } from '@/components/ui/cn';
+import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass, confirmAction } from '@/components/ui';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
 import { recordTokens, withChoices } from '@/components/crm/RuleSettings';
 import { api, ApiError } from '@/lib/api';
-import type { Catalogue as RuleCatalogue, Condition, FieldDef } from '@/lib/automation';
-import { ENTITIES, STEP_HINTS, STEP_LABELS, emptyStep, newKey, type Catalogue, type Step, type Workflow, type WorkflowEntity, type WorkflowRun } from '@/lib/workflows';
+import { istTime, type Catalogue as RuleCatalogue, type Condition, type FieldDef } from '@/lib/automation';
+import { ENTITIES, RUN_STATE, recordHref, type Catalogue, type Step, type Workflow, type WorkflowEntity, type WorkflowRun, type WorkflowState } from '@/lib/workflows';
 import { ErrorState, StateBox } from '../tasks/task-ui';
-import { StepEditor } from './step-editor';
+import { BlockList } from './block-list';
+import { StatesEditor, exampleStates, statesToSave } from './states-editor';
 
 const WORKFLOW_LIMIT = 50;
 type View = 'workflows' | 'runs';
 
 /**
- * Workflows (CRM-46): a sequential designer for leads, deals, contacts, companies, quotes and invoices. Built from the
+ * Workflows (CRM-46): a designer for step-by-step and state-based workflows on leads, deals, contacts, companies, quotes and invoices. Built from the
  * same six states every screen needs: first use (no workflows at all), no results (none for this record type), loading,
  * error, no access, and limit reached.
  */
@@ -27,6 +28,7 @@ export function WorkflowsView() {
   const [all, setAll] = useState<Workflow[] | null>(null);
   const [runs, setRuns] = useState<WorkflowRun[] | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [runsError, setRunsError] = useState<unknown>(null);
   const [editing, setEditing] = useState<Workflow | 'new' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -47,8 +49,9 @@ export function WorkflowsView() {
   const loadRuns = useCallback(async () => {
     try {
       setRuns(await api<WorkflowRun[]>('/workflows/runs'));
+      setRunsError(null);
     } catch (err) {
-      setError(err);
+      setRunsError(err);
     }
   }, []);
   useEffect(() => {
@@ -161,6 +164,7 @@ export function WorkflowsView() {
                       <span className="text-sm text-ink-500">
                         {w.start_mode === 'create' ? 'Starts on create' : w.start_mode === 'change' ? 'Starts on change' : 'Starts by hand'}
                       </span>
+                      {w.kind === 'states' && <span className="text-sm text-ink-500">· {w.states.length} states</span>}
                       {!!w.active_runs && <span className="text-sm text-ink-500">· {w.active_runs} running</span>}
                     </div>
                     {w.description && <span className="truncate text-sm text-ink-500">{w.description}</span>}
@@ -183,7 +187,7 @@ export function WorkflowsView() {
         </>
       )}
 
-      {view === 'runs' && <RunsPanel runs={runs} error={error} onRetry={loadRuns} />}
+      {view === 'runs' && <RunsPanel runs={runs} error={runsError} onRetry={loadRuns} />}
 
       {editing && (
         <WorkflowEditor
@@ -217,37 +221,46 @@ function RunsPanel({ runs, error, onRetry }: { runs: WorkflowRun[] | null; error
   if (error) return <ErrorState error={error} onRetry={onRetry} what="runs" />;
   if (!runs) return <Skeleton className="h-64 w-full" />;
   if (runs.length === 0) return <StateBox title="No runs yet">Runs appear here once a workflow starts, on a record or by hand.</StateBox>;
-  const tone = (s: string) => (s === 'done' ? 'success' : s === 'active' ? 'info' : s === 'failed' ? 'danger' : 'neutral');
   return (
-    <table className="w-full border-collapse text-base">
-      <thead>
-        <tr className="border-b border-line text-left text-sm text-ink-500">
-          <th className="py-2">Workflow</th>
-          <th className="py-2">Record</th>
-          <th className="py-2">Status</th>
-          <th className="py-2">Started</th>
-        </tr>
-      </thead>
-      <tbody>
-        {runs.map((r) => (
-          <tr key={r.id} className="border-b border-line">
-            <td className="py-2">{r.workflow_name}</td>
-            <td className="py-2 text-sm text-ink-500">
-              {r.entity} · {r.record_id?.slice(0, 8)}
-            </td>
-            <td className="py-2">
-              <StatusChip tone={tone(r.status) as any}>{r.status}</StatusChip>
-              {r.stop_reason && <span className="ml-2 text-sm text-ink-500">{r.stop_reason}</span>}
-            </td>
-            <td className="py-2 text-sm text-ink-500">{new Date(r.started_at).toLocaleString('en-IN')}</td>
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-base">
+        <thead>
+          <tr className="border-b border-line text-left text-sm text-ink-500">
+            <th scope="col" className="py-2 pr-4">Workflow</th>
+            <th scope="col" className="py-2 pr-4">Record</th>
+            <th scope="col" className="py-2 pr-4">Status</th>
+            <th scope="col" className="py-2">Started</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {runs.map((r) => (
+            <tr key={r.id} className="border-b border-line">
+              <td className="py-2 pr-4">{r.workflow_name}</td>
+              <td className="py-2 pr-4">
+                {/* No name: the record was deleted, or is one this person cannot open. */}
+                {r.entity && r.record_id && r.record_name ? <Link href={recordHref(r.entity, r.record_id)} className="text-primary hover:underline">{r.record_name}</Link> : <span className="text-ink-500">Deleted or private</span>}
+                <span className="ml-2 text-sm capitalize text-ink-500">{r.entity}</span>
+              </td>
+              <td className="py-2 pr-4">
+                <StatusChip tone={RUN_STATE[r.status].tone}>{RUN_STATE[r.status].label}</StatusChip>
+                {r.state_name && <span className="ml-2 text-sm text-ink-700">{r.state_name}</span>}
+                {r.stop_reason && <span className="ml-2 text-sm text-ink-500">{r.stop_reason}</span>}
+              </td>
+              <td className="whitespace-nowrap py-2 text-sm text-ink-500">{istTime(r.started_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
-/** Create or edit a workflow: its name, when it starts, its start conditions, and its ordered blocks. */
+const KINDS: { id: Workflow['kind']; label: string; hint: string }[] = [
+  { id: 'sequential', label: 'Step by step', hint: 'Blocks run from top to bottom, once.' },
+  { id: 'states', label: 'By states', hint: 'A record waits in a state until someone presses a button or time runs out. It can go back.' },
+];
+
+/** Create or edit a workflow: its name, when it starts, its start conditions, and its ordered blocks or its states. */
 function WorkflowEditor({
   catalogue,
   ruleCatalogue,
@@ -269,7 +282,10 @@ function WorkflowEditor({
   const [startMode, setStartMode] = useState<'create' | 'change' | 'manual'>(workflow?.start_mode ?? 'change');
   const [startFields, setStartFields] = useState<string[]>(workflow?.start_fields ?? []);
   const [conditions, setConditions] = useState<Condition[][]>(workflow?.start_conditions ?? []);
+  // Chosen when it is built; a saved workflow keeps its kind.
+  const [kind, setKind] = useState<Workflow['kind']>(workflow?.kind ?? 'sequential');
   const [steps, setSteps] = useState<Step[]>(workflow?.steps ?? []);
+  const [states, setStates] = useState<WorkflowState[]>(() => (workflow ? workflow.states : exampleStates()));
   const [enabled, setEnabled] = useState(workflow?.enabled ?? true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -277,8 +293,11 @@ function WorkflowEditor({
   const fieldsOf = useMemo(() => Object.fromEntries(Object.entries(catalogue.fields).map(([k, f]) => [k, withChoices(f, catalogue.people)])) as Record<WorkflowEntity, FieldDef[]>, [catalogue]);
   const fields = fieldsOf[entity];
   // What a block can read: the record, the people around it, who started the run, and variables set by any block.
-  const variables = [...new Set(steps.filter((s) => s.type === 'set_variable' && s.settings.key).map((s) => String(s.settings.key)))];
+  const variables = [...new Set((kind === 'states' ? states.flatMap((s) => s.steps) : steps).filter((s) => s.type === 'set_variable' && s.settings.key).map((s) => String(s.settings.key)))];
   const tokens = [...recordTokens(fields), { value: '{{actor.name}}', label: 'Who started it: name' }, ...variables.map((k) => ({ value: `{{var.${k}}}`, label: `Variable: ${k}` }))];
+
+  const context = { entity, fieldsOf, tokens, operators: catalogue.operators, people: catalogue.people, rules: catalogue.rules.filter((r) => r.entities.includes(entity)), ruleCatalogue };
+  const lacks = !name.trim() ? 'Give the workflow a name to save it.' : kind === 'states' ? (states.length ? '' : 'Add at least one state to save it.') : steps.length ? '' : 'Add at least one block to save it.';
 
   const save = async () => {
     setSaving(true);
@@ -291,7 +310,9 @@ function WorkflowEditor({
         start_mode: startMode,
         start_fields: startMode === 'change' ? startFields : [],
         start_conditions: conditions,
-        steps,
+        kind,
+        steps: kind === 'states' ? [] : steps,
+        states: kind === 'states' ? statesToSave(states) : [],
         variables: workflow?.variables ?? [],
         enabled,
       };
@@ -312,6 +333,20 @@ function WorkflowEditor({
       <Labeled label="Description (optional)">
         <input className={fieldClass} value={description ?? ''} onChange={(e) => setDescription(e.target.value)} />
       </Labeled>
+      {!workflow && (
+        <fieldset className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <legend className="mb-1 text-sm font-medium text-ink-700">How it runs</legend>
+          {KINDS.map((k) => (
+            <label key={k.id} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 ${kind === k.id ? 'border-primary bg-surface-subtle' : 'border-line'}`}>
+              <input type="radio" name="workflow-kind" className="mt-1" checked={kind === k.id} onChange={() => setKind(k.id)} />
+              <span className="flex flex-col">
+                <span className="text-base font-medium text-ink">{k.label}</span>
+                <span className="text-sm text-ink-500">{k.hint}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <Labeled label="Record type">
           <select className={fieldClass} value={entity} onChange={(e) => {
@@ -358,99 +393,30 @@ function WorkflowEditor({
         <ConditionsInput legend="Starts only if" none="No conditions: it always starts." fields={fields} operators={catalogue.operators} value={conditions} onChange={setConditions} />
       )}
 
-      <div className="flex flex-col gap-2 border-t border-line pt-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-ink">Blocks</h3>
-          <select
-            className={fieldClass}
-            style={{ width: 'auto' }}
-            value=""
-            onChange={(e) => {
-              if (e.target.value) setSteps((s) => [...s, emptyStep(e.target.value as Step['type'])]);
-            }}
-          >
-            <option value="">Add a block…</option>
-            {catalogue.step_types.map((s) => (
-              <option key={s.type} value={s.type}>
-                {s.label}
-              </option>
-            ))}
-          </select>
+      {kind === 'states' ? (
+        <StatesEditor states={states} types={catalogue.step_types} context={context} onChange={setStates} />
+      ) : (
+        <div className="border-t border-line pt-3">
+          <BlockList title="Blocks" empty="No blocks yet. Add one above: a task, a notification, a wait, and the rest." types={catalogue.step_types} steps={steps} onChange={setSteps} context={context} />
         </div>
-        {steps.length === 0 ? (
-          <p className="rounded-md border border-dashed border-line px-3 py-6 text-center text-sm text-ink-500">
-            No blocks yet. Add one above — a task, a notification, a wait, and the rest.
-          </p>
-        ) : (
-          <ol className="flex flex-col gap-2">
-            {steps.map((s, i) => (
-              <li key={s.id} className="rounded-lg border border-line bg-surface-subtle p-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-sm text-white">{i + 1}</span>
-                    <input
-                      aria-label={`Name of block ${i + 1}`}
-                      className={cn(fieldBase, 'min-w-0 flex-1 font-medium')}
-                      value={s.name}
-                      onChange={(e) => setSteps((cur) => cur.map((x) => (x.id === s.id ? { ...x, name: e.target.value } : x)))}
-                    />
-                    {s.name !== STEP_LABELS[s.type] && <span className="hidden whitespace-nowrap text-sm text-ink-500 md:inline">{STEP_LABELS[s.type]}</span>}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => setSteps((cur) => move(cur, i, i - 1))} aria-label="Move up">
-                      ↑
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={i === steps.length - 1} onClick={() => setSteps((cur) => move(cur, i, i + 1))} aria-label="Move down">
-                      ↓
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setSteps((cur) => cur.filter((x) => x.id !== s.id))} aria-label="Remove block">
-                      Remove
-                    </Button>
-                  </div>
-                </div>
-                <p className="mb-2 text-sm text-ink-500">{STEP_HINTS[s.type]}</p>
-                <StepEditor
-                  step={s}
-                  entity={entity}
-                  fieldsOf={fieldsOf}
-                  tokens={tokens}
-                  operators={catalogue.operators}
-                  people={catalogue.people}
-                  rules={catalogue.rules.filter((r) => r.entities.includes(entity))}
-                  ruleCatalogue={ruleCatalogue}
-                  onChange={(settings) => setSteps((cur) => cur.map((x) => (x.id === s.id ? { ...x, settings } : x)))}
-                />
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
+      )}
 
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         Turned on
       </label>
 
-      {err && <p className="text-sm text-danger-text">{err}</p>}
+      {err && <p role="alert" className="text-sm text-danger-text">{err}</p>}
       <div className="flex justify-end gap-2 border-t border-line pt-3">
         <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
         {/* A greyed-out button must say what is missing. */}
-        {(!name.trim() || steps.length === 0) && <span className="mr-auto self-center text-sm text-ink-500">{!name.trim() ? 'Give the workflow a name to save it.' : 'Add at least one block to save it.'}</span>}
-        <Button variant="primary" onClick={save} loading={saving} disabled={!name.trim() || steps.length === 0}>
+        {lacks && <span className="mr-auto self-center text-sm text-ink-500">{lacks}</span>}
+        <Button variant="primary" onClick={save} loading={saving} disabled={!!lacks}>
           Save workflow
         </Button>
       </div>
     </Modal>
   );
 }
-
-function move<T>(arr: T[], from: number, to: number): T[] {
-  const copy = [...arr];
-  const [item] = copy.splice(from, 1);
-  copy.splice(to, 0, item);
-  return copy;
-}
-
-export { newKey };

@@ -7,7 +7,7 @@ import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { cleanConditions, OPERATORS } from '../automation/conditions.js';
 import { RULES, TRIGGERS } from '../automation/catalogue.js';
 import { WorkflowEngine } from './engine.js';
-import { STEP_TYPES, STEP_LABELS, START_MODES, EXCLUDED_RULE_TYPES, validateSteps } from './catalogue.js';
+import { STEP_TYPES, STEP_LABELS, START_MODES, EXCLUDED_RULE_TYPES, missingIn, validateStates, validateSteps, type State, type Step } from './catalogue.js';
 import { WORKFLOW_ENTITIES, type WorkflowEntity } from './records.js';
 
 type Ctx = { tenantId: string; userId: string };
@@ -16,6 +16,8 @@ const ACCESS: Record<WorkflowEntity, 'lead' | 'deal' | 'contact' | 'company' | '
   lead: 'lead', deal: 'deal', contact: 'contact', company: 'company', quote: 'quote', invoice: 'invoice',
 };
 const RECORD_TABLE = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices' } as const;
+/** The state a state-based run (r) is in, by name; NULL for a step-by-step one. */
+const STATE_NAME = `(SELECT x->>'name' FROM jsonb_array_elements(COALESCE(r.states_snapshot, '[]')) x WHERE x->>'id' = r.state) AS state_name`;
 /** How many workflows one company may build (the "limit reached" state). */
 export const WORKFLOW_LIMIT = 50;
 
@@ -68,37 +70,43 @@ export class WorkflowsService {
     };
   }
 
-  private async validate(ctx: Ctx, entity: WorkflowEntity, body: Record<string, unknown>) {
+  /** `ready`: it is (to be) turned on, so every block must have what it needs. One that is off can be saved half done. */
+  private async validate(ctx: Ctx, entity: WorkflowEntity, body: Record<string, unknown>, kind: 'sequential' | 'states', ready: boolean) {
     // Every custom field, also one kept private from this person: a colleague may have used it here.
     const fields = [...FIELDS[entity], ...customFields(await this.cf.defs(ctx.tenantId, entity))].map((f) => f.key);
     try {
-      return this.check(entity, body, fields);
+      return this.check(entity, body, fields, kind, ready);
     } catch (err) {
       // What the checks refuse is the person's to fix, never a server error.
       throw err instanceof HttpException ? err : new BadRequestException(err instanceof Error ? err.message : String(err));
     }
   }
 
-  private check(entity: WorkflowEntity, body: Record<string, unknown>, fields: string[]) {
+  private check(entity: WorkflowEntity, body: Record<string, unknown>, fields: string[], kind: 'sequential' | 'states', ready: boolean) {
     const name = String(body.name ?? '').trim();
     if (!name || name.length > 200) throw new BadRequestException('Give the workflow a name (1-200 characters)');
     const startMode = String(body.start_mode ?? '');
     if (!(START_MODES as readonly string[]).includes(startMode)) throw new BadRequestException('Choose when it starts');
     const startFields = Array.isArray(body.start_fields) ? body.start_fields.map(String).filter((f) => fields.includes(f)) : [];
     const startConditions = cleanConditions(body.start_conditions, fields);
-    const steps = validateSteps(entity, body.steps ?? []);
-    for (const s of steps) {
+    const states: State[] = kind === 'states' ? validateStates(entity, body.states) : [];
+    const steps: Step[] = kind === 'states' ? [] : validateSteps(entity, body.steps ?? []);
+    const required = (type: string) => RULES.find((r) => r.type === type)?.settings.filter((s) => s.required) ?? [];
+    for (const [s, where] of [...steps.map((x) => [x, ''] as const), ...states.flatMap((st) => st.steps.map((x) => [x, `“${st.name}”, `] as const))]) {
+      if (s.type === 'goto' && kind !== 'states') throw new BadRequestException(`“${s.name}” only works in a workflow with states`);
       if (s.type === 'condition') s.settings = { ...s.settings, conditions: cleanConditions(s.settings.conditions, fields) };
-      if (s.type === 'rule') {
-        const type = String(s.settings.rule_type ?? '');
+      const gap = ready ? missingIn(s, required) : null;
+      if (gap) throw new BadRequestException(`${where}“${s.name}”: ${gap}. Or turn the workflow off to save it unfinished.`);
+      if (s.type === 'rule' && s.settings.rule_type) {
+        const type = String(s.settings.rule_type);
         const d = RULES.find((r) => r.type === type && r.status === 'ready' && !EXCLUDED_RULE_TYPES.has(type));
-        if (!d || !d.entities.includes(entity as any)) throw new BadRequestException(`“${s.name}”: choose a rule that can run on ${entity}s`);
+        if (!d || !d.entities.includes(entity as any)) throw new BadRequestException(`${where}“${s.name}”: choose a rule that can run on ${entity === 'company' ? 'companies' : `${entity}s`}`);
       }
     }
     const variables = Array.isArray(body.variables) ? body.variables.filter((v: any) => v && typeof v.key === 'string' && /^[a-z][a-z0-9_]{0,40}$/.test(v.key)).slice(0, 50) : [];
     const runAs = typeof body.run_as === 'string' && UUID.test(body.run_as) ? body.run_as : null;
     const description = typeof body.description === 'string' ? body.description.slice(0, 2000) : null;
-    return { name, startMode, startFields, startConditions, steps, variables, runAs, description };
+    return { name, startMode, startFields, startConditions, steps, states, variables, runAs, description };
   }
 
   async create(ctx: Ctx, body: Record<string, unknown>) {
@@ -107,11 +115,13 @@ export class WorkflowsService {
     await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity === 'quote' ? 'quotes' : entity === 'company' ? 'companies' : `${entity}s`}`);
     const count = (await this.db.query(`SELECT count(*)::int AS n FROM workflow_definitions WHERE deleted_at IS NULL`, [], ctx)).rows[0].n;
     if (count >= WORKFLOW_LIMIT) throw new BadRequestException(`A company may build up to ${WORKFLOW_LIMIT} workflows`);
-    const v = await this.validate(ctx, entity, body);
+    const kind = body.kind === 'states' ? 'states' : 'sequential';
+    const enabled = body.enabled !== false;
+    const v = await this.validate(ctx, entity, body, kind, enabled);
     const r = await this.db.query(
-      `INSERT INTO workflow_definitions (tenant_id, entity, name, description, start_mode, start_fields, start_conditions, steps, variables, run_as, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING id`,
-      [ctx.tenantId, entity, v.name, v.description, v.startMode, v.startFields, JSON.stringify(v.startConditions), JSON.stringify(v.steps), JSON.stringify(v.variables), v.runAs, ctx.userId],
+      `INSERT INTO workflow_definitions (tenant_id, entity, name, description, start_mode, start_fields, start_conditions, steps, variables, run_as, created_by, updated_by, kind, states, enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $12, $13, $14) RETURNING id`,
+      [ctx.tenantId, entity, v.name, v.description, v.startMode, v.startFields, JSON.stringify(v.startConditions), JSON.stringify(v.steps), JSON.stringify(v.variables), v.runAs, ctx.userId, kind, JSON.stringify(v.states), enabled],
       ctx
     );
     return this.get(ctx, r.rows[0].id);
@@ -121,12 +131,12 @@ export class WorkflowsService {
     await requireRight(this.db, ctx, 'automation', 'build workflows');
     const existing = await this.get(ctx, id);
     const entity = existing.entity as WorkflowEntity;
-    const v = await this.validate(ctx, entity, body);
     const enabled = body.enabled !== false;
+    const v = await this.validate(ctx, entity, body, existing.kind, enabled);
     const r = await this.db.query(
       `UPDATE workflow_definitions SET name = $2, description = $3, start_mode = $4, start_fields = $5, start_conditions = $6, steps = $7,
-              variables = $8, run_as = $9, enabled = $10, updated_by = $11, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
-      [id, v.name, v.description, v.startMode, v.startFields, JSON.stringify(v.startConditions), JSON.stringify(v.steps), JSON.stringify(v.variables), v.runAs, enabled, ctx.userId],
+              variables = $8, run_as = $9, enabled = $10, updated_by = $11, states = $12, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+      [id, v.name, v.description, v.startMode, v.startFields, JSON.stringify(v.startConditions), JSON.stringify(v.steps), JSON.stringify(v.variables), v.runAs, enabled, ctx.userId, JSON.stringify(v.states)],
       ctx
     );
     if (!r.rows.length) throw new NotFoundException('That workflow was not found');
@@ -163,7 +173,7 @@ export class WorkflowsService {
     const d = await this.get(ctx, id);
     return {
       format: 'crm-workflow', version: 1, entity: d.entity, name: d.name, description: d.description, start_mode: d.start_mode,
-      start_fields: d.start_fields, start_conditions: d.start_conditions, steps: d.steps, variables: d.variables,
+      start_fields: d.start_fields, start_conditions: d.start_conditions, steps: d.steps, variables: d.variables, kind: d.kind, states: d.states,
     };
   }
 
@@ -174,12 +184,22 @@ export class WorkflowsService {
     if (body?.format !== 'crm-workflow') throw new BadRequestException('That is not a workflow file');
     const entity = entityOf(body.entity);
     await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity}s`);
-    const stripped = this.stripIds(body.steps);
-    const v = await this.validate(ctx, entity, { ...body, steps: stripped, run_as: null });
+    const kind = body.kind === 'states' ? 'states' : 'sequential';
+    const states = (Array.isArray(body.states) ? (body.states as Record<string, any>[]) : []).map((s) => ({
+      ...s,
+      steps: this.stripIds(s?.steps),
+      buttons: (Array.isArray(s?.buttons) ? s.buttons : []).map((b: Record<string, any>) => {
+        const who = (Array.isArray(b?.who) ? b.who : []).map(String);
+        const kept = who.filter((w: string) => !UUID.test(w));
+        // A button that was for certain people must not open up to everyone because they are unknown here.
+        return { ...b, who: who.length && !kept.length ? ['owner'] : kept };
+      }),
+    }));
+    const v = await this.validate(ctx, entity, { ...body, steps: this.stripIds(body.steps), states, run_as: null }, kind, false);
     const r = await this.db.query(
-      `INSERT INTO workflow_definitions (tenant_id, entity, name, description, start_mode, start_fields, start_conditions, steps, variables, enabled, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $10) RETURNING id`,
-      [ctx.tenantId, entity, `${v.name} (imported)`, v.description, v.startMode, v.startFields, JSON.stringify(v.startConditions), JSON.stringify(v.steps), JSON.stringify(v.variables), ctx.userId],
+      `INSERT INTO workflow_definitions (tenant_id, entity, name, description, start_mode, start_fields, start_conditions, steps, variables, enabled, created_by, updated_by, kind, states)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $10, $11, $12) RETURNING id`,
+      [ctx.tenantId, entity, `${v.name} (imported)`, v.description, v.startMode, v.startFields, JSON.stringify(v.startConditions), JSON.stringify(v.steps), JSON.stringify(v.variables), ctx.userId, kind, JSON.stringify(v.states)],
       ctx
     );
     return this.get(ctx, r.rows[0].id);
@@ -224,24 +244,26 @@ export class WorkflowsService {
 
   async runsFor(ctx: Ctx, entityRaw: unknown, recordId: string) {
     const entity = entityOf(entityRaw);
-    await this.access(ctx, entity, recordId);
+    const canEdit = await this.access(ctx, entity, recordId);
     const runs = (await this.db.query(
-      `SELECT id, workflow_id, workflow_name, status, cursor, stop_reason, started_at, finished_at FROM workflow_runs WHERE entity = $1 AND record_id = $2
+      `SELECT id, workflow_id, workflow_name, status, cursor, stop_reason, started_at, finished_at, state, ${STATE_NAME} FROM workflow_runs r WHERE entity = $1 AND record_id = $2
         ORDER BY (status = 'active') DESC, started_at DESC LIMIT 20`,
       [entity, recordId], ctx
     )).rows;
     const ids = runs.map((r) => r.id);
     const steps = (await this.db.query(
-      `SELECT id, run_id, step_index, step_type, step_name, status, message, error, run_at, finished_at FROM workflow_run_steps WHERE run_id = ANY($1::uuid[]) ORDER BY step_index`, [ids], ctx
+      `SELECT id, run_id, step_index, step_type, step_name, state_name, status, message, error, run_at, finished_at FROM workflow_run_steps WHERE run_id = ANY($1::uuid[]) ORDER BY step_index`, [ids], ctx
     )).rows;
     const approvals = (await this.db.query(
       `SELECT a.run_step_id, a.status, a.comment, a.decided_at, COALESCE(m.full_name, m.email) AS name
          FROM workflow_approvals a JOIN workflow_run_steps s ON s.id = a.run_step_id LEFT JOIN tenant_members() m ON m.id = a.approver_id
         WHERE s.run_id = ANY($1::uuid[]) ORDER BY a.sequence`, [ids], ctx
     )).rows;
+    const buttons = new Map<string, { id: string; label: string; to: string }[]>();
+    for (const r of runs) if (r.status === 'active' && r.state) buttons.set(r.id, await this.engine.buttonsFor(ctx.tenantId, r.id, ctx.userId, canEdit));
     return runs.map((r) => {
       const own = steps.filter((s) => s.run_id === r.id).map((s) => ({ ...s, approvals: approvals.filter((a) => a.run_step_id === s.id) }));
-      return { ...r, steps: own, waiting_on: own.find((s) => s.status === 'waiting')?.step_name ?? null };
+      return { ...r, buttons: buttons.get(r.id) ?? [], steps: own, waiting_on: own.find((s) => s.status === 'waiting')?.step_name ?? null };
     });
   }
 
@@ -265,10 +287,27 @@ export class WorkflowsService {
     return this.forRecord(ctx, r.entity, r.record_id);
   }
 
+  /** Presses one of a state's buttons. The people named on the button may, or, with nobody named, anyone who can change the record. */
+  async press(ctx: Ctx, runId: string, body: { button?: unknown; state?: unknown }) {
+    const r = UUID.test(runId) ? (await this.db.query(`SELECT entity, record_id FROM workflow_runs WHERE id = $1`, [runId], ctx)).rows[0] : null;
+    if (!r) throw new NotFoundException('That run was not found');
+    const canEdit = await this.access(ctx, r.entity, r.record_id);
+    try {
+      await this.engine.press(ctx.tenantId, runId, ctx.userId, canEdit, String(body?.button ?? ''), typeof body?.state === 'string' ? body.state : null);
+    } catch (err) {
+      throw err instanceof HttpException ? err : new BadRequestException(err instanceof Error ? err.message : String(err));
+    }
+    return this.forRecord(ctx, r.entity, r.record_id);
+  }
+
   async runs(ctx: Ctx, workflowId?: string) {
     await requireRight(this.db, ctx, 'automation', 'see workflow runs');
     const r = await this.db.query(
-      `SELECT id, workflow_id, workflow_name, entity, record_id, status, cursor, stop_reason, started_at, finished_at FROM workflow_runs
+      `SELECT id, workflow_id, workflow_name, entity, record_id, status, cursor, stop_reason, started_at, finished_at, ${STATE_NAME},
+              CASE entity WHEN 'lead' THEN (SELECT x.name FROM leads x WHERE x.id = r.record_id) WHEN 'deal' THEN (SELECT x.name FROM deals x WHERE x.id = r.record_id)
+                          WHEN 'contact' THEN (SELECT concat_ws(' ', x.first_name, x.last_name) FROM contacts x WHERE x.id = r.record_id)
+                          WHEN 'company' THEN (SELECT x.name FROM companies x WHERE x.id = r.record_id) ELSE (SELECT x.invoice_number FROM invoices x WHERE x.id = r.record_id) END AS record_name
+         FROM workflow_runs r
         WHERE ($1::uuid IS NULL OR workflow_id = $1) ORDER BY started_at DESC LIMIT 200`,
       [workflowId ?? null], ctx
     );
@@ -285,7 +324,7 @@ export class WorkflowsService {
       `SELECT a.id, a.sequence, a.created_at, r.workflow_name, s.step_name, r.entity, r.record_id
          FROM workflow_approvals a JOIN workflow_run_steps s ON s.id = a.run_step_id JOIN workflow_runs r ON r.id = s.run_id
         WHERE a.approver_id = $1 AND a.status = 'pending' AND s.status = 'waiting' AND r.status = 'active'
-          AND NOT (r.steps_snapshot->s.step_index->'settings'->>'mode' = 'turn'
+          AND NOT (COALESCE(s.def, r.steps_snapshot->s.step_index)->'settings'->>'mode' = 'turn'
                    AND EXISTS (SELECT 1 FROM workflow_approvals e WHERE e.run_step_id = a.run_step_id AND e.status = 'pending' AND e.sequence < a.sequence))
         ORDER BY a.created_at`,
       [ctx.userId], { ...ctx, system: true }
