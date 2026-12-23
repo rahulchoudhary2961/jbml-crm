@@ -1,6 +1,6 @@
 import {
   BarChart3, BookOpen, Calendar, CheckSquare, CircleCheck, Clock, Columns3, Contact, FileText, Folder,
-  GanttChart, Globe, Headphones, Home, LayoutGrid, Megaphone, MessageCircle, Network, Package, Repeat,
+  GanttChart, GitBranch, Globe, Headphones, Home, LayoutGrid, Megaphone, MessageCircle, Network, Package, Repeat,
   SlidersHorizontal, Sparkles, Target, Trash2, Users, Video, Zap, KanbanSquare,
   type LucideIcon,
 } from 'lucide-react';
@@ -64,6 +64,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Time & absence', href: '/time', icon: Clock },
       { label: 'Approvals & e-sign', href: '/approvals', icon: CircleCheck },
       { label: 'Automation', href: '/automation', icon: Zap, built: true },
+      { label: 'Workflows', href: '/workflows', icon: GitBranch, built: true },
     ],
   },
   {

@@ -1,3 +1,4 @@
+import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
@@ -27,6 +28,7 @@ const short = (s: unknown, n = 1000) => String(s as string).slice(0, n);
  * FOR UPDATE. Acting blocks (set_field, notification, task, rule, loop, wait, approval) get their own
  * workflow_run_steps row and job, keyed on that row's id so a retried event can never enqueue the same step twice.
  */
+@Injectable()
 export class WorkflowEngine {
   constructor(private db: DatabaseService, private automation: AutomationEngine, private queue: PgJobQueue) {
     automation.register('workflow.event', (job, now) => this.onEvent(job, now));
