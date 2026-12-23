@@ -13,7 +13,7 @@ import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } fr
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
-import { currencyOf, money, useCurrencies } from '@/lib/currencies';
+import { currencyOf, money, parseAmount, useCurrencies } from '@/lib/currencies';
 import { formatMoney } from '@/lib/format';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { downloadExport } from '@/lib/csv';
@@ -932,7 +932,11 @@ export function NewDealDialog({
   onCreated: (d: Deal) => void;
 }) {
   const [contacts, setContacts] = useState<Contact[]>([]);
-  const [f, setF] = useState({ name: '', value: '', contact_id: contactId ?? '', expected_close_date: '', owner_id: '', deal_type: '', stage_id: pipeline.stages[0]?.id ?? '' });
+  const [f, setF] = useState({ name: '', value: '', contact_id: contactId ?? '', expected_close_date: '', owner_id: '', deal_type: '', stage_id: pipeline.stages[0]?.id ?? '', currency: 'INR' });
+  // A choice only when the company has more than rupees (CRM-42).
+  const currencies = useCurrencies();
+  const usable = currencies?.currencies.filter((c) => c.is_active) ?? [];
+  const currency = currencyOf(currencies, f.currency);
   const [custom, setCustom] = useState<Record<string, unknown>>({});
   const [error, setError] = useState('');
   useEffect(() => {
@@ -943,13 +947,13 @@ export function NewDealDialog({
   const [, once] = useOnce();
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    const value = parseRupees(f.value);
-    if (f.value && value === null) return setError('Enter the value in rupees, e.g. 1,50,000');
+    const value = f.currency === 'INR' ? parseRupees(f.value) : parseAmount(f.value, currency.decimals);
+    if (f.value && value === null) return setError(f.currency === 'INR' ? 'Enter the value in rupees, e.g. 1,50,000' : `Enter the value in ${f.currency}, e.g. 1,500`);
     try {
       onCreated(
         await api<Deal>('/deals', {
           method: 'POST',
-          body: { name: f.name, value, pipeline_id: pipeline.id, stage_id: f.stage_id, contact_id: f.contact_id || undefined, expected_close_date: f.expected_close_date || undefined, owner_id: f.owner_id || undefined, deal_type: f.deal_type || undefined, custom },
+          body: { name: f.name, value, pipeline_id: pipeline.id, stage_id: f.stage_id, contact_id: f.contact_id || undefined, expected_close_date: f.expected_close_date || undefined, owner_id: f.owner_id || undefined, deal_type: f.deal_type || undefined, currency: f.currency === 'INR' ? undefined : f.currency, custom },
         }),
       );
     } catch (err) {
@@ -962,9 +966,20 @@ export function NewDealDialog({
         <Labeled label="Deal name" className="md:col-span-2">
           <input autoFocus required className={fieldClass} value={f.name} onChange={set('name')} placeholder="200 m silk for Bangalore Silks" />
         </Labeled>
-        <Labeled label="Value (₹)">
-          <input inputMode="decimal" className={fieldClass} value={f.value} onChange={set('value')} placeholder="1,50,000" />
-        </Labeled>
+        <div className="flex gap-2">
+          <Labeled label={`Value (${currency.symbol})`} className="min-w-0 flex-1">
+            <input inputMode="decimal" className={fieldClass} value={f.value} onChange={set('value')} placeholder={f.currency === 'INR' ? '1,50,000' : '1,500'} />
+          </Labeled>
+          {usable.length > 1 && (
+            <Labeled label="Currency">
+              <select className={cn(fieldBase, 'w-24')} value={f.currency} onChange={set('currency')}>
+                {usable.map((c) => (
+                  <option key={c.code} value={c.code}>{c.code}</option>
+                ))}
+              </select>
+            </Labeled>
+          )}
+        </div>
         <Labeled label="Expected close date">
           <input type="date" className={fieldClass} value={f.expected_close_date} onChange={set('expected_close_date')} />
         </Labeled>
