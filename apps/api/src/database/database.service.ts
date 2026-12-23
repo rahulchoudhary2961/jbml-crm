@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient, types } from 'pg';
 import { requestWho } from '../common/request-context.js';
 
@@ -6,6 +6,7 @@ export type DbContext = { tenantId?: string; userId?: string; system?: boolean }
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger(DatabaseService.name);
   private pool: Pool;
 
   async onModuleInit() {
@@ -22,6 +23,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       // Waiting for a free connection under load is better than failing the request after 2 s.
       connectionTimeoutMillis: 10_000,
     });
+    // The database closing a connection (a restart, a network drop) costs at most the request that was using it: the pool drops that
+    // connection and opens another for the next query. With nobody listening, Node takes it for a crash and ends the whole API, timers
+    // and jobs included. The pool listens only to connections that are idle, so each one also gets a listener of its own.
+    this.pool.on('connect', (client) => client.on('error', (err) => this.log.warn(`A database connection was lost: ${err.message}`)));
+    this.pool.on('error', () => undefined);
   }
 
   /**
@@ -44,6 +50,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     // transaction, in the same round trip, because a connection pooler may refuse startup options or share one session between users.
     sets.push("set_config('jit', 'off', true)");
     await client.query(`SELECT ${sets.join(', ')}`, values);
+  }
+
+  /** Undoes a failed transaction. On a lost connection this fails too, and the first error is the one worth reporting. */
+  private async rollBack(client: PoolClient) {
+    await client.query('ROLLBACK').catch(() => undefined);
   }
 
   async onModuleDestroy() {
@@ -69,7 +80,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       await client.query('COMMIT');
       return result;
     } catch (err) {
-      await client.query('ROLLBACK');
+      await this.rollBack(client);
       throw err;
     } finally {
       client.release();
@@ -93,7 +104,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       await client.query('COMMIT');
       return result;
     } catch (err) {
-      await client.query('ROLLBACK');
+      await this.rollBack(client);
       throw err;
     } finally {
       client.release();
