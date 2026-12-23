@@ -46,6 +46,7 @@ Design rules: PRD first, then `designs/screens/`, only the tokens in `apps/web/t
 ## Not tested
 
 - Full keyboard-only and screen-reader passes.
+- The rupee conversion inside the automation "total value" rule (no test covers it).
 - Edit, bulk and drag on contacts, invoices, tasks and catalog.
 - Error, no-access and limit states on every screen (only those listed above).
 
