@@ -107,7 +107,7 @@ export function AutomationView() {
   }, [dirty, router]);
 
   const leave = async (go: () => void) => {
-    if (dirty && !(await confirmAction('You have unsaved changes to these rules. Leave without saving?'))) return;
+    if (dirty && !(await confirmAction('Leave without saving? You have unsaved changes to these rules.', { confirmLabel: 'Leave' }))) return;
     setSelected(new Set());
     setSelecting(false);
     setNotice(null);
@@ -192,7 +192,11 @@ export function AutomationView() {
         {entity === 'deal' && (
           <label className="flex items-center gap-2 text-base">
             <span className="text-ink-500">Pipeline</span>
-            <select className={cn(fieldBase, 'w-56')} value={board.pipeline_id ?? ''} onChange={(e) => leave(() => setPipeline(e.target.value))}>
+            <select className={cn(fieldBase, 'w-56')} value={board.pipeline_id ?? ''} onChange={(e) => {
+              // Read the choice now: by the time the person answers the question the select shows the old one again.
+              const next = e.target.value;
+              void leave(() => setPipeline(next));
+            }}>
               {cat.pipelines.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
