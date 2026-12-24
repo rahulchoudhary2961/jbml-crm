@@ -29,6 +29,15 @@ const baseline = process.argv.includes('--baseline');
 
 const client = new pg.Client({ connectionString: url });
 await client.connect();
+// A hosted database (such as Neon) gives a role that may create roles but is not a superuser. This makes it a member of each role
+// the migrations create, which ALTER DEFAULT PRIVILEGES FOR that role needs. It changes nothing for a superuser.
+await client.query("SET createrole_self_grant = 'set, inherit'");
+const me = (await client.query('SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user')).rows[0];
+// The security functions run as this role and must see every company's rows.
+if (!me.rolsuper && !me.rolbypassrls) {
+  console.error('This database role can neither act as a superuser nor bypass row security. Use the database owner.');
+  process.exit(1);
+}
 try {
   await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
     name TEXT PRIMARY KEY,
@@ -50,6 +59,10 @@ try {
   }
 
   for (const file of pending) {
+    // Some objects are handed to crm_owner, which needs CREATE on the schema for that. A superuser does not need the grant.
+    if (!me.rolsuper && (await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'crm_owner'")).rows.length) {
+      await client.query('GRANT CREATE ON SCHEMA public TO crm_owner');
+    }
     await client.query('BEGIN');
     try {
       if (!baseline) await client.query(readFileSync(path.join(migrationsDir, file), 'utf8'));

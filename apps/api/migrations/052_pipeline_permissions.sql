@@ -162,17 +162,24 @@ BEGIN
 END;
 $$;
 
--- Recurring deal templates (CRM-37) follow the pipeline they create deals in.
-DROP POLICY deal_recurring_scope_read ON deal_recurring;
-DROP POLICY deal_recurring_scope_edit ON deal_recurring;
-DROP POLICY deal_recurring_scope_add ON deal_recurring;
-CREATE POLICY deal_recurring_scope_read ON deal_recurring AS RESTRICTIVE FOR SELECT USING (
-  CASE WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('read') l WHERE l.level IN ('all', 'shared')) THEN true
-       WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('read') l WHERE l.level = 'own') THEN owner_id = crm_uid()
-       ELSE false END);
-CREATE POLICY deal_recurring_scope_edit ON deal_recurring AS RESTRICTIVE FOR UPDATE USING (
-  CASE WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level IN ('all', 'shared')) THEN true
-       WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level = 'own') THEN owner_id = crm_uid()
-       ELSE false END) WITH CHECK (true);
-CREATE POLICY deal_recurring_scope_add ON deal_recurring AS RESTRICTIVE FOR INSERT WITH CHECK (
-  pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('add') l WHERE l.level <> 'none'));
+-- Recurring deal templates (CRM-37) follow the pipeline they create deals in. On a new database their table comes later (055), and
+-- 057 gives it these rules.
+DO $recurring$
+BEGIN
+IF to_regclass('public.deal_recurring') IS NOT NULL THEN
+  DROP POLICY deal_recurring_scope_read ON deal_recurring;
+  DROP POLICY deal_recurring_scope_edit ON deal_recurring;
+  DROP POLICY deal_recurring_scope_add ON deal_recurring;
+  CREATE POLICY deal_recurring_scope_read ON deal_recurring AS RESTRICTIVE FOR SELECT USING (
+    CASE WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('read') l WHERE l.level IN ('all', 'shared')) THEN true
+         WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('read') l WHERE l.level = 'own') THEN owner_id = crm_uid()
+         ELSE false END);
+  CREATE POLICY deal_recurring_scope_edit ON deal_recurring AS RESTRICTIVE FOR UPDATE USING (
+    CASE WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level IN ('all', 'shared')) THEN true
+         WHEN pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level = 'own') THEN owner_id = crm_uid()
+         ELSE false END) WITH CHECK (true);
+  CREATE POLICY deal_recurring_scope_add ON deal_recurring AS RESTRICTIVE FOR INSERT WITH CHECK (
+    pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('add') l WHERE l.level <> 'none'));
+END IF;
+END
+$recurring$;
