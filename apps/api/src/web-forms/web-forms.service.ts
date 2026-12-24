@@ -46,9 +46,9 @@ export class WebFormsService {
 
   /** The company's custom fields a visitor may be asked, by kind of record. Staff-only fields are not included. */
   async customs(tenantId: string): Promise<Partial<Record<FieldEntity, CustomDef[]>>> {
-    const r = await this.db.query(`SELECT entity, code, label, type, options, visible_to FROM custom_fields ORDER BY position, created_at`, [], { tenantId });
+    const r = await this.db.query(`SELECT entity, code, label, type, options, visible_to, required_stages FROM custom_fields ORDER BY position, created_at`, [], { tenantId });
     const out: Partial<Record<FieldEntity, CustomDef[]>> = {};
-    for (const row of r.rows) (out[row.entity as FieldEntity] ??= []).push({ code: row.code, label: row.label, type: row.type, options: row.options ?? [], visible_to: row.visible_to });
+    for (const row of r.rows) (out[row.entity as FieldEntity] ??= []).push({ code: row.code, label: row.label, type: row.type, options: row.options ?? [], visible_to: row.visible_to, required: (row.required_stages ?? []).includes('*') });
     return out;
   }
 
@@ -72,11 +72,17 @@ export class WebFormsService {
         ],
       ])
     );
+    // Custom fields staff must fill on every save (ADM-13). A form without one still works, but its records lack the value, so the
+    // builder names them. can_ask: whether a visitor may be asked at all.
+    const required_custom = Object.fromEntries(
+      (Object.keys(CATALOG) as FieldEntity[]).map((e) => [e, (customs[e] ?? []).filter((d) => d.required).map((d) => ({ key: `${e}.custom.${d.code}`, label: d.label, can_ask: publicCustom(d) }))])
+    );
     return {
       crm_mode: mode,
       targets: TARGETS.filter((t) => !(t === 'lead' && mode === 'simple')),
       entities_of: ENTITIES_OF,
       catalog,
+      required_custom,
       people: people.rows,
       accents: ACCENTS,
       recaptcha_configured: this.captcha.configured(),

@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Labeled, Modal, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { downloadText, parseCsv, rowsToObjects, toCsv } from '@/lib/csv';
+import { downloadText, rowsToObjects, toCsv } from '@/lib/csv';
+import { readSheet } from '@/lib/sheet';
 import { parseRupees, rupees } from '@/lib/deals';
 import { plural } from '@/lib/format';
 import { GST_SLABS } from '@/lib/invoices';
@@ -53,8 +54,13 @@ export function CatalogView() {
   }, [products, query]);
 
   const importCsv = async (file: File) => {
-    if (/\.xlsx?$/i.test(file.name)) return setNotice({ ok: false, text: 'Save the sheet as CSV first (File → Save As → CSV UTF-8).' });
-    const { objects, missing } = rowsToObjects(parseCsv(await file.text()), {
+    let cells: string[][];
+    try {
+      cells = await readSheet(file);
+    } catch (err) {
+      return setNotice({ ok: false, text: err instanceof Error ? err.message : 'This file could not be read.' });
+    }
+    const { objects, missing } = rowsToObjects(cells, {
       name: ['name', 'product', 'item'],
       price: ['price', 'rate', 'mrp', 'selling price'],
       gst: ['gst', 'gst rate', 'gst %', 'tax'],
@@ -90,8 +96,8 @@ export function CatalogView() {
         </div>
         <div className="flex flex-wrap gap-2">
           <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
-            Import CSV
-            <input type="file" accept=".csv,text/csv,.xlsx" className="sr-only" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void importCsv(e.target.files[0])} />
+            Import
+            <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose an Excel or CSV file to import" className="sr-only" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void importCsv(e.target.files[0])} />
           </label>
           <Button
             onClick={() => downloadText('products.csv', toCsv(['Name', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %'], (products.length ? products : [{ name: 'Raw silk', sku: '', hsn_sac_code: '5007', unit: 'metre', price_in_paise: 120000, gst_rate: '5' } as Product]).map((p) => [p.name, p.sku, p.hsn_sac_code, p.unit, (p.price_in_paise / 100).toFixed(2), Number(p.gst_rate)])))}

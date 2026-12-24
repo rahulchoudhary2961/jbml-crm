@@ -131,6 +131,30 @@ describe('Web forms', () => {
       expect((await rows(`SELECT custom FROM leads WHERE name = 'Sneaky' AND tenant_id = $1`, [tenant]))[0].custom).toEqual({});
     });
 
+    it('names the fields staff must fill on every save, and an enquiry without them still arrives', async () => {
+      await admin.query(`INSERT INTO custom_fields (tenant_id, entity, code, label, type, options, visible_to, required_stages) VALUES
+        ($1, 'lead', 'cf_00000000a1', 'Area', 'text', '[]', NULL, '{*}'),
+        ($1, 'lead', 'cf_00000000a2', 'Risk', 'text', '[]', ARRAY[$2]::uuid[], '{*}'),
+        ($1, 'lead', 'cf_00000000a3', 'Visit', 'text', '[]', NULL, '{qualified}')`, [tenant, ann]);
+      try {
+        const meta = (await forms.meta(A())) as any;
+        expect(meta.required_custom.lead).toEqual(expect.arrayContaining([
+          { key: 'lead.custom.cf_00000000a1', label: 'Area', can_ask: true },
+          { key: 'lead.custom.cf_00000000a2', label: 'Risk', can_ask: false },
+        ]));
+        expect(meta.required_custom.lead).toHaveLength(2);
+        expect(meta.required_custom.deal).toEqual([]);
+        const plain = await mk('lead', [f('lead.name', 'Name', { required: true }), f('lead.phones', 'Phone'), f('lead.custom.cf_0000000003', 'Plan')]);
+        await send(plain.key, { 'lead.name': 'No Area', 'lead.phones': '9811200041', 'lead.custom.cf_0000000003': 'pro' });
+        expect(await rows(`SELECT custom FROM leads WHERE name = 'No Area' AND tenant_id = $1`, [tenant])).toEqual([{ custom: { cf_0000000003: 'pro' } }]);
+        // On the form as a required question, a visitor is asked for it.
+        const asks = await mk('lead', [f('lead.name', 'Name', { required: true }), f('lead.phones', 'Phone'), f('lead.custom.cf_00000000a1', 'Area', { required: true })]);
+        await expect(send(asks.key, { 'lead.name': 'Asked', 'lead.phones': '9811200042' })).rejects.toThrow(/Area is required/);
+      } finally {
+        await admin.query(`DELETE FROM custom_fields WHERE tenant_id = $1 AND code LIKE 'cf_00000000a%'`, [tenant]);
+      }
+    });
+
     it('refuses fields that staff decide, like the owner', async () => {
       await expect(mk('lead', [f('lead.name', 'Name'), f('lead.owner', 'Owner')])).rejects.toThrow(/cannot be on this form/);
       await expect(mk('lead', [f('lead.status', 'Status'), f('lead.name', 'Name')])).rejects.toThrow(/cannot be on this form/);

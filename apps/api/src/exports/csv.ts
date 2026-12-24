@@ -18,5 +18,10 @@ export function day(v: unknown): string {
   if (Number.isNaN(ist.getTime())) return '';
   return `${String(ist.getUTCDate()).padStart(2, '0')} ${MONTHS[ist.getUTCMonth()]} ${ist.getUTCFullYear()}`;
 }
+/** A moment as India sees it: 31 Dec 2026 14:30, which an import reads back. */
+export function moment(v: unknown): string {
+  const t = v ? new Date(v as string | Date).getTime() : NaN;
+  return Number.isNaN(t) ? '' : `${day(new Date(t).toISOString())} ${new Date(t + 5.5 * 3600_000).toISOString().slice(11, 16)}`;
+}
 /** Paise as rupees with two decimals, no grouping, so a spreadsheet reads it as a number. */
 export const rupees = (paise: unknown) => (paise === null || paise === undefined || paise === '' ? '' : (Number(paise) / 100).toFixed(2));

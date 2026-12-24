@@ -1,14 +1,16 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { assertLinked, buildUpdate, normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 import { cleanStateCode } from '../common/gst.js';
-import { cleanPoints, type Point } from '../common/contact-points.js';
+import { cleanPoints, emailNorms, phoneNorms, phonePattern, type Point } from '../common/contact-points.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
-import { canEditSql, refuseEdit, requireCan } from '../common/access.js';
+import { canEditSql, crmLevel, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
-import { canSee } from '../custom-fields/custom-fields.service.js';
+import { requestWho } from '../common/request-context.js';
+import { canSee, type FieldDef } from '../custom-fields/custom-fields.service.js';
 import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
+import { contactMatches, serviceReach } from './duplicates.js';
 
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
                  p.phone_normalized, p.title, p.department, p.billing_address, p.shipping_address, p.is_primary,
@@ -41,6 +43,31 @@ type ContactInput = {
   custom?: Record<string, unknown> | null;
 };
 
+/** One row of an import sheet (CRM-08). Only a name is needed. */
+export type ContactImportRow = {
+  name?: string;
+  first_name?: string;
+  last_name?: string;
+  title?: string;
+  department?: string;
+  source?: string;
+  company?: string;
+  /** The primary number and address, and any further ones (CRM-28). */
+  phone?: string;
+  email?: string;
+  phones?: unknown;
+  emails?: unknown;
+  /** Custom field values by field code, written the way people write them in a sheet (ADM-13). */
+  custom?: Record<string, unknown>;
+};
+/** What people write in a phone or email cell to say there is none. */
+const NOTHING = /^(-+|n\/?a|nil|none)$/i;
+/** A cell of a sheet as text. The database refuses a zero character, which a damaged file can hold. */
+const cell = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).replaceAll('\0', '').trim() : '');
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** Cuts a long text without splitting a character in two. */
+const cut = (v: string, max: number) => (v.length > max ? [...v].slice(0, max).join('').trim() : v);
+
 /** A list value: trimmed, empty means none. */
 function listValue(v: unknown, what: string): string | null {
   if (v === undefined || v === null) return null;
@@ -68,31 +95,32 @@ export class ContactsService {
   }
 
   /**
-   * Up to 8 contacts and 8 companies matching the text, by name, email, phone digits or GSTIN.
+   * Up to 8 contacts and 8 companies matching the text, by name, any email, the digits of any phone, or GSTIN.
    * Empty text gives the most recent ones, so a picker shows something before typing.
    */
   async searchClients(tenantId: string, q?: string) {
     const text = typeof q === 'string' ? q.trim().slice(0, 100) : '';
     const like = `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
-    const digits = text.replace(/\D/g, '');
-    const phone = digits.length >= 4 ? `%${digits.slice(-10)}%` : null;
+    const phone = phonePattern(text.replace(/\D/g, ''));
     const [contacts, companies] = await Promise.all([
       this.db.query(
         `SELECT p.id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone, p.title,
                 p.salutation, p.phones, p.emails,
                 p.company_id, c.name AS company_name
          FROM contacts p LEFT JOIN companies c ON c.id = p.company_id
-         WHERE $1 = '' OR (p.first_name || ' ' || COALESCE(p.last_name, '')) ILIKE $2 OR p.email ILIKE $2
-            OR ($3::text IS NOT NULL AND EXISTS (SELECT 1 FROM contact_point_keys k WHERE k.contact_id = p.id AND k.kind = 'phone' AND k.key LIKE $3))
+         WHERE $1 = '' OR (p.first_name || ' ' || COALESCE(p.last_name, '')) ILIKE $2
+            OR EXISTS (SELECT 1 FROM contact_point_keys k WHERE k.contact_id = p.id AND ((k.kind = 'email' AND k.key ILIKE $2) OR ($3::text IS NOT NULL AND k.kind = 'phone' AND k.key LIKE $3)))
          ORDER BY p.created_at DESC LIMIT 8`,
         [text, like, phone],
         { tenantId }
       ),
       this.db.query(
-        `SELECT id, name, gstin, state_code FROM companies
-         WHERE $1 = '' OR name ILIKE $2 OR gstin ILIKE $2
-         ORDER BY created_at DESC LIMIT 8`,
-        [text, like],
+        `SELECT c.id, c.name, c.gstin, c.state_code, c.phone, c.email, c.phones, c.emails FROM companies c
+         WHERE $1 = '' OR c.name ILIKE $2 OR c.gstin ILIKE $2
+            OR EXISTS (SELECT 1 FROM company_point_keys k WHERE k.company_id = c.id AND ((k.kind = 'email' AND k.key ILIKE $2) OR ($3::text IS NOT NULL AND k.kind = 'phone' AND k.key LIKE $3)))
+         ORDER BY c.created_at DESC LIMIT 8`,
+        // A GSTIN has digits too: only a text that is nothing but a number is looked for among the phones.
+        [text, like, phonePattern(text)],
         { tenantId }
       ),
     ]);
@@ -267,22 +295,16 @@ export class ContactsService {
     return this.getContact(tenantId, contactId);
   }
 
-  /** People already in the CRM with the same phone or email (checked on save, as for leads in CRM-01). */
-  async getDuplicates(tenantId: string, q: { phone?: string; email?: string; phones?: string[]; emails?: string[] }, excludeId?: string) {
-    // Any of the person's numbers or emails matches any of another's (CRM-28).
-    const pn = [...new Set([q.phone, ...(q.phones ?? [])].map((p) => normalizePhone(p)).filter((n): n is string => !!n))];
-    const el = [...new Set([q.email, ...(q.emails ?? [])].map((e) => normalizeLowercase(e)).filter((e): e is string => !!e))];
-    if (!pn.length && !el.length) return [];
-    const r = await this.db.query(
-      `SELECT ${COLUMNS} FROM contacts p LEFT JOIN companies c ON c.id = p.company_id
-       WHERE p.id IN (SELECT contact_id FROM contact_point_keys WHERE kind = 'phone' AND key = ANY($1::text[])
-                      UNION SELECT contact_id FROM contact_point_keys WHERE kind = 'email' AND key = ANY($2::text[]))
-         AND ($3::uuid IS NULL OR p.id <> $3)
-       ORDER BY p.created_at DESC LIMIT 10`,
-      [pn, el, excludeId ?? null],
-      { tenantId }
-    );
-    return r.rows;
+  /**
+   * People already in the CRM with one of these phones or emails (checked on save, as for leads in CRM-01). The whole company is checked:
+   * one the person may not see comes back as hidden, with nothing but its owner.
+   */
+  async getDuplicates(tenantId: string, q: { phone?: string; email?: string; phones?: string[]; emails?: string[] }, excludeId?: string): Promise<any[]> {
+    const { ids, hidden } = await contactMatches(serviceReach(this.db, tenantId), { phones: [q.phone, ...(q.phones ?? [])], emails: [q.email, ...(q.emails ?? [])] }, excludeId);
+    const seen = ids.length
+      ? (await this.db.query(`SELECT ${COLUMNS} FROM contacts p LEFT JOIN companies c ON c.id = p.company_id WHERE p.id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], p.id)`, [ids], { tenantId })).rows
+      : [];
+    return [...seen, ...hidden.map((h) => ({ ...h, first_name: 'A contact you cannot see', last_name: null, email: null, phone: null, company_name: null }))];
   }
 
   /**
@@ -334,67 +356,141 @@ export class ContactsService {
   }
 
   /**
-   * Import people from a sheet. A "company" column links to an existing company
-   * with that name, or creates it.
+   * Import people from a sheet (CRM-08). A "company" column links to an existing company with that name, or creates it; a person linked to
+   * one gets its state, as in the form. Custom fields and required ones follow the lead import (ADM-13): text as people write it is
+   * accepted, and a row that breaks a rule is named and left out while the rest go in.
    */
-  async importContacts(
-    tenantId: string,
-    body: { rows?: { name?: string; first_name?: string; last_name?: string; email?: string; phone?: string; title?: string; company?: string }[] }
-  ) {
-    await requireCan(this.db, { tenantId }, 'contact', 'import', 'You do not have permission to import contacts');
+  async importContacts(tenantId: string, body: { rows?: ContactImportRow[]; skipDuplicates?: boolean }, userId?: string) {
+    // Older callers pass only the company: the person is then the one behind the request, and private fields need to know who that is.
+    const person = requestWho.getStore();
+    const who = { tenantId, userId: userId ?? (person?.tenantId === tenantId ? person.userId : undefined) };
+    await requireCan(this.db, who, 'contact', 'import', 'You do not have permission to import contacts');
     const rows = Array.isArray(body?.rows) ? body.rows : [];
     if (rows.length === 0) throw new BadRequestException('The file has no rows');
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');
+
+    const defs = await this.cf.defs(tenantId, 'contact');
     const errors: { row: number; message: string }[] = [];
+    type Clean = { row: number; first: string; last: string | null; company: string; title: string | null; department: string | null; source: string | null; phones: Point[]; emails: Point[]; custom: Record<string, unknown> };
+    const clean: Clean[] = [];
+    for (const [i, r] of rows.entries()) {
+      try {
+        clean.push({ row: i + 2, ...(await this.importRow(who, r, defs)) });
+      } catch (err) {
+        if (!(err instanceof BadRequestException || err instanceof ForbiddenException)) throw err;
+        errors.push({ row: i + 2, message: err.message });
+      }
+    }
+    const mayAddCompanies = (await crmLevel(this.db, who, 'company', 'add')) !== 'none';
 
     return this.db.transaction(async (client) => {
-      const companies = new Map<string, string>(
-        (await client.query(`SELECT id, lower(name) AS name FROM companies`)).rows.map((r) => [r.name as string, r.id as string])
+      const keysOf = (c: Clean) => [...phoneNorms(c.phones).map((k) => `p:${k}`), ...emailNorms(c.emails).map((k) => `e:${k}`)];
+      const nameOf = (c: Clean) => `${c.first} ${c.last ?? ''}`.trim().replace(/\s+/g, ' ').toLowerCase();
+      // Who is already here, by number, address and company: the whole company is checked, whatever the person's role shows them.
+      const known = new Map<string, Set<string>>();
+      const remember = (key: string, name: string) => known.set(key, (known.get(key) ?? new Set()).add(name));
+      const duplicates: { row: number; name: string }[] = [];
+      if (body.skipDuplicates) {
+        const here = await withCompanyWide(client, () =>
+          client.query(
+            `SELECT CASE k.kind WHEN 'phone' THEN 'p:' ELSE 'e:' END || k.key AS key, lower(p.first_name || COALESCE(' ' || p.last_name, '')) AS name
+               FROM contact_point_keys k JOIN contacts p ON p.id = k.contact_id
+              WHERE (k.kind = 'phone' AND k.key = ANY($1::text[])) OR (k.kind = 'email' AND k.key = ANY($2::text[]))
+             UNION ALL
+             SELECT 'c:' || lower(c.name), lower(p.first_name || COALESCE(' ' || p.last_name, ''))
+               FROM contacts p JOIN companies c ON c.id = p.company_id WHERE lower(c.name) = ANY($3::text[])`,
+            [clean.flatMap((c) => phoneNorms(c.phones)), clean.flatMap((c) => emailNorms(c.emails)), [...new Set(clean.map((c) => c.company.toLowerCase()).filter(Boolean))]]
+          )
+        );
+        for (const r of here.rows) remember(r.key, String(r.name).trim().replace(/\s+/g, ' '));
+      }
+
+      // The oldest company of a name is the one meant.
+      const companies = new Map<string, { id: string; state: string | null }>(
+        (await client.query(`SELECT id, lower(name) AS name, state_code FROM companies ORDER BY created_at DESC, id`)).rows.map((r) => [r.name as string, { id: r.id as string, state: r.state_code as string | null }])
       );
-      let created = 0;
-      let companiesCreated = 0;
-      for (const [i, r] of rows.entries()) {
-        let first = String(r.first_name ?? '').trim();
-        let last = String(r.last_name ?? '').trim();
-        if (!first && r.name) [first, last] = [String(r.name).trim().split(/\s+/)[0], String(r.name).trim().split(/\s+/).slice(1).join(' ')];
-        if (!first) {
-          errors.push({ row: i + 2, message: 'Name is empty' });
+      const toInsert: Clean[] = [];
+      const missing = new Map<string, string>();
+      for (const c of clean) {
+        const firm = c.company.toLowerCase();
+        const keys = keysOf(c);
+        const name = nameOf(c);
+        // The same name with one of the row's numbers or addresses. A row with neither goes by its company. People who only share an office
+        // number are different people.
+        if (body.skipDuplicates && (keys.length ? keys : firm ? [`c:${firm}`] : []).some((k) => known.get(k)?.has(name))) {
+          duplicates.push({ row: c.row, name: `${c.first} ${c.last ?? ''}`.trim() });
           continue;
         }
-        if (r.phone && !normalizePhone(String(r.phone))) {
-          errors.push({ row: i + 2, message: 'Phone is not a 10-digit number' });
-          continue;
-        }
-        let companyId: string | null = null;
-        const companyName = String(r.company ?? '').trim();
-        if (companyName) {
-          companyId = companies.get(companyName.toLowerCase()) ?? null;
-          if (!companyId) {
-            companyId = (
-              await client.query(`INSERT INTO companies (tenant_id, name) VALUES ($1, $2) RETURNING id`, [tenantId, companyName.slice(0, 200)])
-            ).rows[0].id as string;
-            companies.set(companyName.toLowerCase(), companyId);
-            companiesCreated++;
+        if (firm && !companies.has(firm)) {
+          if (!mayAddCompanies) {
+            errors.push({ row: c.row, message: `There is no company called “${c.company}”, and your role does not let you add one` });
+            continue;
           }
+          if (!missing.has(firm)) missing.set(firm, c.company);
         }
+        for (const k of firm ? [...keys, `c:${firm}`] : keys) remember(k, name);
+        toInsert.push(c);
+      }
+      errors.sort((a, b) => a.row - b.row);
+
+      if (missing.size) {
+        const added = await client.query(`INSERT INTO companies (tenant_id, name) SELECT $1, n FROM unnest($2::text[]) AS n RETURNING id, name`, [tenantId, [...missing.values()]]);
+        for (const r of added.rows) companies.set((r.name as string).toLowerCase(), { id: r.id as string, state: null });
+      }
+      if (toInsert.length) {
         await client.query(
-          `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email, phone_normalized, email_lower, title, phone)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          `INSERT INTO contacts (tenant_id, company_id, state_code, first_name, last_name, title, department, source, phones, emails, custom)
+           SELECT $1, x.company_id, x.state_code, x.first_name, x.last_name, x.title, x.department, x.source, x.phones, x.emails, x.custom
+             FROM jsonb_to_recordset($2::jsonb) AS x(company_id uuid, state_code text, first_name text, last_name text, title text, department text, source text, phones jsonb, emails jsonb, custom jsonb)`,
           [
             tenantId,
-            companyId,
-            first.slice(0, 100),
-            last || null,
-            r.email ? String(r.email).trim() : null,
-            normalizePhone(r.phone ? String(r.phone) : undefined),
-            normalizeLowercase(r.email ? String(r.email).trim() : undefined),
-            r.title ? String(r.title).trim() : null,
-            r.phone ? String(r.phone).trim() : null,
+            JSON.stringify(
+              toInsert.map((c) => {
+                const firm = c.company ? companies.get(c.company.toLowerCase()) : undefined;
+                return { company_id: firm?.id ?? null, state_code: firm?.state ?? null, first_name: c.first, last_name: c.last, title: c.title, department: c.department, source: c.source, phones: c.phones, emails: c.emails, custom: c.custom };
+              })
+            ),
           ]
         );
-        created++;
       }
-      return { created, companies_created: companiesCreated, errors };
-    }, { tenantId });
+      return { created: toInsert.length, companies_created: missing.size, errors, ...(duplicates.length ? { duplicates } : {}) };
+    }, who).then(async (res) => {
+      // A big import changes the tables a lot: refresh their statistics now, so searches and duplicate checks stay fast.
+      if (res.created >= 200) await this.db.query(`SELECT crm_analyze_people()`, [], { tenantId });
+      return res;
+    });
+  }
+
+  /** Checks one row of a sheet; what is wrong with it is said in words, for the list of rows left out. */
+  private async importRow(who: { tenantId: string; userId?: string }, r: ContactImportRow, defs: FieldDef[]) {
+    let first = cell(r?.first_name);
+    let last = cell(r?.last_name);
+    if (!first && cell(r?.name)) {
+      const parts = cell(r.name).split(/\s+/);
+      [first, last] = [parts[0], parts.slice(1).join(' ')];
+    }
+    if (!first) throw new BadRequestException('Name is empty');
+    const points = (single: unknown, more: unknown) =>
+      [single, ...(Array.isArray(more) ? (more as unknown[]) : [])].map((v) => cell(v && typeof v === 'object' ? (v as { value?: unknown }).value : v)).map((v) => (NOTHING.test(v) ? '' : v));
+    const [phones, emails] = [points(r.phone, r.phones), points(r.email, r.emails)];
+    const badPhone = phones.findIndex((p) => p && !normalizePhone(p));
+    if (badPhone === 0) throw new BadRequestException('Phone is not a 10-digit number');
+    if (badPhone > 0) throw new BadRequestException(`“${phones[badPhone].slice(0, 40)}” is not a 10-digit phone number`);
+    const badEmail = emails.find((e) => e && !EMAIL.test(e));
+    if (badEmail) throw new BadRequestException(`“${badEmail.slice(0, 60)}” is not a valid email address`);
+    // Text as people write it is accepted (labels, rupees, day-first dates); a field that must be filled is asked for, as in the form.
+    const { custom } = await this.cf.clean(who, 'contact', r.custom ?? undefined, { lenient: true, enforce: true, defs });
+    return {
+      first: cut(first, 100),
+      last: cut(last, 100) || null,
+      company: cut(cell(r.company), 200),
+      title: cut(cell(r.title), 200) || null,
+      department: cut(cell(r.department), 200) || null,
+      source: cut(cell(r.source), 50) || null,
+      // Repeats go, whatever way they are written; the first one left is the primary one.
+      phones: cleanPoints(phones, 'phone', true),
+      emails: cleanPoints(emails, 'email', true),
+      custom,
+    };
   }
 }

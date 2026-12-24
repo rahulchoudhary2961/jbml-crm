@@ -28,7 +28,6 @@ export class CompaniesController {
     return this.companies.list({ tenantId: req.tenantId, userId: req.userId }, filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 50 : 50 });
   }
 
-  /** Hand over or delete the ticked companies, or every one a filter matches (CRM-34). */
   /** One task per selected company (CRM-34), linked to it. */
   @Post('bulk-task')
   async bulkTask(@NestRequest() req: any, @Body() body: any) {
@@ -36,6 +35,7 @@ export class CompaniesController {
     return this.recordTasks.create(ctx, 'company', await recordIds(body ?? {}, (f) => this.companies.idsMatching(ctx, f)), body ?? {});
   }
 
+  /** Hand over or delete the ticked companies, or every one a filter matches (CRM-34). */
   @Post('bulk')
   async bulk(@NestRequest() req: any, @Body() body: any) {
     return this.companies.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
@@ -58,9 +58,13 @@ export class CompaniesController {
     return this.companies.createCompany(req.tenantId, body, req.userId);
   }
 
+  /** Companies that look like the one being typed. `hidden`: those the person's role does not show, only as "exists, owned by". */
   @Get('check-duplicates')
-  async checkDuplicates(@NestRequest() req: any, @Query('name') name?: string, @Query('gstin') gstin?: string) {
-    return { duplicates: await this.companies.getDuplicates(req.tenantId, { name, gstin }) };
+  async checkDuplicates(@NestRequest() req: any, @Query('name') name?: string, @Query('gstin') gstin?: string, @Query('phones') phones?: string, @Query('emails') emails?: string) {
+    // phones and emails are comma-separated: every entry of a form is checked at once.
+    const list = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20) : []);
+    const found = await this.companies.getDuplicates(req.tenantId, { name, gstin, phones: list(phones), emails: list(emails) });
+    return { duplicates: found.filter((d) => !d.hidden), hidden: found.filter((d) => d.hidden) };
   }
 
   @Get(':id/related')

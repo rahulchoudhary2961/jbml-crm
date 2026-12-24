@@ -42,7 +42,6 @@ export class ContactsController {
     return this.contacts.list({ tenantId: req.tenantId, userId: req.userId }, filters, { skip: skip ? parseInt(skip) || 0 : 0, take: take ? parseInt(take) || 50 : 50 });
   }
 
-  /** Hand over or delete the ticked people, or everyone a filter matches (CRM-34). */
   /** One task per selected contact (CRM-34), linked to it. */
   @Post('bulk-task')
   async bulkTask(@NestRequest() req: any, @Body() body: any) {
@@ -50,6 +49,7 @@ export class ContactsController {
     return this.recordTasks.create(ctx, 'contact', await recordIds(body ?? {}, (f) => this.contacts.idsMatching(ctx, f)), body ?? {});
   }
 
+  /** Hand over or delete the ticked people, or everyone a filter matches (CRM-34). */
   @Post('bulk')
   async bulk(@NestRequest() req: any, @Body() body: any) {
     return this.contacts.bulk({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
@@ -57,7 +57,7 @@ export class ContactsController {
 
   @Post('import')
   async importContacts(@NestRequest() req: any, @Body() body: any) {
-    return this.contacts.importContacts(req.tenantId, body);
+    return this.contacts.importContacts(req.tenantId, body, req.userId);
   }
 
   @Post()
@@ -83,11 +83,13 @@ export class ContactsController {
     return this.contacts.searchClients(req.tenantId, q);
   }
 
+  /** People that look like the one being typed. `hidden`: those the person's role does not show, only as "exists, owned by". */
   @Get('check-duplicates')
   async checkDuplicates(@NestRequest() req: any, @Query('phone') phone?: string, @Query('email') email?: string, @Query('phones') phones?: string, @Query('emails') emails?: string) {
     // phones and emails are comma-separated: every entry of a form is checked at once.
     const list = (v?: string) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20) : []);
-    return { duplicates: await this.contacts.getDuplicates(req.tenantId, { phone, email, phones: list(phones), emails: list(emails) }) };
+    const found = await this.contacts.getDuplicates(req.tenantId, { phone, email, phones: list(phones), emails: list(emails) });
+    return { duplicates: found.filter((d) => !d.hidden), hidden: found.filter((d) => d.hidden) };
   }
 
   @Get(':id')

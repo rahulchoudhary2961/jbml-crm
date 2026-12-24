@@ -92,4 +92,11 @@ export function printBlob(blob: Blob) {
   document.body.appendChild(frame);
 }
 
-export const publicLink = (token: string) => `${window.location.origin}/api/public/documents/${token}`;
+/**
+ * The page of a shared document (app/d), for anyone who has the link. The API builds the same address for messages (documents/public-link.ts).
+ * Links made before there was a page, /api/public/documents/…, still open the PDF itself.
+ */
+export const publicLink = (token: string) => `${window.location.origin}/d/${token}`;
+
+/** A document's name as a file name: letters of every script, digits, dots and dashes; anything else becomes "_". */
+export const fileBase = (name: string) => name.replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, '_');

@@ -1,15 +1,16 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { showDeleted } from '../common/recycle.js';
-import { CHAIN_BREAK_MS, causedBy } from '../common/request-context.js';
+import { CHAIN_BREAK_MS, causedBy, requestWho } from '../common/request-context.js';
 import { AutomationEngine, companyTime } from '../automation/engine.js';
 import { meets, type Conditions } from '../automation/conditions.js';
 import { FIELDS, defOf } from '../automation/catalogue.js';
 import { PgJobQueue, type Job } from '../automation/queue.js';
 import { istParts } from '../automation/timing.js';
-import { EXCLUDED_RULE_TYPES, MAX_MOVES, type State, type Step } from './catalogue.js';
-import { loadRecord, related, LINK, isAutoEntity, WORKFLOW_ENTITIES, type WorkflowEntity } from './records.js';
+import { canLoop, called, EXCLUDED_RULE_TYPES, innerSteps, loopOver, MAX_MOVES, type State, type Step } from './catalogue.js';
+import { nextTaskNumber } from '../tasks/task-number.js';
+import { loadRecord, related, LINK, isAutoEntity, isWorkflowEntity, RECORD_TABLE, type WorkflowEntity } from './records.js';
 import { fillValue, peopleValue, offsetFrom, type WorkflowScope } from './values.js';
 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -26,6 +27,36 @@ const defOfStep = (step: Record<string, any>, stepsSnapshot: unknown): Step => (
 const short = (s: unknown, n = 1000) => String(s as string).slice(0, n);
 /** How many records one loop block goes through. */
 const LOOP_MAX = 100;
+/** How long one loop may take. Every job is on a lease (queue.ts): one still at work when it runs out would be taken for lost. */
+const LOOP_MS = 120_000;
+
+/** What an acting block did. */
+type Done = { status: 'done' | 'failed' | 'skipped' | 'stopped'; message?: string; error?: string; result?: Record<string, unknown>; who?: string | null };
+/** What a loop did with one record, block by block. */
+export type Round = { id: string; blocks: { type: string; name: string; status: Done['status']; said: string }[] };
+/** Kept on a loop's step as its result, record by record, so the history can tell each one's story, also after a restart part-way. */
+export type LoopResult = { entity: WorkflowEntity; rounds: Round[] };
+
+/** People who are no longer here, in words. */
+const gone = (names: string[]) => (names.length === 1 ? `${names[0]} is no longer an active member of this company` : `${names[0]} and ${names.length - 1} more are no longer active members of this company`);
+
+/** A loop in one sentence: how many records it ran on, which it could not do and why, and what it left out. */
+function loopSays(rounds: Round[], more: boolean, left: number, stopped: boolean): Done {
+  const count = (r: Round) => r.blocks.filter((b) => b.status === 'done').length;
+  const why = (list: Round[]) => list[0].blocks.find((b) => b.status !== 'done')?.said ?? '';
+  const many = (n: number) => `${n} ${n === 1 ? 'record' : 'records'}`;
+  const partly = rounds.filter((r) => count(r) > 0 && count(r) < r.blocks.length);
+  const none = rounds.filter((r) => !count(r));
+  const ran = rounds.length - none.length;
+  const say = [`Ran it on ${many(ran)}${partly.length ? `, ${ran === 1 ? 'only partly' : `${partly.length} of them only partly`} (${why(partly)})` : ''}`];
+  if (none.length) say.push(`${none.length} could not be done (${why(none)})`);
+  if (left) say.push(stopped ? `stopped before the other ${left}` : `there was no time for the other ${left}`);
+  if (more) say.push(`more than ${LOOP_MAX} matched, so the rest were left out`);
+  if (stopped) return { status: 'stopped', message: say.join('; ') };
+  if (!none.length || ran) return { status: 'done', message: say.join('; ') };
+  if (none.some((r) => r.blocks.some((b) => b.status === 'failed'))) return { status: 'failed', error: `None of the ${many(none.length)} could be done: ${why(none)}` };
+  return { status: 'skipped', message: `Nothing was done on the ${many(none.length)}: ${why(none)}` };
+}
 
 /**
  * The workflow run engine (CRM-46). A run is a sequential walk over its definition's steps, frozen at the moment the run
@@ -50,6 +81,8 @@ const LOOP_MAX = 100;
  */
 @Injectable()
 export class WorkflowEngine {
+  private loopMs = LOOP_MS;
+
   constructor(private db: DatabaseService, private automation: AutomationEngine, private queue: PgJobQueue) {
     automation.register('workflow.event', (job, now) => this.onEvent(job, now));
     automation.register('workflow.step', (job, now) => this.onStep(job, now));
@@ -292,14 +325,14 @@ export class WorkflowEngine {
   }
 
   /** The person a block acts as: its own "on behalf of", else the workflow's, else the record's owner, else who started the run. */
-  private async who(c: Q, tenantId: string, scope: WorkflowScope, runAsSetting: unknown, workflowRunAs: string | null, record: Record<string, any>, actorId: string | null): Promise<{ id: string } | { error: string }> {
+  private async who(c: Q, tenantId: string, scope: WorkflowScope, runAsSetting: unknown, workflowRunAs: string | null, record: Record<string, any>, actorId: string | null): Promise<{ id: string; name: string } | { error: string }> {
     let id: string | null = null;
     if (runAsSetting) id = peopleValue(Array.isArray(runAsSetting) ? runAsSetting : [runAsSetting], scope, actorId ?? '')[0] ?? null;
     id = id ?? workflowRunAs ?? record.owner_id ?? actorId ?? null;
     if (!id) return { error: 'Nobody to act as: choose a person, or give the record an owner' };
     const m = (await c.query(`SELECT COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = $1`, [id])).rows[0];
-    if (!m || m.status !== 'active') return { error: `${m?.name ?? 'That person'} is no longer an active member of this company` };
-    return { id };
+    if (!m || m.status !== 'active') return { error: gone([m?.name ?? 'That person']) };
+    return { id, name: m.name };
   }
 
   // ---- advancing a run ---------------------------------------------------------------------------------------------------------
@@ -407,9 +440,9 @@ export class WorkflowEngine {
         const isActive = (id: string) => active.some((m) => m.id === id && m.status === 'active');
         // "Any one" can go on without someone who left; "every" and "in turn" never could, so the run says so now.
         const asked = mode === 'any' ? approvers.filter(isActive) : approvers;
-        const gone = asked.find((id) => !isActive(id));
-        if (!asked.length || gone) {
-          const reason = `${active.find((m) => m.id === (gone ?? approvers[0]))?.name ?? 'An approver'} is no longer an active member of this company`;
+        const left = asked.find((id) => !isActive(id));
+        if (!asked.length || left) {
+          const reason = gone([active.find((m) => m.id === (left ?? approvers[0]))?.name ?? 'An approver']);
           await finishStep('failed', null, reason);
           await this.failRun(c, runId, reason, now);
           return false;
@@ -462,7 +495,9 @@ export class WorkflowEngine {
       const s = claimed.s;
       const def = defOfStep(s, s.steps_snapshot);
       const out = await causedBy.run({ chain: s.chain, by: s.workflow_id }, () =>
-        this.runAction(tenantId, s.entity as WorkflowEntity, s.record_id, def, { ...s.variables }, s.actor_id, s.run_as, s.run_id, now));
+        def.type === 'loop'
+          ? this.runLoop(tenantId, s.entity as WorkflowEntity, s.record_id, def, { ...s.variables }, s.actor_id, s.run_as, stepId, now)
+          : this.runAction(tenantId, s.entity as WorkflowEntity, s.record_id, def, { ...s.variables }, s.actor_id, s.run_as, now));
       await this.tx(tenantId, async (c) => {
         await this.lockRun(c, s.run_id);
         await c.query(`UPDATE workflow_run_steps SET status = $2, message = $3, error = $4, result = $5, run_as = $6, finished_at = $7 WHERE id = $1`,
@@ -480,8 +515,7 @@ export class WorkflowEngine {
   /** What an acting block does. Reuses AutomationExecutors for lead/deal/quote/invoice where that fits ('rule' blocks, and
    * set_field there, which needs the phase 7 catalogue's field validation); contacts and companies, which have no automation
    * catalogue of their own, go through their services directly. */
-  private async runAction(tenantId: string, entity: WorkflowEntity, recordId: string, def: Step, variables: Record<string, unknown>, actorId: string | null, workflowRunAs: string | null, runId: string, now: Date) {
-    type Done = { status: 'done' | 'failed' | 'skipped'; message?: string; error?: string; result?: Record<string, unknown>; who?: string | null };
+  private async runAction(tenantId: string, entity: WorkflowEntity, recordId: string, def: Step, variables: Record<string, unknown>, actorId: string | null, workflowRunAs: string | null, now: Date): Promise<Done> {
     const exec = this.automation.exec;
     return this.tx(tenantId, async (c) => {
       const rec = await loadRecord(c, entity, recordId);
@@ -508,10 +542,15 @@ export class WorkflowEngine {
           if (!to.length) return { status: 'failed', error: 'Choose who to tell', who } as Done;
           const text = String(fillValue(def.settings.text ?? '', scope) ?? '').trim().slice(0, 1000);
           if (!text) return { status: 'failed', error: 'Write the message', who } as Done;
+          const members = (await c.query(`SELECT id, COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = ANY($1::uuid[])`, [to])).rows;
+          const here = to.filter((id) => members.some((m) => m.id === id && m.status === 'active'));
+          const left = to.filter((id) => !here.includes(id)).map((id) => (members.find((m) => m.id === id)?.name as string | undefined) ?? 'Someone chosen');
+          // Someone who left cannot be told. That does not hold up the blocks after this one, but it is said.
+          if (!here.length) return { status: 'skipped', message: `Nobody was told: ${gone(left)}`, who } as Done;
           // No userId here (matching r_notify in executors.ts): the notice comes from no one, so it is never filtered
           // out when it is sent to the same person the block acts as.
-          await exec.notifications.notify({ tenantId }, to, { type: 'automation', title: text, link: LINK(entity, recordId) });
-          return { status: 'done', message: `Told ${to.length} ${to.length === 1 ? 'person' : 'people'}`, who } as Done;
+          await exec.notifications.notify({ tenantId }, here, { type: 'automation', title: text, link: LINK(entity, recordId) });
+          return { status: 'done', message: `Told ${here.length} ${here.length === 1 ? 'person' : 'people'}${left.length ? `; ${gone(left)}` : ''}`, who } as Done;
         }
 
         if (def.type === 'task') {
@@ -545,50 +584,81 @@ export class WorkflowEngine {
             patch[k] = v === '' ? null : v;
           }
           if (!Object.keys(patch).length) return { status: 'failed', error: 'Choose at least one field', who } as Done;
-          if (entity === 'contact') await exec.contacts.updateContact(tenantId, recordId, patch as any, who);
-          else await exec.companies.updateCompany(tenantId, recordId, patch as any, who);
-          return { status: 'done', message: 'Updated the record', who } as Done;
-        }
-
-        if (def.type === 'loop') {
-          const src = String(def.settings.source_entity ?? entity) as WorkflowEntity;
-          const field = String(def.settings.field ?? '');
-          const value = fillValue(def.settings.value, scope);
-          if (!(WORKFLOW_ENTITIES as readonly string[]).includes(src)) return { status: 'failed', error: 'Choose which records to loop over', who } as Done;
-          const table = src === 'lead' ? 'leads' : src === 'deal' ? 'deals' : src === 'contact' ? 'contacts' : src === 'company' ? 'companies' : 'invoices';
-          // The field is a column name in the query, so only the catalogue's own names are let through (CRM-46).
-          const custom = /^custom\.(cf_[0-9a-f]{10})$/.exec(field)?.[1];
-          if (!custom && !FIELDS[src].some((f) => f.key === field)) return { status: 'failed', error: 'Choose a field to match', who } as Done;
-          const only = table === 'invoices' ? ` AND invoice_type = '${src}'` : '';
-          const live = table === 'leads' || table === 'deals' || table === 'invoices' ? ' AND deleted_at IS NULL' : '';
-          const rows = (await c.query(`SELECT * FROM ${table} WHERE ${custom ? `custom->>'${custom}'` : `${field}::text`} = $1${only}${live} ORDER BY created_at, id LIMIT ${LOOP_MAX + 1}`, [value === null || value === undefined ? null : String(value)])).rows;
-          let n = 0;
-          const problems: string[] = [];
-          for (const r of rows.slice(0, LOOP_MAX)) {
-            let problem = '';
-            for (const inner of (def.settings.steps ?? []) as Step[]) {
-              if (!['task', 'notification', 'set_field'].includes(inner.type)) continue;
-              const one = await this.runAction(tenantId, src, r.id, inner, variables, actorId, workflowRunAs, runId, now).catch((err): Done => ({ status: 'failed', error: err instanceof Error ? err.message : String(err) }));
-              if (one.status === 'failed') problem ||= one.error ?? 'It could not run';
-            }
-            if (problem) problems.push(problem);
-            else n++;
-          }
-          // One record's trouble does not hold up the others, but it is said.
-          const said = [`Ran it on ${n} ${n === 1 ? 'record' : 'records'}`];
-          if (problems.length) said.push(`${problems.length} could not be done (${problems[0]})`);
-          if (rows.length > LOOP_MAX) said.push(`more than ${LOOP_MAX} matched, so the rest were left out`);
-          if (problems.length && !n) return { status: 'failed', error: `None of the ${problems.length} ${problems.length === 1 ? 'record' : 'records'} could be done: ${problems[0]}`, who } as Done;
-          return { status: 'done', message: said.join('; '), who } as Done;
+          // As the person, so their role and the record's history count here as they do for the other kinds.
+          await requestWho.run({ tenantId, userId: who }, async () => {
+            if (entity === 'contact') await exec.contacts.updateContact(tenantId, recordId, patch as any, who);
+            else await exec.companies.updateCompany(tenantId, recordId, patch as any, who);
+          });
+          const names = new Map((await c.query(`SELECT code, label FROM custom_fields WHERE code = ANY($1::text[])`, [Object.keys(filled).filter((k) => k.startsWith('custom.')).map((k) => k.slice(7))])).rows.map((r) => [`custom.${r.code}`, r.label as string]));
+          return { status: 'done', message: `Changed ${Object.keys(filled).map((k) => FIELDS[entity].find((f) => f.key === k)?.label ?? names.get(k) ?? k).join(', ')}`, who } as Done;
         }
 
         if (def.type === 'wait') return { status: 'done', message: 'Waited', who } as Done;
 
         return { status: 'failed', error: 'This block cannot run yet', who } as Done;
       } catch (err) {
-        return { status: 'failed', error: err instanceof Error ? err.message : String(err), who } as Done;
+        const error = err instanceof Error ? err.message : String(err);
+        // "Your role does not let you" is about the person the block acts as, not whoever reads the history.
+        return { status: 'failed', error: err instanceof ForbiddenException ? `Acting as ${whoRes.name}: ${error}` : error, who } as Done;
       }
     });
+  }
+
+  /**
+   * A loop: its blocks, in order, on every record whose field equals the value. The records are chosen before the first block runs, so what a
+   * block changes neither adds nor drops one. A block that cannot run on a record holds up neither the blocks after it nor the other records;
+   * what each record got is kept as it goes, on the loop's own step.
+   */
+  private async runLoop(tenantId: string, entity: WorkflowEntity, recordId: string, def: Step, variables: Record<string, unknown>, actorId: string | null, workflowRunAs: string | null, stepId: string, now: Date): Promise<Done> {
+    try {
+      const found = await this.tx(tenantId, async (c) => {
+        const rec = await loadRecord(c, entity, recordId);
+        if (!rec) return { error: 'The record was not found (deleted?)' };
+        const over = loopOver(def, entity);
+        if (!isWorkflowEntity(over)) return { error: 'Choose which records to loop over' };
+        // The field is a column name in the query, so only the catalogue's own names are let through (CRM-46).
+        const field = String(def.settings.field ?? '');
+        const custom = /^custom\.(cf_[0-9a-f]{10})$/.exec(field)?.[1];
+        if (!custom && !FIELDS[over].some((f) => f.key === field)) return { error: 'Choose a field to match' };
+        const given = fillValue(def.settings.value, await this.scope(c, entity, rec, { variables, actor_id: actorId }, now));
+        const value = given === null || given === undefined ? '' : String(given as string).trim();
+        if (!value) return { over, ids: [] as string[], blank: true };
+        const only = RECORD_TABLE[over] === 'invoices' ? ` AND invoice_type = '${over}'` : '';
+        // Capitals and spaces around it make no difference, as in a condition.
+        const rows = (await c.query(
+          `SELECT id FROM ${RECORD_TABLE[over]} WHERE lower(btrim(${custom ? `custom->>'${custom}'` : `${field}::text`})) = lower($1) AND deleted_at IS NULL${only} ORDER BY created_at, id LIMIT ${LOOP_MAX + 1}`, [value]
+        )).rows;
+        return { over, ids: rows.map((r) => r.id as string), blank: false };
+      });
+      if ('error' in found) return { status: 'failed', error: found.error };
+      const { over, ids } = found;
+      const inner = innerSteps(def);
+      if (!inner.length) return { status: 'done', message: 'There is no block inside the loop, so nothing was done' };
+      if (found.blank) return { status: 'done', message: 'Ran it on 0 records: there was nothing to match, the value is empty on this record' };
+
+      const todo = ids.slice(0, LOOP_MAX);
+      const result: LoopResult = { entity: over, rounds: [] };
+      const started = Date.now();
+      let active = true;
+      for (const id of todo) {
+        if (!active || Date.now() - started > this.loopMs) break;
+        const blocks: Round['blocks'] = [];
+        for (const x of inner) {
+          const one: Done = canLoop(x.type)
+            ? await this.runAction(tenantId, over, id, { ...x, settings: x.settings ?? {} }, variables, actorId, workflowRunAs, now).catch((err) => ({ status: 'failed', error: err instanceof Error ? err.message : String(err) }))
+            : { status: 'failed', error: `${called(x)} cannot run inside a loop` };
+          blocks.push({ type: x.type, name: short(x.name ?? '', 200), status: one.status, said: short(one.error ?? one.message ?? '', 300) });
+        }
+        result.rounds.push({ id, blocks });
+        // Kept as it goes: if the server stops here, the history still says which records were done. A run stopped meanwhile ends the loop.
+        const run = await this.db.query(`UPDATE workflow_run_steps s SET result = $2 FROM workflow_runs r WHERE s.id = $1 AND r.id = s.run_id RETURNING r.status`, [stepId, JSON.stringify(result)], sys(tenantId));
+        active = run.rows[0]?.status === 'active';
+      }
+      const left = todo.length - result.rounds.length;
+      return { ...loopSays(result.rounds, ids.length > LOOP_MAX, left, !active && left > 0), result };
+    } catch (err) {
+      return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /** What to call a record on screen, for people who may not open it. */
@@ -605,9 +675,9 @@ export class WorkflowEngine {
     const name = recordName(rec);
     const task = (await c.query(
       `INSERT INTO tasks (tenant_id, number, title, description, status, responsible_id, created_by, deadline, related_type, related_id, board_position)
-       SELECT $1, COALESCE((SELECT max(number) FROM tasks WHERE tenant_id = $1), 0) + 1, $2, $3, 'new', $4, $5, NULL, $6, $7, extract(epoch FROM clock_timestamp()) RETURNING id`,
+       SELECT $1, $8::int, $2, $3, 'new', $4, $5, NULL, $6, $7, extract(epoch FROM clock_timestamp()) RETURNING id`,
       [tenantId, `Approve: ${s.workflow_name}`, `Approval needed for the ${s.entity} "${name}". Approve or reject it on the Tasks page, under "Waiting for your approval".`,
-        approverId, s.run_as ?? approverId, s.entity === 'quote' ? 'invoice' : s.entity, s.record_id]
+        approverId, s.run_as ?? approverId, s.entity === 'quote' ? 'invoice' : s.entity, s.record_id, await nextTaskNumber(c, tenantId)]
     )).rows[0];
     await c.query(`UPDATE workflow_approvals SET task_id = $3 WHERE run_step_id = $1 AND approver_id = $2`, [stepId, approverId, task.id]);
   }
@@ -669,7 +739,7 @@ export class WorkflowEngine {
         const next = all.find((x) => x.status === 'pending')!;
         const m = (await c.query(`SELECT COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = $1`, [next.approver_id])).rows[0];
         if (m?.status !== 'active') {
-          const reason = `${m?.name ?? 'The next approver'} is no longer an active member of this company`;
+          const reason = gone([m?.name ?? 'The next approver']);
           await c.query(`UPDATE workflow_run_steps SET status = 'failed', error = $2, finished_at = $3 WHERE id = $1`, [step.id, reason, now.toISOString()]);
           await this.failRun(c, step.run_id, reason, now);
           return null;

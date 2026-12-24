@@ -4,12 +4,12 @@ import { DatabaseService } from '../database/database.service.js';
 import { GST_STATES, documentTotals, gstSplit, lineAmounts } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, canEditSql, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, requireCan, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
+import { CF_CODE } from '../common/list-sql.js';
 import { DEADLINE, DEADLINE_BUCKETS, cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
-
-export const INVOICE_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'rejected', 'paid', 'overdue', 'cancelled'] as const;
+import { checkMove, cleanStatus, hasInvoice, lockDocument, outcomeOf, type DocumentKind } from './status-rules.js';
 
 const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
   i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
@@ -24,6 +24,10 @@ function cleanDate(v: unknown, what: string): string | null {
   if (v === null || v === undefined || v === '') return null;
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new BadRequestException(`${what} must look like 2026-12-31`);
   return v;
+}
+/** A last day before the document's own date is a slip of the hand. */
+function checkLastDay(kind: DocumentKind, date: string, last: string | null) {
+  if (last && last < date) throw new BadRequestException(kind === 'quote' ? 'The “valid until” date is before the quote date' : 'The due date is before the invoice date');
 }
 function cleanState(v: unknown): string | null {
   if (v === null || v === undefined || v === '') return null;
@@ -41,7 +45,8 @@ export interface NewInvoice {
   from_deal?: boolean;
   invoice_type: 'quote' | 'invoice';
   invoice_date?: string;
-  due_date?: string;
+  /** An invoice's due date or a quote's "valid until". Left out, a quote gets the company's usual validity; null or empty means no date. */
+  due_date?: string | null;
   place_of_supply?: string;
   notes?: string;
   terms_conditions?: string;
@@ -93,7 +98,8 @@ export class InvoicesService {
 
   /**
    * The quote or invoice list (CRM-34): one filtered, sorted page with the real total, how many exist before filters, and, for invoices,
-   * the money figures above the list (outstanding, overdue, paid this month, billed), which cover every invoice the person may see.
+   * the money figures above the list (outstanding, overdue, paid this month, billed). The figures follow the list's filters, custom fields
+   * included, all but the stage and the deadline column: they show how the money stands across the stages.
    */
   async list(ctx: { tenantId: string; userId: string }, raw: Record<string, unknown>, paging: { skip?: number; take?: number ; max?: number } = {}) {
     const typeText = typeof raw?.type === 'string' ? raw.type : 'invoice';
@@ -114,6 +120,8 @@ export class InvoicesService {
     const all = (await this.db.query(`SELECT count(*)::int AS n FROM invoices WHERE invoice_type = $1`, [q.type], ctx)).rows[0].n as number;
     let stats: Record<string, number> | null = null;
     if (q.type === 'invoice') {
+      const sp: unknown[] = [];
+      const within = invoiceWhere({ ...q, status: undefined, stage: undefined, bucket: undefined }, sp, defs);
       stats = (
         await this.db.query(
           `SELECT COALESCE(sum(i.total_in_paise - i.paid_amount_in_paise) FILTER (WHERE i.payment_status <> 'paid' AND i.total_in_paise > i.paid_amount_in_paise), 0)::bigint AS outstanding,
@@ -124,8 +132,8 @@ export class InvoicesService {
                   (count(*) FILTER (WHERE i.payment_status = 'paid' AND date_trunc('month', lp.last_paid AT TIME ZONE 'Asia/Kolkata') = date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')))::int AS paid_month_count,
                   COALESCE(sum(i.total_in_paise), 0)::bigint AS billed, count(*)::int AS billed_count
              FROM invoices i LEFT JOIN LATERAL (SELECT MAX(p.paid_at) AS last_paid FROM invoice_payments p WHERE p.invoice_id = i.id AND i.payment_status = 'paid') lp ON true
-            WHERE i.invoice_type = 'invoice' AND i.status <> 'cancelled'`,
-          [],
+            WHERE ${within} AND i.status <> 'cancelled'`,
+          sp,
           ctx
         )
       ).rows[0];
@@ -200,31 +208,22 @@ export class InvoicesService {
   }
 
   /**
-   * Moves a document to a stage (CRM-39), from the board or the list. The stage sets the status through the database's trigger; the rules
-   * the status flow has still hold: a cancelled invoice keeps its number and stays cancelled, a paid invoice stays paid, an invoice becomes
-   * paid only by recording its payments and is cancelled only while it has none, and a quote that already has an invoice stays accepted.
+   * Moves a document to a stage (CRM-39), from the board, the list, the editor, a rule or a workflow. The stage sets the status through the
+   * database's trigger; checkMove holds the rules, the same ones as for setting the status by name.
    */
   async moveToStage(ctx: { tenantId: string; userId: string }, invoiceId: string, stageId: unknown) {
     if (typeof stageId !== 'string' || !/^[0-9a-f-]{36}$/i.test(stageId)) throw new BadRequestException('Choose a stage');
     await this.db.transaction(async (client) => {
-      const inv = (await client.query(`SELECT id, status, stage_id, invoice_type, payment_status, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId])).rows[0];
-      if (!inv) await refuseEdit(client, 'invoices', invoiceId, inv?.invoice_type === 'quote' ? 'quote' : 'invoice');
-      const st = (await client.query(`SELECT id, name, kind, semantic, status FROM document_stages WHERE id = $1`, [stageId])).rows[0];
-      if (!st || st.kind !== inv.invoice_type) throw new BadRequestException(`That is not a ${inv.invoice_type} stage`);
-      if (inv.stage_id === st.id) return;
-      if (inv.invoice_type === 'invoice') {
-        if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled. Its number stays used, so it cannot be moved');
-        if (inv.status === 'paid' || inv.payment_status === 'paid') throw new BadRequestException('A paid invoice stays paid');
-        if (st.semantic === 'won') throw new BadRequestException('An invoice becomes paid when its payments are recorded. Record the payment instead');
-        if (st.semantic === 'lost' && Number(inv.paid_amount_in_paise) > 0) throw new BadRequestException('An invoice with payments cannot be cancelled');
-      } else if (inv.status === 'accepted' && st.semantic !== 'won') {
-        const has = await client.query(`SELECT 1 FROM invoices WHERE source_quote_id = $1 AND status <> 'cancelled'`, [invoiceId]);
-        if (has.rows.length) throw new BadRequestException('This quote already has an invoice, so it stays accepted');
-      }
-      const before = (await client.query(`SELECT name FROM document_stages WHERE id = $1`, [inv.stage_id])).rows[0]?.name as string | undefined;
+      const doc = await lockDocument(client, invoiceId);
+      if (!doc) throw new NotFoundException('Quote or invoice not found');
+      const st = (await client.query(`SELECT id, name, kind, semantic FROM document_stages WHERE id = $1`, [stageId])).rows[0];
+      if (!st || st.kind !== doc.invoice_type) throw new BadRequestException(`That is not ${doc.invoice_type === 'quote' ? 'a quote' : 'an invoice'} stage`);
+      if (doc.stage_id === st.id) return;
+      await checkMove(client, doc, st.semantic);
+      const before = (await client.query(`SELECT name FROM document_stages WHERE id = $1`, [doc.stage_id])).rows[0]?.name as string | undefined;
       const r = await client.query(`UPDATE invoices SET stage_id = $2, updated_at = now() WHERE id = $1 RETURNING status`, [invoiceId, st.id]);
       // A move between stages that stand for the same status leaves no status line in the history; write the stage line.
-      if (r.rows[0].status === inv.status) {
+      if (r.rows[0].status === doc.status) {
         await client.query(
           `INSERT INTO crm_history (tenant_id, invoice_id, kind, field, old_value, new_value, user_id) VALUES ($1, $2, 'status_change', 'Stage', $3, $4, $5)`,
           [ctx.tenantId, invoiceId, before ?? null, st.name, ctx.userId]
@@ -237,6 +236,10 @@ export class InvoicesService {
   async idsMatching(ctx: { tenantId: string; userId: string }, filter: Record<string, unknown>): Promise<string[]> {
     const typeText = typeof filter?.type === 'string' ? filter.type : 'invoice';
     const defs = (await this.cf.defs(ctx.tenantId, typeText === 'quote' ? 'quote' : 'invoice')).filter((d) => canSee(d, ctx.userId));
+    // A list skips a filter on a field that is gone (an old saved view still opens), but a change to many must never reach more than was asked for.
+    if (Object.entries(filter ?? {}).some(([k, v]) => CF_CODE.test(k) && v && !defs.some((d) => d.code === k))) {
+      throw new BadRequestException('One of the filters is on a field that no longer exists. Clear the filters and choose the records again');
+    }
     const params: unknown[] = [];
     const r = await this.db.query(`SELECT i.id FROM invoices i WHERE ${invoiceWhere(cleanInvoiceQuery(filter, defs), params, defs)} LIMIT 5001`, params, ctx);
     return r.rows.map((x) => x.id as string);
@@ -300,12 +303,19 @@ export class InvoicesService {
     return asSystem(() => this.getInvoice(tenantId, id));
   }
 
+  /** The last day a quote of this date is valid by the company's setting (CRM-39), or null when the company has none. */
+  private async usualValidity(client: PoolClient, tenantId: string, quoteDate: string): Promise<string | null> {
+    const r = await client.query(`SELECT to_char($2::date + quote_valid_days, 'YYYY-MM-DD') AS day FROM crm_settings WHERE tenant_id = $1`, [tenantId, quoteDate]);
+    return (r.rows[0]?.day as string | null | undefined) ?? null;
+  }
+
   /** Creates a numbered quote or invoice inside the caller's transaction and returns its id. */
   private async insertInvoice(client: PoolClient, tenantId: string, data: NewInvoice, userId?: string): Promise<string> {
     if (!['quote', 'invoice'].includes(data?.invoice_type)) throw new BadRequestException('invoice_type must be quote or invoice');
     const invoiceDate = cleanDate(data.invoice_date, 'Invoice date') ?? this.todayInIST();
-    const dueDate = cleanDate(data.due_date, 'Due date');
-    if (dueDate && dueDate < invoiceDate) throw new BadRequestException('The due date is before the invoice date');
+    // A quote made without the date is valid for as long as the company's CRM settings say; a date given, or left empty on purpose, stays.
+    const dueDate = data.invoice_type === 'quote' && data.due_date === undefined ? await this.usualValidity(client, tenantId, invoiceDate) : cleanDate(data.due_date, 'Due date');
+    checkLastDay(data.invoice_type, invoiceDate, dueDate);
     const financialYear = this.getCurrentFinancialYear();
     await requireCan(this.db, { tenantId, userId }, data.invoice_type, 'add');
 
@@ -385,8 +395,8 @@ export class InvoicesService {
   }
 
   private async editable(client: PoolClient, invoiceId: string) {
-    const inv = (await client.query(`SELECT id, status, invoice_type, paid_amount_in_paise FROM invoices WHERE id = $1 FOR UPDATE`, [invoiceId])).rows[0];
-    if (!inv) await refuseEdit(client, 'invoices', invoiceId, 'invoice');
+    const inv = await lockDocument(client, invoiceId);
+    if (!inv) throw new NotFoundException('Quote or invoice not found');
     if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled');
     if (inv.invoice_type === 'invoice' && Number(inv.paid_amount_in_paise) > 0) {
       throw new BadRequestException('An invoice with payments cannot be changed');
@@ -400,7 +410,7 @@ export class InvoicesService {
     const unknown = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     await this.db.transaction(async (client) => {
-      await this.editable(client, invoiceId);
+      const inv = await this.editable(client, invoiceId);
       const sets: string[] = [];
       const values: unknown[] = [invoiceId];
       const set = (col: string, v: unknown) => sets.push(`${col} = $${values.push(v)}`);
@@ -419,8 +429,16 @@ export class InvoicesService {
         const r = await this.cf.clean({ tenantId, userId }, cur.invoice_type, body.custom, { existing: cur.custom, enforce: true, q: client });
         set('custom', JSON.stringify(r.custom));
       }
-      if (body.invoice_date !== undefined) set('invoice_date', cleanDate(body.invoice_date, 'Invoice date') ?? this.todayInIST());
-      if (body.due_date !== undefined) set('due_date', cleanDate(body.due_date, 'Due date'));
+      const date = body.invoice_date !== undefined ? (cleanDate(body.invoice_date, 'Invoice date') ?? this.todayInIST()) : inv.invoice_date;
+      if (body.invoice_date !== undefined) set('invoice_date', date);
+      if (body.due_date !== undefined) {
+        const last = cleanDate(body.due_date, 'Due date');
+        checkLastDay(inv.invoice_type, date, last);
+        set('due_date', last);
+      } else if (date !== inv.invoice_date && inv.invoice_type === 'quote' && inv.status === 'draft' && inv.due_date && inv.due_date === (await this.usualValidity(client, tenantId, inv.invoice_date))) {
+        // A draft still on the company's usual validity counts it from its new date (CRM-39); any other date was chosen, and stays.
+        set('due_date', await this.usualValidity(client, tenantId, date));
+      }
       if (body.place_of_supply !== undefined) set('place_of_supply', cleanState(body.place_of_supply));
       if (body.notes !== undefined) set('notes', typeof body.notes === 'string' ? body.notes.trim() || null : null);
       if (body.terms_conditions !== undefined) set('terms_conditions', typeof body.terms_conditions === 'string' ? body.terms_conditions.trim() || null : null);
@@ -561,33 +579,39 @@ export class InvoicesService {
     };
   }
 
-  async updateInvoiceStatus(tenantId: string, invoiceId: string, status: string) {
-    if (!INVOICE_STATUSES.includes(status as (typeof INVOICE_STATUSES)[number])) {
-      throw new BadRequestException(`Status must be one of: ${INVOICE_STATUSES.join(', ')}`);
-    }
-    const result = await this.db.query(
-      `UPDATE invoices SET status = $1::text, sent_at = CASE WHEN $1::text = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END,
-              updated_at = now()
-       WHERE id = $2 RETURNING id, invoice_number, status, payment_status`,
-      [status, invoiceId],
-      { tenantId }
-    );
-    return result.rows[0] || null;
+  /**
+   * Sets a document's status by name: "Mark as sent" and "Customer said no" in the editor, cancelling, and older API callers. The rules are
+   * the ones for choosing the stage that stands for it (CRM-39), so both ways give the same answer. The stage follows through the database's
+   * trigger, and with it the timeline and automation. Null when this person has no such document.
+   */
+  async updateInvoiceStatus(tenantId: string, invoiceId: string, status: string, userId?: string) {
+    return this.db.transaction(async (client) => {
+      const doc = await lockDocument(client, invoiceId);
+      if (!doc) return null;
+      const next = cleanStatus(doc.invoice_type, status);
+      if (next !== doc.status) {
+        await checkMove(client, doc, outcomeOf(next));
+        await client.query(
+          `UPDATE invoices SET status = $2::text, sent_at = CASE WHEN $2::text = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END, updated_at = now() WHERE id = $1`,
+          [invoiceId, next]
+        );
+      }
+      return (await client.query(`SELECT id, invoice_number, status, payment_status FROM invoices WHERE id = $1`, [invoiceId])).rows[0] as { id: string; invoice_number: string; status: string; payment_status: string };
+    }, { tenantId, userId });
   }
 
   /**
-   * Quote -> invoice: copies the customer and lines into a new numbered invoice.
+   * Quote -> invoice: copies the customer and lines into a new numbered invoice. The quote's "valid until" is not the invoice's due date, so it is not copied.
    * One transaction with the quote row locked, so two clicks can't make two invoices.
    */
   async convertQuote(tenantId: string, quoteId: string, userId?: string) {
     const newId = await this.db.transaction(async (client) => {
-      const quote = (await client.query(`SELECT * FROM invoices WHERE id = $1 FOR UPDATE`, [quoteId])).rows[0];
-      if (!quote) throw new NotFoundException('Quote not found');
+      if (!(await lockDocument(client, quoteId))) throw new NotFoundException('Quote not found');
+      const quote = (await client.query(`SELECT * FROM invoices WHERE id = $1`, [quoteId])).rows[0];
       if (quote.invoice_type !== 'quote') throw new BadRequestException('Only a quote can be turned into an invoice');
       const lines = (await client.query(`SELECT count(*)::int AS n FROM invoice_line_items WHERE invoice_id = $1`, [quoteId])).rows[0].n;
       if (!lines) throw new BadRequestException('Add items to the quote first');
-      const existing = await client.query(`SELECT 1 FROM invoices WHERE source_quote_id = $1 AND status <> 'cancelled'`, [quoteId]);
-      if (existing.rows.length) throw new BadRequestException('This quote already has an invoice');
+      if (await hasInvoice(client, quoteId)) throw new BadRequestException('This quote already has an invoice');
 
       const carried = await this.cf.copy({ tenantId, userId }, 'quote', 'invoice', quote.custom ?? {}, { q: client });
       const id = await this.insertInvoice(client, tenantId, {
@@ -628,7 +652,8 @@ export class InvoicesService {
       return { deleted: true };
     }
     if (Number(inv.paid_amount_in_paise) > 0) throw new BadRequestException('An invoice with payments cannot be cancelled');
-    await this.db.query(`UPDATE invoices SET status = 'cancelled', updated_at = now() WHERE id = $1`, [invoiceId], { tenantId });
+    // The same rules as choosing "Cancelled" for it, and a clear no when the person can see the invoice but not change it.
+    await this.updateInvoiceStatus(tenantId, invoiceId, 'cancelled', userId);
     return { cancelled: true };
   }
 

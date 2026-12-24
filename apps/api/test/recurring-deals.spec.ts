@@ -1,7 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { Pool } from 'pg';
 import { DatabaseService } from '../src/database/database.service.js';
 import { RecurringDealsService, istToday } from '../src/recurring-deals/recurring-deals.service.js';
+import { RecordProductsService } from '../src/record-products/record-products.service.js';
+import { CurrenciesService } from '../src/currencies/currencies.service.js';
+import { DealsService } from '../src/deals/deals.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /**
@@ -276,5 +279,202 @@ describe('Recurring deals', () => {
     await as(ann, () => rec.create(ctx(ann), { deal_id: src, every: 1, unit: 'days', start_date: '2034-01-01' }));
     await expect(as(ann, () => rec.create(ctx(ann), { deal_id: src, every: 2, unit: 'days', start_date: '2034-01-01' }))).rejects.toThrow(/already recurring/);
     await expect(as(ann, () => rec.create(ctx(ann), { deal_id: src, every: 1, unit: 'days' }))).rejects.toThrow(/start date/);
+    // Two people starting it at the same moment: one schedule, and a clear answer for the other.
+    const both = await deal(ann);
+    const r = await Promise.allSettled([1, 2].map(() => as(ann, () => rec.create(ctx(ann), { deal_id: both, every: 1, unit: 'days', start_date: '2034-01-01' }))));
+    expect(r.map((x) => x.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(String((r.find((x) => x.status === 'rejected') as PromiseRejectedResult).reason)).toMatch(/already recurring/);
+  });
+
+  /** Products, currency and the amount (CRM-37 with CRM-09 and CRM-42). */
+  describe('what every new deal gets', () => {
+    let rp: RecordProductsService, deals: DealsService, currencies: CurrenciesService;
+    let saree: string, stitching: string;
+    const LINE = 'product_id, name, description, unit, hsn_sac_code, quantity, unit_price_in_paise, discount_percent, tax_rate, discount_in_paise, line_total_in_paise, tax_in_paise, purchase_price_in_paise';
+    const linesOf = async (dealId: string) => (await admin.query(`SELECT ${LINE} FROM record_products WHERE deal_id = $1 ORDER BY position, created_at, id`, [dealId])).rows;
+    /** A deal with no amount of its own yet, so it follows its products. */
+    const empty = async (owner: string, o: { currency?: string; visible?: boolean } = {}) =>
+      (await admin.query(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, currency, visible_to_all) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [tenant, `Supply ${++n}`, pipeline, stageB, owner, o.currency ?? 'INR', o.visible ?? true])).rows[0].id as string;
+    const add = (owner: string, dealId: string, body: Record<string, unknown>) => as(owner, () => rp.addLine(ctx(owner), 'deals', dealId, body));
+    const start = (owner: string, dealId: string, more: Record<string, unknown> = {}) => as(owner, () => rec.create(ctx(owner), { deal_id: dealId, every: 1, unit: 'days', start_date: '2040-01-01', ...more }));
+    const row = async (dealId: string) => (await admin.query(`SELECT value, currency, value_manual, products_count, products_total_in_paise, visible_to_all, win_probability FROM deals WHERE id = $1`, [dealId])).rows[0];
+    const role = async (name: string, levels: [string, string][], who: string) => {
+      const id = (await admin.query(`INSERT INTO crm_roles (tenant_id, name) VALUES ($1, $2) RETURNING id`, [tenant, name])).rows[0].id;
+      for (const [action, level] of levels) await admin.query(`INSERT INTO crm_role_permissions (role_id, tenant_id, entity, action, level) VALUES ($1, $2, 'deal', $3, $4)`, [id, tenant, action, level]);
+      await admin.query(`INSERT INTO crm_role_members (tenant_id, role_id, user_id) VALUES ($1, $2, $3)`, [tenant, id, who]);
+      return () => admin.query('DELETE FROM crm_roles WHERE id = $1', [id]);
+    };
+
+    beforeAll(async () => {
+      rp = new RecordProductsService(db);
+      deals = new DealsService(db, { notify: vi.fn() } as any);
+      currencies = new CurrenciesService(db);
+      await as(ann, () => currencies.create(ctx(ann), { code: 'USD', rate: '90', rate_date: '2026-01-01' }));
+      [saree, stitching] = (await admin.query(`INSERT INTO products (tenant_id, name, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise) VALUES ($1, 'Silk saree', 'SS', '5007', 5, 450000, 'pc', 300000), ($1, 'Stitching', 'ST', '9988', 18, 90000, 'visit', NULL) RETURNING id`, [tenant])).rows.map((r) => r.id);
+    });
+
+    it('carries the products, their total, the currency and the flag, and tells automation "created" and nothing else', async () => {
+      const src = await empty(ann, { currency: 'USD' });
+      await add(ann, src, { product_id: saree, quantity: 3, discount_percent: 10, description: 'Red border' });
+      const full = await add(ann, src, { name: 'Courier', unit_price_in_paise: 1999, tax_rate: 18, unit: 'box' });
+      await as(ann, () => rp.reorder(ctx(ann), 'deals', src, full.lines.map((l: { id: string }) => l.id).reverse()));
+      expect(full.amount).toBe(full.totals.total);
+      // Everything that could start by itself is listening: a rule, a "field changed" trigger, and workflows on "created" and "changed".
+      await admin.query(`INSERT INTO automation_rules (tenant_id, entity, pipeline_id, stage, kind, type, name) VALUES ($1, 'deal', $2, $3, 'rule', 'comment', 'R'), ($1, 'deal', $2, $3, 'trigger', 'field_changed', 'T')`, [tenant, pipeline, stageB]);
+      await admin.query(`INSERT INTO workflow_definitions (tenant_id, entity, name, start_mode) VALUES ($1, 'deal', 'On create', 'create'), ($1, 'deal', 'On change', 'change')`, [tenant]);
+      try {
+        const t = await start(ann, src);
+        expect(t).toMatchObject({ currency: 'USD', value: full.totals.total, value_manual: false, products_count: 2, products_total: full.totals.total, same_as_deal: true });
+        expect(await rec.sweep(at('2040-01-02T06:00:00Z'), mine())).toBe(2);
+        const made2 = await made(t.id);
+        expect(made2).toHaveLength(2);
+        for (const d of made2) {
+          expect(await row(d.id)).toEqual({ value: full.totals.total, currency: 'USD', value_manual: false, products_count: 2, products_total_in_paise: full.totals.total, visible_to_all: true, win_probability: 30 });
+          expect(await linesOf(d.id)).toEqual(await linesOf(src));
+          expect((await linesOf(d.id)).map((l) => [l.name, l.quantity, l.purchase_price_in_paise === null])).toEqual([['Courier', '1.00', true], ['Silk saree', '3.00', false]]);
+          const events = (await admin.query(`SELECT kind, payload->>'event' AS event FROM crm_jobs WHERE payload->>'record_id' = $1 ORDER BY kind`, [d.id])).rows;
+          expect(events).toEqual([{ kind: 'automation.event', event: 'entered' }, { kind: 'workflow.event', event: 'create' }]);
+        }
+        // The new deal is an ordinary one: its totals are the first deal's, in rupees at the rate of the day, and its amount follows its own lines.
+        const seen = await as(ann, () => rp.get(ctx(ann), 'deals', made2[0].id));
+        expect(seen.totals).toEqual((await as(ann, () => rp.get(ctx(ann), 'deals', src))).totals);
+        expect((await as(ann, () => deals.list(ctx(ann), { pipeline_id: pipeline, search: made2[0].name }))).deals.find((x: { id: string }) => x.id === made2[0].id)).toMatchObject({ currency: 'USD', value_inr: full.totals.total * 90 });
+        const more = await add(ann, made2[0].id, { product_id: stitching });
+        expect(more).toMatchObject({ amount: more.totals.total, amount_manual: false });
+        expect(more.totals.total).toBeGreaterThan(full.totals.total);
+        expect((await row(made2[1].id)).value).toBe(full.totals.total);
+      } finally {
+        await admin.query('DELETE FROM automation_rules WHERE tenant_id = $1', [tenant]);
+        await admin.query('DELETE FROM workflow_definitions WHERE tenant_id = $1', [tenant]);
+      }
+    });
+
+    it('keeps an amount that was typed by hand, with the products beside it', async () => {
+      const src = await deal(ann);
+      const r = await add(ann, src, { product_id: saree });
+      expect(r).toMatchObject({ amount: 1500000, amount_manual: true });
+      const t = await start(ann, src);
+      expect(t).toMatchObject({ value: 1500000, value_manual: true, products_count: 1, products_total: r.totals.total, same_as_deal: true });
+      await rec.sweep(at('2040-01-01T06:00:00Z'), mine());
+      expect(await row((await made(t.id))[0].id)).toMatchObject({ value: 1500000, value_manual: true, products_count: 1, products_total_in_paise: r.totals.total });
+    });
+
+    it('goes on when a product is removed from the catalogue, and for schedules from before products were kept', async () => {
+      const gone = (await admin.query(`INSERT INTO products (tenant_id, name, sku, price_in_paise, gst_rate) VALUES ($1, 'Old stock', 'OLD', 10000, 0) RETURNING id`, [tenant])).rows[0].id;
+      const src = await empty(ann);
+      await add(ann, src, { product_id: gone, quantity: 2 });
+      const t = await start(ann, src);
+      await admin.query('DELETE FROM products WHERE id = $1', [gone]);
+      const old = (await admin.query(
+        `INSERT INTO deal_recurring (tenant_id, source_deal_id, name, pipeline_id, stage_id, value, owner_id, unit, every, start_date) VALUES ($1, $2, 'Old schedule', $3, $4, 70000, $5, 'days', 1, '2040-01-01') RETURNING id`,
+        [tenant, await deal(ann), pipeline, stageB, ann]
+      )).rows[0].id;
+      await rec.sweep(at('2040-01-01T06:00:00Z'), mine());
+      const [d] = await made(t.id);
+      expect(await linesOf(d.id)).toEqual([expect.objectContaining({ product_id: null, name: 'Old stock', quantity: '2.00', unit_price_in_paise: 10000 })]);
+      expect(await row(d.id)).toMatchObject({ value: 20000, value_manual: false, products_count: 1 });
+      expect(await row((await made(old))[0].id)).toMatchObject({ value: 70000, value_manual: true, products_count: 0, products_total_in_paise: 0 });
+      expect((await admin.query('SELECT last_error FROM deal_recurring WHERE id = ANY($1::uuid[])', [[t.id, old]])).rows.map((x) => x.last_error)).toEqual([null, null]);
+    });
+
+    it('takes the products and amount from the deal again when asked, for the deals made from then on', async () => {
+      const src = await empty(ann);
+      const one = await add(ann, src, { product_id: saree });
+      const t = await start(ann, src);
+      await rec.sweep(at('2040-01-01T06:00:00Z'), mine());
+      const two = await add(ann, src, { product_id: stitching, quantity: 2 });
+      // The deal changed; the schedule says so and goes on with what it had.
+      const box = await as(ann, () => rec.forDeal(ctx(ann), src));
+      expect(box.template).toMatchObject({ products_count: 1, value: one.totals.total, same_as_deal: false });
+      expect(box.deal).toEqual({ value: two.totals.total, currency: 'INR', products_count: 2 });
+      await rec.sweep(at('2040-01-02T06:00:00Z'), mine());
+      expect(await as(ann, () => rec.refresh(ctx(ann), t.id))).toMatchObject({ products_count: 2, value: two.totals.total, products_total: two.totals.total, value_manual: false, same_as_deal: true, runs_done: 2, next_run: '2040-01-03' });
+      await rec.sweep(at('2040-01-03T06:00:00Z'), mine());
+      const all = await made(t.id);
+      expect(all.map((d) => d.products_count)).toEqual([1, 1, 2]);
+      expect(all.map((d) => d.value)).toEqual([one.totals.total, one.totals.total, two.totals.total]);
+      expect(await linesOf(all[2].id)).toEqual(await linesOf(src));
+      // Its products taken away and an amount typed: that comes along as well.
+      for (const l of two.lines) await as(ann, () => rp.removeLine(ctx(ann), 'deals', src, l.id));
+      await as(ann, () => deals.updateDeal(ctx(ann), src, { value: 123400, currency: 'USD' }));
+      expect(await as(ann, () => rec.refresh(ctx(ann), t.id))).toMatchObject({ products_count: 0, products_total: 0, value: 123400, currency: 'USD', value_manual: true, same_as_deal: true });
+      expect((await admin.query(`SELECT count(*)::int AS n FROM deal_activities WHERE deal_id = $1 AND body LIKE '%took the products and amount%'`, [src])).rows[0].n).toBe(2);
+    });
+
+    it('refuses to take from a deal that is gone, and from anyone who may not change the schedule', async () => {
+      const src = await empty(sue);
+      await add(sue, src, { product_id: saree });
+      const t = await start(sue, src);
+      await expect(as(raj, () => rec.refresh(ctx(raj), t.id))).rejects.toThrow(/not found/i);
+      await expect(as(zed, () => rec.refresh(ctx(zed, other), t.id), other)).rejects.toThrow(/not found/i);
+      await expect(as(viewer, () => rec.refresh(ctx(viewer), t.id))).rejects.toThrow(/permission/);
+      // Someone who sees every deal but changes only their own is told so, for every change of the schedule.
+      const drop = await role('Reader of all', [['read', 'all'], ['add', 'all'], ['edit', 'own']], raj);
+      try {
+        for (const act of [() => rec.refresh(ctx(raj), t.id), () => rec.update(ctx(raj), t.id, { name: 'Mine' }), () => rec.setPaused(ctx(raj), t.id, true), () => rec.remove(ctx(raj), t.id)]) {
+          await expect(as(raj, act as () => Promise<unknown>)).rejects.toThrow(/does not let you change it/);
+        }
+        // The database itself refuses their hand on the lines, and lets them read.
+        expect((await as(raj, () => db.query('SELECT name FROM deal_recurring_products WHERE template_id = $1', [t.id], ctx(raj)))).rows).toEqual([{ name: 'Silk saree' }]);
+        expect((await as(raj, () => db.query('DELETE FROM deal_recurring_products WHERE template_id = $1 RETURNING id', [t.id], ctx(raj)))).rows).toEqual([]);
+        await expect(as(raj, () => db.query(`INSERT INTO deal_recurring_products (tenant_id, template_id, name, quantity, unit_price_in_paise, line_total_in_paise) VALUES ($1, $2, 'x', 1, 1, 1)`, [tenant, t.id], ctx(raj)))).rejects.toThrow(/row-level security/);
+      } finally {
+        await drop();
+      }
+      // With their own records only, or in another company, the lines are not there at all.
+      expect((await as(raj, () => db.query('SELECT id FROM deal_recurring_products', [], ctx(raj)))).rows).toEqual([]);
+      expect((await as(zed, () => db.query('SELECT id FROM deal_recurring_products', [], ctx(zed, other)), other)).rows).toEqual([]);
+      const before = await as(sue, () => rec.get(ctx(sue), t.id));
+      await admin.query('DELETE FROM deals WHERE id = $1', [src]);
+      await expect(as(sue, () => rec.refresh(ctx(sue), t.id))).rejects.toThrow(/nothing to take/);
+      expect(await as(sue, () => rec.get(ctx(sue), t.id))).toMatchObject({ value: before.value, products_count: 1, same_as_deal: null });
+    });
+
+    it('lets the amount be typed on the schedule, and follow the products again', async () => {
+      const src = await empty(ann);
+      const r = await add(ann, src, { product_id: saree });
+      const t = await start(ann, src);
+      const change = (body: Record<string, unknown>) => as(ann, () => rec.update(ctx(ann), t.id, body));
+      // The same amount sent back with another change is not "typed".
+      expect(await change({ name: 'Every month', value: r.totals.total })).toMatchObject({ value: r.totals.total, value_manual: false, same_as_deal: true });
+      expect(await change({ value: 999900 })).toMatchObject({ value: 999900, value_manual: true, products_count: 1, same_as_deal: false });
+      await rec.sweep(at('2040-01-01T06:00:00Z'), mine());
+      expect(await row((await made(t.id))[0].id)).toMatchObject({ value: 999900, value_manual: true, products_total_in_paise: r.totals.total });
+      expect(await change({ value: null })).toMatchObject({ value: r.totals.total, value_manual: false, same_as_deal: true });
+      // Zero is an amount like any other.
+      expect(await change({ value: 0 })).toMatchObject({ value: 0, value_manual: true });
+      // Without products, no amount is no amount.
+      const bare = await start(ann, await deal(ann));
+      expect(await as(ann, () => rec.update(ctx(ann), bare.id, { value: null }))).toMatchObject({ value: null, value_manual: false, products_count: 0 });
+      await expect(change({ value: -5 })).rejects.toThrow(/0 or more/);
+    });
+
+    it('is as visible as its deal: a hidden deal does not repeat as deals everyone can see', async () => {
+      const src = await empty(sue, { visible: false });
+      await add(sue, src, { product_id: saree });
+      const t = await start(sue, src);
+      const open = await start(sue, await deal(sue));
+      const drop = await role('Shared', [['read', 'shared'], ['add', 'all'], ['edit', 'shared']], raj);
+      try {
+        const seen = async () => (await as(raj, () => rec.list(ctx(raj)))).templates.map((x: { id: string }) => x.id);
+        expect(await seen()).toEqual([open.id]);
+        await expect(as(raj, () => rec.update(ctx(raj), t.id, { name: 'Peek' }))).rejects.toThrow(/not found/i);
+        expect((await as(raj, () => db.query('SELECT id FROM deal_recurring_products', [], ctx(raj)))).rows).toEqual([]);
+        await rec.sweep(at('2040-01-01T06:00:00Z'), mine());
+        expect(await row((await made(t.id))[0].id)).toMatchObject({ visible_to_all: false });
+        expect(await row((await made(open.id))[0].id)).toMatchObject({ visible_to_all: true });
+        // Shown to everyone, or hidden, later on: the schedule follows its deal.
+        const show = (yes: boolean) => as(ann, () => deals.bulk(ctx(ann), { ids: [src], action: 'visibility', visible_to_all: yes }));
+        await show(true);
+        expect((await seen()).sort()).toEqual([open.id, t.id].sort());
+        await as(raj, () => rec.update(ctx(raj), t.id, { name: 'Now I may' }));
+        await show(false);
+        expect(await seen()).toEqual([open.id]);
+        await rec.sweep(at('2040-01-02T06:00:00Z'), mine());
+        expect((await made(t.id)).map((d) => d.visible_to_all)).toEqual([false, false]);
+      } finally {
+        await drop();
+      }
+    });
   });
 });

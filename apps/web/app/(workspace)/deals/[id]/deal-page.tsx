@@ -11,6 +11,7 @@ import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, 
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Activities } from '@/components/crm/Activities';
+import { ProductLines } from '@/components/crm/ProductLines';
 import { RecurringPanel } from '@/components/crm/RecurringPanel';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { LinkedItems } from '@/components/crm/LinkedItems';
@@ -21,11 +22,14 @@ import { can, useAccess } from '@/lib/access';
 import { amountText, currencyOf, ensureCurrencies, money, parseAmount, useCurrencies } from '@/lib/currencies';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
+import { useCustomFields } from '@/lib/custom-fields';
 import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
 import type { Contact } from '../../contacts/contacts-view';
 
 interface Timeline {
   deal: Deal;
+  /** The deal this one was copied from by automation, when this person may see it. */
+  copied_from: { id: string; name: string } | null;
   activities: { id: string; activity_type: string; old_value: string | null; new_value: string | null; body: string | null; user_id: string | null; created_at: string; old_stage: string | null; new_stage: string | null }[];
   tasks: { id: string; number: number; title: string; status: TaskStatus; responsible_id: string; deadline: string | null; created_at: string }[];
   invoices: { id: string; invoice_number: string; invoice_type: string; status: string; total_in_paise: number; payment_status: string; created_at: string }[];
@@ -62,12 +66,16 @@ export function DealPage({ id }: { id: string }) {
   const [now] = useState(() => Date.now());
   const logging = useRef(false);
 
-  const load = useCallback(async () => {
+  // What the form was filled with last. What the person typed since then stays when something else on the page reloads the deal.
+  const filled = useRef<{ form: Record<string, string>; custom: Record<string, unknown> }>({ form: {}, custom: {} });
+  /** `saved`: the form itself was saved, so it shows what the server kept. */
+  const load = useCallback(async (saved = false) => {
     try {
       const t = await api<Timeline>(`/deals/${id}/timeline`);
       const cl = await ensureCurrencies().catch(() => null);
       setData(t);
-      setForm({
+      const was = filled.current;
+      const form = {
         name: t.deal.name,
         value: amountText(t.deal.value, currencyOf(cl, t.deal.currency).decimals),
         currency: t.deal.currency ?? 'INR',
@@ -79,8 +87,11 @@ export function DealPage({ id }: { id: string }) {
         deal_type: t.deal.deal_type ?? '',
         win_probability: String(t.deal.win_probability ?? 0),
         description: t.deal.description ?? '',
-      });
-      setCustom((t.deal.custom ?? {}) as Record<string, unknown>);
+      };
+      const custom = (t.deal.custom ?? {}) as Record<string, unknown>;
+      filled.current = { form, custom };
+      setForm((now) => (saved ? form : Object.fromEntries(Object.entries(form).map(([k, v]) => [k, k in was.form && now[k] !== was.form[k] ? now[k] : v]))));
+      setCustom((now) => (saved ? custom : { ...custom, ...Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(was.custom[k]))) }));
       setPipeline(await api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${t.deal.pipeline_id}`));
       setError(null);
     } catch (err) {
@@ -97,22 +108,32 @@ export function DealPage({ id }: { id: string }) {
     api<{ companies: { id: string; name: string }[] }>('/companies').then((d) => setCompanies(d.companies)).catch(() => {});
   }, [load]);
 
-  const update = async (body: Record<string, unknown>, ok?: string) => {
+  const update = async (body: Record<string, unknown>, ok?: string, fromForm = false) => {
+    let saved = false;
     try {
       await api(`/deals/${id}`, { method: 'PUT', body });
       setNotice(ok ?? '');
+      saved = fromForm;
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not save');
     }
-    await load();
+    await load(saved);
   };
 
   const cust = useCustomFieldNodes('deal', custom, setCustom, data?.deal.stage_id);
+  const fields = useCustomFields('deal');
 
   if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deal" onRetry={() => void load()} /></div>;
   if (!data || !pipeline) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deal…</div>;
 
   const { deal } = data;
+  // What any stage of the pipeline requires cannot be hidden by a layout: the deal could never move there.
+  const stageIds = pipeline.stages.map((s) => s.id);
+  const mustShow = [
+    ...cust.mustShow,
+    ...pipeline.stages.flatMap((s) => s.required_fields ?? []).map((k) => (k === 'owner_id' ? 'owner' : k)),
+    ...(fields ?? []).filter((f) => f.required_stages.some((s) => stageIds.includes(s))).map((f) => f.code),
+  ];
   const name = (uid: string | null) => personById(people, uid)?.name ?? 'Someone';
   const stageIndex = pipeline.stages.findIndex((s) => s.id === deal.stage_id);
   const wa = waNumber(deal.contact_phone);
@@ -126,7 +147,7 @@ export function DealPage({ id }: { id: string }) {
       at: a.created_at,
       who: a.user_id,
       // An activity line is its own text; the others show their note under it.
-      body: a.activity_type === 'activity' ? null : a.body,
+      body: a.activity_type === 'activity' || a.activity_type === 'copied' ? null : a.body,
       text:
         a.activity_type === 'stage_change' ? `moved the deal from ${a.old_stage ?? '—'} to ${a.new_stage ?? '—'}`
         : a.activity_type === 'value_change' ? `changed the value from ${money(currencies, Number(a.old_value), deal.currency)} to ${money(currencies, Number(a.new_value), deal.currency)}`
@@ -141,7 +162,11 @@ export function DealPage({ id }: { id: string }) {
         : a.activity_type === 'created' ? 'created the deal'
         : a.activity_type === 'activity' ? (a.body ?? 'changed an activity')
         : a.activity_type === 'enquiry' ? `received a new enquiry${a.new_value ? ` from ${a.new_value}` : ''}`
-        : a.activity_type === 'enquiry' ? `received a new enquiry${a.new_value ? ` from ${a.new_value}` : ''}`
+        : a.activity_type === 'copied' ? (
+          <>
+            copied this deal from {data.copied_from ? <Link href={`/deals/${data.copied_from.id}`} className="text-primary hover:underline">{data.copied_from.name}</Link> : `“${a.new_value}”`}
+          </>
+        )
         : a.activity_type === 'fields_change' ? 'changed custom fields'
         : `logged a ${a.activity_type === 'whatsapp' ? 'WhatsApp message' : a.activity_type}`,
     })),
@@ -231,6 +256,10 @@ export function DealPage({ id }: { id: string }) {
           <section className="rounded-lg border border-line bg-surface p-4">
             <Activities type="deal" id={id} people={people} canEdit={can(access, 'deal', 'edit')} onChanged={() => void load()} />
           </section>
+          <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4">
+            <h2 className="text-md font-semibold">Products</h2>
+            <ProductLines key={deal.currency} kind="deals" id={id} version={deal.updated_at} onChanged={() => void load()} />
+          </section>
           <section className="rounded-lg border border-line bg-surface p-4" aria-label="Log activity">
             <div className="mb-2 flex flex-wrap gap-1">
               {LOG_TYPES.map(([t, label]) => (
@@ -311,6 +340,7 @@ export function DealPage({ id }: { id: string }) {
                   description: form.description,
                 },
                 'Deal saved.',
+                true,
               );
             }}
           >
@@ -319,7 +349,7 @@ export function DealPage({ id }: { id: string }) {
               pipelineId={deal.pipeline_id}
               columns={1}
               customNodes={cust.nodes}
-              mustShow={cust.mustShow}
+              mustShow={mustShow}
               nodes={{
                 name: { node: <Labeled label="Deal name"><input className={fieldClass} value={form.name} onChange={set('name')} required /></Labeled> },
                 value: {
@@ -409,7 +439,12 @@ export function DealPage({ id }: { id: string }) {
           <LinkedItems kind="deal" id={id} />
           <AutomationPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />
           <WorkflowPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />
-          <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} onChanged={() => void load()} />
+          <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} refreshKey={deal.updated_at} onChanged={() => void load()} />
+          {data.copied_from && (
+            <Link className="self-start text-sm text-primary hover:underline" href={`/deals/${data.copied_from.id}`}>
+              Copied from {data.copied_from.name}
+            </Link>
+          )}
           {deal.lead_id && (
             <Link className="self-start text-sm text-primary hover:underline" href={`/leads?open=${deal.lead_id}`}>
               Converted from a lead{deal.source ? ` (${deal.source})` : ''}

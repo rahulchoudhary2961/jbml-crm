@@ -23,6 +23,11 @@ export interface ClientCompany {
   id: string;
   name: string;
   gstin: string | null;
+  /** The primary entries, and every one (CRM-28). */
+  phone?: string | null;
+  email?: string | null;
+  phones?: Point[];
+  emails?: Point[];
 }
 /** The client on a record: an existing contact and/or company (CRM-28). */
 export interface ClientValue {
@@ -128,7 +133,7 @@ export function ClientPicker({
         aria-controls={listId}
         aria-label="Find a contact or company"
         className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base"
-        placeholder={value.contact || value.company ? 'Change the client…' : 'Find a contact or company by name, phone or GSTIN'}
+        placeholder={value.contact || value.company ? 'Change the client…' : 'Find a contact or company by name, phone, email or GSTIN'}
         value={q}
         onChange={(e) => setQ(e.target.value)}
         onFocus={() => setOpen(true)}
@@ -151,7 +156,7 @@ export function ClientPicker({
           {results?.companies.map((c) => (
             <button key={c.id} type="button" role="option" aria-selected={value.company?.id === c.id} className="block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle" onMouseDown={(e) => e.preventDefault()} onClick={() => pickCompany(c)}>
               <span className="text-base">{c.name}</span>
-              {c.gstin && <span className="text-sm text-ink-500"> · {c.gstin}</span>}
+              {(c.gstin || c.phone || c.email) && <span className="text-sm text-ink-500"> · {[c.gstin, c.phone, c.email].filter(Boolean).join(' · ')}</span>}
             </button>
           ))}
         </div>

@@ -31,7 +31,8 @@ export function funnelHtml(f: Funnel, heading: string): string {
     ['Closed won', f.won.count, ...(money ? [rupees(f.won.value_in_paise)] : [])],
     ['Closed lost', f.lost.count, ...(money ? [rupees(f.lost.value_in_paise)] : [])],
   ];
-  return section(`${heading}${f.pipeline ? ` · ${f.pipeline.name}` : ''}`, table(head, rows));
+  const note = f.kind === 'leads' && f.direct ? `<p style="color:#666;font-size:13px">${f.direct === 1 ? '1 lead was' : `${f.direct} leads were`} added already won or lost, so ${f.direct === 1 ? 'it is' : 'they are'} in no open stage.</p>` : '';
+  return section(`${heading}${f.pipeline ? ` · ${f.pipeline.name}` : ''}`, table(head, rows) + note);
 }
 
 export function peopleHtml(rows: PersonRow[], name: (id: string | null) => string): string {

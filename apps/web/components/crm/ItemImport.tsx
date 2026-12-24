@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import { Button, Modal } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
-import { downloadText, parseCsv, rowsToObjects, toCsv } from '@/lib/csv';
+import { downloadText, rowsToObjects, toCsv } from '@/lib/csv';
+import { readSheet } from '@/lib/sheet';
 import type { CustomField } from '@/lib/custom-fields';
 import type { RecordType } from '@/lib/record-types';
 
@@ -18,7 +19,7 @@ interface Row { title: string; stage: string; owner: string; amount: string; cus
 interface Answer { created: number; skipped: { row: number; title: string }[]; errors: { row: number; message: string }[] }
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`;
 
-/** Adds items of a record type from an Excel sheet saved as CSV (CRM-47). The file made by Export can be brought in again as it is. */
+/** Adds items of a record type from an Excel or CSV file (CRM-47). The file made by Export can be brought in again as it is. */
 export function ItemImport({ type, fields, onClose, onAdded }: { type: RecordType; fields: CustomField[]; onClose: () => void; onAdded: (message: string) => void }) {
   // A link to a record cannot be told apart by its name in a sheet.
   const custom = fields.filter((f) => f.type !== 'record');
@@ -42,8 +43,12 @@ export function ItemImport({ type, fields, onClose, onAdded }: { type: RecordTyp
     setResult(null);
     setRows(null);
     setFileName(file.name);
-    if (/\.xlsx?$/i.test(file.name)) return setError('Save the sheet as CSV first: in Excel choose File → Save As → CSV UTF-8, then pick that file.');
-    const cells = parseCsv(await file.text());
+    let cells: string[][];
+    try {
+      cells = await readSheet(file);
+    } catch (err) {
+      return setError(err instanceof Error ? err.message : 'This file could not be read.');
+    }
     const names: Record<string, string[]> = {
       title: ['title', 'name'],
       stage: ['stage', 'status'],
@@ -88,7 +93,7 @@ export function ItemImport({ type, fields, onClose, onAdded }: { type: RecordTyp
       {!result && (
         <>
           <p className="text-base text-ink-700">
-            Use a sheet with a <span className="font-medium">Title</span> column, and any of Stage, Owner, Amount and your own fields. Save it as CSV from Excel or Google Sheets. Up to {LIMIT.toLocaleString('en-IN')} rows at a time.
+            Use a sheet with a <span className="font-medium">Title</span> column, and any of Stage, Owner, Amount and your own fields. An Excel (.xlsx) or CSV file; the first sheet is read. Up to {LIMIT.toLocaleString('en-IN')} rows at a time.
           </p>
           <ul className="list-disc pl-5 text-sm text-ink-500">
             <li>Stage and choices go by their name. With no stage, the item starts in “{type.stages[0]?.name}”.</li>
@@ -97,7 +102,7 @@ export function ItemImport({ type, fields, onClose, onAdded }: { type: RecordTyp
           </ul>
           <div className="flex flex-wrap items-center gap-3">
             <Button size="sm" onClick={template}>Download template</Button>
-            <input type="file" className="text-base" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" disabled={busy} onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
+            <input type="file" className="text-base" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose an Excel or CSV file" disabled={busy} onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
           </div>
         </>
       )}

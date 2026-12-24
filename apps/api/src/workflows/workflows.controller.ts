@@ -45,6 +45,16 @@ export class WorkflowsController {
     return this.workflows.forRecord(ctx(req), entity, id);
   }
 
+  @Get('runs/:id')
+  run(@NestRequest() req: any, @Param('id') id: string) {
+    return this.workflows.run(ctx(req), id);
+  }
+
+  @Get('runs/:id/rounds/:step')
+  rounds(@NestRequest() req: any, @Param('id') id: string, @Param('step') step: string) {
+    return this.workflows.rounds(ctx(req), id, step);
+  }
+
   @Post('runs/:id/stop')
   stopRun(@NestRequest() req: any, @Param('id') id: string) {
     return this.workflows.stopRun(ctx(req), id);

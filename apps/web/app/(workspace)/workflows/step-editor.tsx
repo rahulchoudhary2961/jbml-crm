@@ -2,10 +2,10 @@
 
 import { Labeled, fieldClass } from '@/components/ui';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
-import { FieldValues, SettingInput, changeSetting, recordTokens, withChoices } from '@/components/crm/RuleSettings';
-import { Captioned, TextWithTokens, ValueInput, type Token } from '@/components/crm/ValueInput';
+import { FieldValues, SettingInput, changeSetting } from '@/components/crm/RuleSettings';
+import { Captioned, TextWithTokens, type Token } from '@/components/crm/ValueInput';
 import type { AutoEntity, Catalogue as RuleCatalogue, Condition, FieldDef } from '@/lib/automation';
-import { ENTITIES, type RuleDef, type Step, type WorkflowEntity } from '@/lib/workflows';
+import type { RuleDef, Step, WorkflowEntity } from '@/lib/workflows';
 
 type Person = { id: string; name: string };
 const TOKENS = [
@@ -14,12 +14,13 @@ const TOKENS = [
   { id: 'me', name: 'Whoever the block acts as' },
 ];
 
-/** A small, fixed picker: people plus the special tokens every value in this engine understands. */
+/** A small, fixed picker: people plus the special tokens every value in this engine understands. Someone chosen who has left since stays in the list, to be unticked. */
 export function PeoplePicker({ value, people, tokens = TOKENS, onChange }: { value: string[]; people: Person[]; tokens?: Person[]; onChange: (v: string[]) => void }) {
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
+  const left = value.filter((id) => /^[0-9a-f-]{36}$/i.test(id) && !people.some((p) => p.id === id)).map((id) => ({ id, name: 'Someone who left' }));
   return (
-    <div className="flex max-h-32 flex-col gap-1 overflow-y-auto rounded-md border border-line p-2">
-      {[...tokens, ...people].map((p) => (
+    <div className="flex max-h-32 flex-col gap-1 overflow-y-auto rounded-md border border-line bg-surface p-2">
+      {[...left, ...tokens, ...people].map((p) => (
         <label key={p.id} className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={value.includes(p.id)} onChange={() => toggle(p.id)} />
           {p.name}
@@ -41,13 +42,17 @@ export interface StepContext {
   people: Person[];
   rules: RuleDef[];
   ruleCatalogue: RuleCatalogue;
+  /** How many blocks a loop can hold. */
+  loopMax: number;
+  /** The block runs on each record of a loop: `entity`, `tokens` and "the owner" are then those of the looped record. */
+  inLoop?: boolean;
   /** The block belongs to a state of a state-based workflow. */
   inState?: boolean;
   /** The states it may lead to; not set in a step-by-step workflow or in a final state. */
   states?: { id: string; name: string }[];
 }
 
-/** The settings form for one block, by its type. Every value may hold a {{record.field}}, {{var.key}} or plain text. */
+/** The settings form for one block, by its type (a loop's is in block-list.tsx). Every value may hold a {{record.field}}, {{var.key}} or plain text. */
 export function StepEditor({
   step,
   entity,
@@ -57,6 +62,7 @@ export function StepEditor({
   people,
   rules,
   ruleCatalogue,
+  inLoop,
   states,
   onChange,
 }: StepContext & {
@@ -66,6 +72,7 @@ export function StepEditor({
   const s = step.settings;
   const set = (patch: Record<string, unknown>) => onChange({ ...s, ...patch });
   const fields = fieldsOf[entity];
+  const who = inLoop ? TOKENS.map((t) => (t.id === 'owner' ? { ...t, name: `Each ${entity}’s owner` } : t)) : TOKENS;
 
   // A block's way to another state: "" keeps the usual behaviour.
   const goTo = (key: 'state' | 'else_to' | 'reject_to', label: string, none: string) =>
@@ -120,10 +127,10 @@ export function StepEditor({
     return (
       <div className="flex flex-col gap-2">
         <Captioned label="To">
-          <PeoplePicker value={(s.to as string[]) ?? []} people={people} onChange={(v) => set({ to: v })} />
+          <PeoplePicker value={(s.to as string[]) ?? []} people={people} tokens={who} onChange={(v) => set({ to: v })} />
         </Captioned>
         <Captioned label="Message">
-          <TextWithTokens label="Message" multiline value={s.text} tokens={tokens} placeholder="This deal needs your attention" onChange={(text) => set({ text })} />
+          <TextWithTokens label="Message" multiline value={s.text} tokens={tokens} placeholder={`This ${entity} needs your attention`} onChange={(text) => set({ text })} />
         </Captioned>
       </div>
     );
@@ -139,12 +146,12 @@ export function StepEditor({
         <Captioned label="Description (optional)">
           <TextWithTokens label="Description" multiline value={s.description} tokens={tokens} onChange={(description) => set({ description })} />
         </Captioned>
-        <div className="grid grid-cols-2 gap-2">
-          <Captioned label="Responsible">
-            <PeoplePicker value={(s.responsible as string[]) ?? []} people={people} onChange={(v) => set({ responsible: v.slice(-1) })} />
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <Captioned label="Responsible (nobody ticked: the owner)">
+            <PeoplePicker value={(s.responsible as string[]) ?? []} people={people} tokens={who} onChange={(v) => set({ responsible: v.slice(-1) })} />
           </Captioned>
           <Captioned label="Observers">
-            <PeoplePicker value={(s.observers as string[]) ?? []} people={people} onChange={(v) => set({ observers: v })} />
+            <PeoplePicker value={(s.observers as string[]) ?? []} people={people} tokens={who} onChange={(v) => set({ observers: v })} />
           </Captioned>
         </div>
         <Labeled label="Due in">
@@ -245,44 +252,6 @@ export function StepEditor({
         {chosen?.settings.map((st) => (
           <SettingInput key={st.key} s={st} value={settings[st.key]} onChange={(v) => set({ settings: changeSetting(settings, chosen, st.key, v) })} cat={ruleCatalogue} target={target} type={chosen.type} settings={settings} tokens={tokens} />
         ))}
-      </div>
-    );
-  }
-
-  if (step.type === 'loop') {
-    const inner = (s.steps as Step[]) ?? [];
-    const over = String(s.source_entity ?? 'deal') as WorkflowEntity;
-    // One value per record is matched: a field with many choices, or an exact moment, cannot be.
-    const matchable = withChoices(fieldsOf[over], people).filter((f) => f.type !== 'list' && f.type !== 'datetime');
-    const by = matchable.find((f) => f.key === s.field);
-    const tell = (patch: Record<string, unknown>) => set({ steps: [{ id: inner[0]?.id ?? 'inner', type: 'notification', name: 'Tell', settings: { ...inner[0]?.settings, ...patch } }] });
-    return (
-      <div className="flex flex-col gap-2">
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-          <Labeled label="Over">
-            <select className={fieldClass} value={over} onChange={(e) => set({ source_entity: e.target.value, field: '', value: '' })}>
-              {ENTITIES.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
-            </select>
-          </Labeled>
-          <Labeled label="Where">
-            <select className={fieldClass} value={String(s.field ?? '')} onChange={(e) => set({ field: e.target.value, value: '' })}>
-              <option value="">Choose a field</option>
-              {!!s.field && !by && <option value={String(s.field)}>A removed or private field</option>}
-              {matchable.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
-            </select>
-          </Labeled>
-        </div>
-        {by && (
-          <Captioned label="Equals">
-            <ValueInput field={by} label="Equals" value={s.value} tokens={tokens} onChange={(value) => set({ value })} />
-          </Captioned>
-        )}
-        <Captioned label="For each one, tell">
-          <PeoplePicker value={(inner[0]?.settings.to as string[]) ?? []} people={people} onChange={(to) => tell({ to })} />
-        </Captioned>
-        <Captioned label="Message">
-          <TextWithTokens label="Message" multiline value={inner[0]?.settings.text} tokens={recordTokens(fieldsOf[over])} onChange={(text) => tell({ text })} />
-        </Captioned>
       </div>
     );
   }

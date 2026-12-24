@@ -3,24 +3,25 @@
 import { can, hasRight, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ListSelect } from '@/components/crm/ListSelect';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DealActivityBoard, DealCalendar } from './deal-views';
-import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
+import { NewDealDialog } from './new-deal';
+import { CustomFilters } from '@/components/crm/CustomFilters';
+import { ExportMenu } from '@/components/crm/ExportMenu';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { formatDay, parseRupees, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
-import { currencyOf, money, parseAmount, useCurrencies } from '@/lib/currencies';
+import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { currencyOf, money, useCurrencies } from '@/lib/currencies';
 import { formatMoney } from '@/lib/format';
 import { activePeople, personById, type Person } from '@/lib/tasks';
-import { downloadExport } from '@/lib/csv';
+import { downloadExport, type ExportFormat } from '@/lib/csv';
+import { useFormLayout } from '@/lib/form-layouts';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
-import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
+import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
-import type { Contact } from '../contacts/contacts-view';
 import { useOnce } from '@/lib/use-once';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
@@ -44,8 +45,10 @@ const DEAL_COLUMNS = [
   { id: 'updated', label: 'Last change' },
 ];
 const DEFAULT_COLUMNS = ['company', 'stage', 'value', 'owner', 'close'];
-/** The most deals one export takes: a page at a time, up to here. */
+/** Deals on one page of the list. */
 const PAGE = 50;
+/** A custom field's code: a saved view keeps its custom filters under these keys, next to the usual ones. */
+const CUSTOM_CODE = /^cf_[0-9a-f]{10}$/;
 
 /** Deals: pipeline board and list with filters, saved views and bulk actions (CRM-03, CRM-06). */
 type DealCounter = 'incoming' | 'current' | 'overdue' | 'idle';
@@ -109,7 +112,7 @@ export function DealsView() {
     setPage(0);
   };
   /** The list's order (CRM-03). Empty is the default, which puts deals in focus first. */
-  const [sort, setSort] = useState<{ by: string; dir: 'asc' | 'desc' } | null>(null);
+  const [chosenSort, setSort] = useState<{ by: string; dir: 'asc' | 'desc' } | null>(null);
   const sortBy = (by: string) => {
     setSort((s) => (s?.by === by ? { by, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { by, dir: ['value', 'probability', 'updated'].includes(by) ? 'desc' : 'asc' }));
     setPage(0);
@@ -121,12 +124,19 @@ export function DealsView() {
   const [me, setMe] = useState('');
   const [closeFrom, setCloseFrom] = useState('');
   const [closeTo, setCloseTo] = useState('');
+  /** Filters on custom fields (ADM-13), by field code. */
+  const [customFilters, setCustomFilters] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState<ViewLayout>('board');
   const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS);
   // Custom fields (ADM-13) can be list columns too, and go into the export.
   const customDefs = useCustomFields('deal');
   const cfs = useMemo(() => customDefs ?? [], [customDefs]);
   const allColumns = useMemo(() => [...DEAL_COLUMNS, ...cfs.map((c) => ({ id: c.code, label: c.label }))], [cfs]);
+  // A field that was deleted, or that this person may not see, no longer filters or sorts: a saved view that used it still opens.
+  const custom = useMemo(() => (customDefs ? Object.fromEntries(Object.entries(customFilters).filter(([k]) => cfs.some((c) => c.code === k))) : customFilters), [customDefs, cfs, customFilters]);
+  const sort = customDefs && chosenSort && CUSTOM_CODE.test(chosenSort.by) && !cfs.some((c) => c.code === chosenSort.by) ? null : chosenSort;
+  // Asked for early, so the New deal form opens in its own arrangement at once.
+  useFormLayout('deal', pipelineId || null);
   const [cfNames, setCfNames] = useState<Record<string, string>>({});
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -155,32 +165,39 @@ export function DealsView() {
   // The filters every request carries: the server filters, sorts and pages, so the browser only ever holds a page.
   const filterQs = useMemo(() => {
     const qs = new URLSearchParams();
-    const f: Record<string, string> = { pipeline_id: pipelineId, status: view, search: query.trim(), owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter };
+    const f: Record<string, string> = { pipeline_id: pipelineId, status: view, search: query.trim(), owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter, ...custom };
     for (const [k, v] of Object.entries(f)) if (v && v !== 'any') qs.set(k, v);
     return qs.toString();
-  }, [pipelineId, view, query, owner, stageFilter, closeFrom, closeTo, repeat, counter]);
+  }, [pipelineId, view, query, owner, stageFilter, closeFrom, closeTo, repeat, counter, custom]);
+  const sortQs = sort ? `&sort=${sort.by}&dir=${sort.dir}` : '';
   const asListLayout = layout === 'list' || (view !== 'open' && layout !== 'calendar' && layout !== 'activities');
 
+  const asked = useRef(0);
   const loadBoard = useCallback(async () => {
     if (!pipelineId) return;
+    // Only the newest question's answer counts: a slow older one must not replace it.
+    const mine = ++asked.current;
     try {
       const wantBoard = layout === 'board' && view === 'open';
       // The list call also carries the chips' counts and the totals, so it runs for every layout; only the list needs a full page.
       const [p, l, b] = await Promise.all([
         api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${pipelineId}`),
-        api<DealList>(`/deals?${filterQs}${asListLayout && sort ? `&sort=${sort.by}&dir=${sort.dir}` : ''}&take=${asListLayout ? PAGE : 1}&skip=${asListLayout ? page * PAGE : 0}`),
+        api<DealList>(`/deals?${filterQs}${asListLayout ? sortQs : ''}&take=${asListLayout ? PAGE : 1}&skip=${asListLayout ? page * PAGE : 0}`),
         wantBoard ? api<{ stages: Record<string, StageData> }>(`/deals/board?${filterQs}&take=${stageTake.current}`) : Promise.resolve(null),
       ]);
+      if (mine !== asked.current) return;
+      // Deals left the list and this page is past its end: show the last page there is.
+      if (asListLayout && page > 0 && l.deals.length === 0) setPage(Math.max(0, Math.ceil(l.total / PAGE) - 1));
       setPipeline(p);
       setListData(l);
       setBoardData(b ? b.stages : null);
       setError(null);
     } catch (err) {
-      setError(err);
+      if (mine === asked.current) setError(err);
     } finally {
-      setLoading(false);
+      if (mine === asked.current) setLoading(false);
     }
-  }, [pipelineId, view, layout, page, filterQs, asListLayout, sort]);
+  }, [pipelineId, view, layout, page, filterQs, asListLayout, sortQs]);
   // Other open tabs say when a deal changed (crm-modules.md §3.6).
   const reload = useCallback(() => void loadBoard(), [loadBoard]);
   const announce = useListChannel('crm-deals', reload);
@@ -234,7 +251,7 @@ export function DealsView() {
 
   const visibleSelected = useMemo(() => shown.filter((d) => selected.has(d.id)).map((d) => d.id), [shown, selected]);
   const bulkCount = allMatching ? (listData?.total ?? 0) : visibleSelected.length;
-  const filtersOn = !!query.trim() || owner !== 'any' || stageFilter !== 'any' || !!closeFrom || !!closeTo || repeat !== 'any' || !!counter;
+  const filtersOn = !!query.trim() || owner !== 'any' || stageFilter !== 'any' || !!closeFrom || !!closeTo || repeat !== 'any' || !!counter || Object.keys(custom).length > 0;
   useEffect(() => {
     // A different filter, page or layout is a different set of deals: "all matching" no longer means what it did.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -248,6 +265,9 @@ export function DealsView() {
     setStageFilter('any');
     setCloseFrom('');
     setCloseTo('');
+    setRepeat('any');
+    setCounter('');
+    setCustomFilters({});
     setPage(0);
   };
 
@@ -263,6 +283,7 @@ export function DealsView() {
     setStageFilter(f.stage ?? 'any');
     setCloseFrom(f.close_from ?? '');
     setCloseTo(f.close_to ?? '');
+    setCustomFilters(Object.fromEntries(Object.entries(f).filter(([k, val]) => CUSTOM_CODE.test(k) && val)));
     setRepeat(f.repeat ?? 'any');
     setCounter(DEAL_COUNTERS.some((c) => c.id === f.counter) ? (f.counter as DealCounter) : '');
     setColumns(v ? v.columns : DEFAULT_COLUMNS);
@@ -344,10 +365,10 @@ export function DealsView() {
     announce();
   };
 
-  const exportCsv = async () => {
-    // The server makes the file: this list's filters, only what you may see.
+  const exportList = async (format: ExportFormat) => {
+    // The server makes the file: this list's filters and order, only what you may see.
     try {
-      const note = await downloadExport('deals', filterQs);
+      const note = await downloadExport('deals', `${filterQs}${asList ? sortQs : ''}`, format);
       if (note) setNotice({ ok: true, text: note });
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not export the deals' });
@@ -355,9 +376,19 @@ export function DealsView() {
   };
 
   /** "Show more" in one board column: the next deals of that stage, in the order the board uses. */
-  const moreInStage = async (stageId: string, have: number) => {
+  const moreInStage = async (stageId: string) => {
+    const mine = boardData?.[stageId];
+    const have = mine?.deals.length ?? 0;
+    if (have >= (mine?.total ?? 0)) {
+      // What is left in this column has no stage: ask the board for longer columns.
+      stageTake.current += 25;
+      return loadBoard();
+    }
     try {
-      const r = await api<DealList>(`/deals?${filterQs}&stage=${stageId}&take=25&skip=${have}`);
+      // The column's stage takes the place of a stage filter that is on.
+      const qs = new URLSearchParams(filterQs);
+      qs.set('stage', stageId);
+      const r = await api<DealList>(`/deals?${qs}&take=25&skip=${have}`);
       setBoardData((b) => (b ? { ...b, [stageId]: { ...(b[stageId] ?? { total: r.total, value: null }), deals: [...(b[stageId]?.deals ?? []), ...r.deals] } } : b));
       stageTake.current = Math.max(stageTake.current, have + r.deals.length);
     } catch (err) {
@@ -374,8 +405,92 @@ export function DealsView() {
   const safePage = Math.min(page, pages - 1);
   const pageRows = listData?.deals ?? [];
 
+  const shownCols = shownColumns(columns, allColumns);
+  /** Amounts and numbers stand on the right, heading and cell alike. */
+  const onRight = (id: string) => id === 'value' || id === 'probability' || ['money', 'number'].includes(cfs.find((c) => c.code === id)?.type ?? '');
+  const heading = (c: ColumnSpec) => {
+    const def = cfs.find((x) => x.code === c.id);
+    // A custom field the server cannot sort by gets a plain heading.
+    if (def && !SORTABLE_TYPES.includes(def.type)) return <th key={c.id} scope="col" className="p-3 text-left font-medium">{c.label}</th>;
+    return <SortHead key={c.id} id={c.id} label={c.label} sort={sort} onSort={sortBy} right={onRight(c.id)} />;
+  };
+  /** One cell of the list, by its column. Stage changes obey the stage's rules on the server, and its reason shows under the cell. */
+  const cell = (id: string, d: Deal): ReactNode => {
+    const canEdit = !!d.can_edit && canEditDeals;
+    const o = personById(people, d.owner_id);
+    const cur = currencyOf(currencies, d.currency);
+    switch (id) {
+      case 'company':
+        return <td key={id} className="p-3 text-ink-700">{d.company_name ?? '—'}</td>;
+      case 'contact':
+        return <td key={id} className="p-3 text-ink-700">{d.contact_name ?? '—'}</td>;
+      case 'stage':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-ink-700">
+            <InlineCell label="Stage" kind="select" options={(pipeline?.stages ?? []).map((s) => ({ value: s.id, label: s.name }))} raw={d.stage_id} display={stageName(d.stage_id)} canEdit={canEdit && d.status === 'open'} onSave={(v) => saveDeal(d.id, { stage_id: v })} />
+          </td>
+        );
+      case 'value':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-right font-medium">
+            <InlineCell label="Value" kind="money" display={formatMoney(d.value, cur)} raw={d.value} canEdit={canEdit && cur.decimals === 2} onSave={(v) => saveDeal(d.id, { value: v ?? 0 })} />
+          </td>
+        );
+      case 'probability':
+        return (
+          <td key={id} className="p-3 text-right text-ink-700">
+            <InlineCell label="Win probability" kind="number" display={`${d.win_probability}%`} raw={d.win_probability} canEdit={canEdit} onSave={(v) => saveDeal(d.id, { win_probability: v ?? 0 })} />
+          </td>
+        );
+      case 'owner':
+        return (
+          <td key={id} className="whitespace-nowrap p-3">
+            <InlineCell
+              label="Owner"
+              kind="select"
+              options={activePeople(people).map((p) => ({ value: p.id, label: p.name }))}
+              raw={d.owner_id}
+              canEdit={canEdit}
+              onSave={(v) => saveDeal(d.id, { owner_id: v })}
+              display={
+                o ? (
+                  <PersonFilter name={o.name} onFilter={() => chooseOwner(o.id)}>
+                    <PersonAvatar person={o} />
+                    {o.name}
+                  </PersonFilter>
+                ) : (
+                  <span className="text-ink-500">No owner</span>
+                )
+              }
+            />
+          </td>
+        );
+      case 'close':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-ink-700">
+            <InlineCell label="Expected close" kind="date" display={formatDay(d.expected_close_date)} raw={d.expected_close_date} canEdit={canEdit} onSave={(v) => saveDeal(d.id, { expected_close_date: v })} />
+          </td>
+        );
+      case 'source':
+        return <td key={id} className="p-3 text-ink-700">{d.source ?? '—'}</td>;
+      case 'updated':
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-500">{formatDay(d.updated_at)}</td>;
+      default: {
+        const def = cfs.find((c) => c.code === id);
+        if (!def) return <td key={id} className="p-3" />;
+        const text = formatCustomValue(def, d.custom?.[id], { people, names: cfNames }) || '—';
+        const inline = customInline(def, d.custom?.[id]);
+        return (
+          <td key={id} className={cn('p-3 text-ink-700', onRight(id) && 'text-right')}>
+            {inline ? <InlineCell label={def.label} kind={inline.kind} options={inline.options} raw={inline.raw} display={text} canEdit={canEdit} onSave={(v) => saveDeal(d.id, { custom: { [id]: inline.send(v) } })} /> : text}
+          </td>
+        );
+      }
+    }
+  };
+
   if (loading) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deals…</div>;
-  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deals" onRetry={() => void loadPipelines()} /></div>;
+  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deals" onRetry={() => void loadPipelines().then(loadBoard)} /></div>;
 
   return (
     <div className="flex flex-col gap-4">
@@ -391,6 +506,7 @@ export function DealsView() {
                 setPipelineId(e.target.value);
                 setStageFilter('any');
                 setSelected(new Set());
+                setPage(0);
               }}
             >
               {pipelines.map((p) => (
@@ -408,9 +524,7 @@ export function DealsView() {
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, 'deal', 'export') && (
-            <Button onClick={() => void exportCsv()} disabled={matching === 0}>
-              Export
-            </Button>
+            <ExportMenu onExport={exportList} disabled={matching === 0} />
           )}
           <Link href="/deals/recurring" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Recurring deals
@@ -443,8 +557,9 @@ export function DealsView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SavedViewsBar
           entity="deals"
-          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter, sort: sort?.by ?? '', dir: sort?.dir ?? '' }, columns, layout }}
+          current={{ filters: { pipeline_id: pipelineId, status: view, search: query, owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter, sort: sort?.by ?? '', dir: sort?.dir ?? '', ...custom }, columns, layout }}
           columns={allColumns}
+          defaultColumns={DEFAULT_COLUMNS}
           onApply={applyView}
           onColumns={setColumns}
         />
@@ -557,6 +672,8 @@ export function DealsView() {
         </div>
       </div>
 
+      <CustomFilters fields={cfs} value={custom} onChange={(c) => { setCustomFilters(c); setPage(0); }} />
+
       {asList && visibleSelected.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
           <span className="px-2">
@@ -657,18 +774,7 @@ export function DealsView() {
                     />
                   </th>
                   <SortHead id="name" label="Deal" sort={sort} onSort={sortBy} />
-                  {allColumns.filter((c) => columns.includes(c.id)).map((c) => {
-                    const custom = cfs.find((x) => x.code === c.id);
-                    // A custom field the server cannot sort by gets a plain heading.
-                    if (custom && !SORTABLE_TYPES.includes(custom.type)) {
-                      return (
-                        <th key={c.id} scope="col" className="p-3 text-left font-medium">
-                          {c.label}
-                        </th>
-                      );
-                    }
-                    return <SortHead key={c.id} id={c.id} label={c.label} sort={sort} onSort={sortBy} right={c.id === 'value' || c.id === 'probability'} />;
-                  })}
+                  {shownCols.map(heading)}
                   <th scope="col" className="w-10 p-3">
                     <span className="sr-only">Actions</span>
                   </th>
@@ -698,7 +804,7 @@ export function DealsView() {
                             ['Company', d.company_name],
                             ['Contact', d.contact_name],
                             ['Stage', stageName(d.stage_id)],
-                            ['Value', rupees(d.value)],
+                            ['Value', money(currencies, d.value, d.currency, d.value_inr)],
                             ['Win %', `${d.win_probability}%`],
                             ['Owner', o?.name ?? 'No owner'],
                             ['Expected close', d.expected_close_date ? formatDay(d.expected_close_date) : null],
@@ -711,62 +817,7 @@ export function DealsView() {
                         </HoverCard>
                         {d.status === 'lost' && d.lost_reason && <p className="text-xs text-ink-500">Reason: {d.lost_reason}</p>}
                       </td>
-                      {columns.includes('company') && <td className="p-3 text-ink-700">{d.company_name ?? '—'}</td>}
-                      {columns.includes('contact') && <td className="p-3 text-ink-700">{d.contact_name ?? '—'}</td>}
-                      {columns.includes('stage') && (
-                        <td className="whitespace-nowrap p-3 text-ink-700">
-                          {/* The server applies the stage's rules (required fields), and its reason shows under the cell. */}
-                          <InlineCell label="Stage" kind="select" options={pipeline.stages.map((s) => ({ value: s.id, label: s.name }))} raw={d.stage_id} display={stageName(d.stage_id)} canEdit={!!d.can_edit && canEditDeals && d.status === 'open'} onSave={(v) => saveDeal(d.id, { stage_id: v })} />
-                        </td>
-                      )}
-                      {columns.includes('value') && (
-                        <td className="whitespace-nowrap p-3 text-right font-medium">
-                          <InlineCell label="Value" kind="money" display={formatMoney(d.value, currencyOf(currencies, d.currency))} raw={d.value} canEdit={!!d.can_edit && canEditDeals && currencyOf(currencies, d.currency).decimals === 2} onSave={(v) => saveDeal(d.id, { value: v ?? 0 })} />
-                        </td>
-                      )}
-                      {columns.includes('probability') && (
-                        <td className="p-3 text-right text-ink-700">
-                          <InlineCell label="Win probability" kind="number" display={`${d.win_probability}%`} raw={d.win_probability} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { win_probability: v ?? 0 })} />
-                        </td>
-                      )}
-                      {columns.includes('owner') && (
-                        <td className="whitespace-nowrap p-3">
-                          <InlineCell
-                            label="Owner"
-                            kind="select"
-                            options={activePeople(people).map((p) => ({ value: p.id, label: p.name }))}
-                            raw={d.owner_id}
-                            canEdit={!!d.can_edit && canEditDeals}
-                            onSave={(v) => saveDeal(d.id, { owner_id: v })}
-                            display={
-                              o ? (
-                                <PersonFilter name={o.name} onFilter={() => chooseOwner(o.id)}>
-                                  <PersonAvatar person={o} />
-                                  {o.name}
-                                </PersonFilter>
-                              ) : (
-                                <span className="text-ink-500">No owner</span>
-                              )
-                            }
-                          />
-                        </td>
-                      )}
-                      {columns.includes('close') && (
-                        <td className="whitespace-nowrap p-3 text-ink-700">
-                          <InlineCell label="Expected close" kind="date" display={formatDay(d.expected_close_date)} raw={d.expected_close_date} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { expected_close_date: v })} />
-                        </td>
-                      )}
-                      {columns.includes('source') && <td className="p-3 text-ink-700">{d.source ?? '—'}</td>}
-                      {columns.includes('updated') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDay(d.updated_at)}</td>}
-                      {cfs.filter((c) => columns.includes(c.code)).map((c) => (
-                        <td key={c.code} className="p-3 text-ink-700">
-                          {(() => {
-                            const shown = formatCustomValue(c, d.custom?.[c.code], { people, names: cfNames }) || '—';
-                            const edit = customInline(c, d.custom?.[c.code]);
-                            return edit ? <InlineCell label={c.label} kind={edit.kind} options={edit.options} raw={edit.raw} display={shown} canEdit={!!d.can_edit && canEditDeals} onSave={(v) => saveDeal(d.id, { custom: { [c.code]: edit.send(v) } })} /> : shown;
-                          })()}
-                        </td>
-                      ))}
+                      {shownCols.map((c) => cell(c.id, d))}
                       <td className="p-1">
                         <RowMenu
                           name={d.name}
@@ -869,7 +920,7 @@ export function DealsView() {
                   </article>
                 ))}
                 {col.length < colTotal && (
-                  <Button size="sm" onClick={() => void moreInStage(stage.id, col.length)}>
+                  <Button size="sm" onClick={() => void moreInStage(stage.id)}>
                     Show more ({(colTotal - col.length).toLocaleString('en-IN')} left)
                   </Button>
                 )}
@@ -881,7 +932,8 @@ export function DealsView() {
 
       {newOpen && pipeline && (
         <NewDealDialog
-          pipeline={pipeline}
+          pipelines={pipelines.filter((p) => (p.access?.add ?? 'all') !== 'none')}
+          first={pipeline}
           people={people}
           onClose={() => setNewOpen(false)}
           onCreated={(d) => router.push(`/deals/${d.id}`)}
@@ -915,115 +967,6 @@ export function DealsView() {
         />
       )}
     </div>
-  );
-}
-
-export function NewDealDialog({
-  pipeline,
-  people,
-  contactId,
-  onClose,
-  onCreated,
-}: {
-  pipeline: Pipeline & { stages: Stage[] };
-  people: Person[];
-  contactId?: string;
-  onClose: () => void;
-  onCreated: (d: Deal) => void;
-}) {
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [f, setF] = useState({ name: '', value: '', contact_id: contactId ?? '', expected_close_date: '', owner_id: '', deal_type: '', stage_id: pipeline.stages[0]?.id ?? '', currency: 'INR' });
-  // A choice only when the company has more than rupees (CRM-42).
-  const currencies = useCurrencies();
-  const usable = currencies?.currencies.filter((c) => c.is_active) ?? [];
-  const currency = currencyOf(currencies, f.currency);
-  const [custom, setCustom] = useState<Record<string, unknown>>({});
-  const [error, setError] = useState('');
-  useEffect(() => {
-    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
-  }, []);
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
-  // One save at a time: a double click must not create two records.
-  const [, once] = useOnce();
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const value = f.currency === 'INR' ? parseRupees(f.value) : parseAmount(f.value, currency.decimals);
-    if (f.value && value === null) return setError(f.currency === 'INR' ? 'Enter the value in rupees, e.g. 1,50,000' : `Enter the value in ${f.currency}, e.g. 1,500`);
-    try {
-      onCreated(
-        await api<Deal>('/deals', {
-          method: 'POST',
-          body: { name: f.name, value, pipeline_id: pipeline.id, stage_id: f.stage_id, contact_id: f.contact_id || undefined, expected_close_date: f.expected_close_date || undefined, owner_id: f.owner_id || undefined, deal_type: f.deal_type || undefined, currency: f.currency === 'INR' ? undefined : f.currency, custom },
-        }),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the deal');
-    }
-  };
-  return (
-    <Modal title="New deal" onClose={onClose}>
-      <form onSubmit={(e) => { e.preventDefault(); void once(async () => save(e)); }} className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <Labeled label="Deal name" className="md:col-span-2">
-          <input autoFocus required className={fieldClass} value={f.name} onChange={set('name')} placeholder="200 m silk for Bangalore Silks" />
-        </Labeled>
-        <div className="flex gap-2">
-          <Labeled label={`Value (${currency.symbol})`} className="min-w-0 flex-1">
-            <input inputMode="decimal" className={fieldClass} value={f.value} onChange={set('value')} placeholder={f.currency === 'INR' ? '1,50,000' : '1,500'} />
-          </Labeled>
-          {usable.length > 1 && (
-            <Labeled label="Currency">
-              <select className={cn(fieldBase, 'w-24')} value={f.currency} onChange={set('currency')}>
-                {usable.map((c) => (
-                  <option key={c.code} value={c.code}>{c.code}</option>
-                ))}
-              </select>
-            </Labeled>
-          )}
-        </div>
-        <Labeled label="Expected close date">
-          <input type="date" className={fieldClass} value={f.expected_close_date} onChange={set('expected_close_date')} />
-        </Labeled>
-        <Labeled label="Deal type">
-          <ListSelect list="deal_type" value={f.deal_type} onChange={(v) => setF({ ...f, deal_type: v })} empty="Not set" className="w-full" />
-        </Labeled>
-        <Labeled label="Contact">
-          <select className={fieldClass} value={f.contact_id} onChange={set('contact_id')}>
-            <option value="">None yet</option>
-            {contacts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}
-              </option>
-            ))}
-          </select>
-        </Labeled>
-        <Labeled label="Stage">
-          <select className={fieldClass} value={f.stage_id} onChange={set('stage_id')}>
-            {pipeline.stages.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </Labeled>
-        <Labeled label="Owner">
-          <select className={fieldClass} value={f.owner_id} onChange={set('owner_id')}>
-            <option value="">Me</option>
-            {activePeople(people).map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </Labeled>
-        <div className="md:col-span-2">
-          <CustomFieldInputs entity="deal" stageKey={f.stage_id} values={custom} onChange={setCustom} />
-        </div>
-        {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
-        <div className="flex justify-end md:col-span-2">
-          <Button type="submit" variant="primary">Create deal</Button>
-        </div>
-      </form>
-    </Modal>
   );
 }
 

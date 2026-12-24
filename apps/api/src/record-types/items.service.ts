@@ -6,7 +6,7 @@ import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from
 import { moveToBin } from '../common/recycle.js';
 import { canSee, CustomFieldsService, type FieldDef, type ItemEntity } from '../custom-fields/custom-fields.service.js';
 import { DatabaseService } from '../database/database.service.js';
-import { csvText, day, rupees } from '../exports/csv.js';
+import { allPages, cleanFormat, customCell, exportFile, EXPORT_CAP, linkedNames, peopleNames, type Cell } from '../exports/table.js';
 import { RecordTypesService, type RecordType } from './record-types.service.js';
 
 /** Who is asking. With no userId the work is the system's (an automation rule with nobody behind it): it reaches every item. */
@@ -19,7 +19,6 @@ export type LinkKind = (typeof LINK_KINDS)[number];
 const LINK_COL: Record<LinkKind, string> = { contact: 'contact_id', company: 'company_id', deal: 'deal_id', item: 'linked_item_id' };
 const LINK_TABLE: Record<LinkKind, string> = { contact: 'contacts', company: 'companies', deal: 'deals', item: 'crm_items' };
 const MAX_LINKS = 100;
-export const EXPORT_CAP = 20_000;
 export const MAX_IMPORT = 5000;
 
 /** The columns a list can be sorted by. */
@@ -359,7 +358,7 @@ export class ItemsService {
           set('amount_in_paise', type.has_products ? cur.products_total_in_paise : null);
         } else set('amount_in_paise', a);
       }
-      const { custom, changed } = await this.cf.clean(ctx, this.entity(cur.record_type_id), body.custom, { existing: cur.custom, enforce: true, stageKey: stageId, q: client });
+      const { custom, changed } = await this.cf.clean(ctx, this.entity(cur.record_type_id), body.custom, { existing: cur.custom, enforce: true, systemStages: true, stageKey: stageId, q: client });
       if (body.custom !== undefined && changed.length) set('custom', JSON.stringify(custom));
       if (!sets.length) return;
       sets.push('updated_at = now()');
@@ -624,53 +623,25 @@ export class ItemsService {
 
   // ---------------------------------------------------------------- export
 
-  /** The type's list as a CSV file: the list's own filters, the person's reach, the type's export right, and the fields they may see. */
-  async exportCsv(ctx: ItemCtx & { userId: string }, typeId: string, raw: Record<string, unknown>) {
+  /** The type's list as a file, Excel or CSV: the list's own filters, the person's reach, the type's export right, and the fields they may see. */
+  async exportFile(ctx: ItemCtx & { userId: string }, typeId: string, raw: Record<string, unknown>) {
     const type = await this.types.get(ctx, typeId);
     if (type.levels.export === 'none') throw new ForbiddenException(`You do not have permission to export ${type.name.toLowerCase()}`);
-    const { skip: _s, take: _t, ...filters } = raw;
+    const { skip: _s, take: _t, format: asked, ...filters } = raw;
+    const format = cleanFormat(asked);
     const defs = (await this.cf.defs(ctx.tenantId, this.entity(typeId))).filter((d) => canSee(d, ctx.userId));
-    const people = new Map<string, string>((await this.db.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members()`, [], ctx)).rows.map((r: Row) => [r.id, r.name]));
-    const rows: Row[] = [];
-    let total = 0;
-    for (let skip = 0; skip < EXPORT_CAP; skip += 2000) {
-      const r = await this.list(ctx, typeId, filters, { skip, take: 2000, max: 2000 });
-      total = r.total;
-      rows.push(...r.items);
-      if (rows.length >= total || r.items.length === 0) break;
-    }
-    const kept = rows.slice(0, EXPORT_CAP);
+    const people = await peopleNames(this.db, ctx);
     const who = (id: unknown) => people.get(String(id ?? '')) ?? '';
-    const value = (d: FieldDef, row: Row): string => {
-      const v = row.custom?.[d.code];
-      if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return '';
-      switch (d.type) {
-        case 'money':
-          return rupees(v);
-        case 'date':
-          return day(v);
-        case 'datetime':
-          return `${day(v)} ${new Date(new Date(v as string).getTime() + 5.5 * 3600_000).toISOString().slice(11, 16)}`;
-        case 'boolean':
-          return v ? 'Yes' : 'No';
-        case 'list':
-          return d.options.find((o) => o.code === v)?.label ?? '';
-        case 'multilist':
-          return (v as string[]).map((c) => d.options.find((o) => o.code === c)?.label).filter(Boolean).join(', ');
-        case 'person':
-          return who(v);
-        default:
-          return String(v);
-      }
-    };
+    const { rows, total } = await allPages(2000, async (skip) => {
+      const r = await this.list(ctx, typeId, filters, { skip, take: 2000, max: 2000 });
+      return { rows: r.items, total: r.total };
+    });
+    const records = await linkedNames(this.db, ctx, defs, rows);
     // An amount can be typed on an item of any type.
-    const amounts = type.has_products || kept.some((r) => r.amount_in_paise !== null);
-    const header = ['Title', 'Stage', 'Owner', ...(amounts ? ['Amount (₹)'] : []), 'Created', 'Changed', 'Added by', 'Changed by', ...defs.filter((d) => d.type !== 'record').map((d) => d.label)];
-    const csv = csvText(
-      header,
-      kept.map((r) => [r.title, r.stage_name, who(r.owner_id), ...(amounts ? [rupees(r.amount_in_paise)] : []), day(r.created_at), day(r.updated_at), who(r.created_by), who(r.updated_by), ...defs.filter((d) => d.type !== 'record').map((d) => value(d, r))])
-    );
+    const amounts = type.has_products || rows.some((r) => r.amount_in_paise !== null);
+    const header = ['Title', 'Stage', 'Owner', ...(amounts ? ['Amount (₹)'] : []), 'Created', 'Changed', 'Added by', 'Changed by', ...defs.map((d) => d.label)];
+    const cells = rows.map((r): Cell[] => [r.title, r.stage_name, who(r.owner_id), ...(amounts ? [{ amount: r.amount_in_paise }] : []), { day: r.created_at }, { day: r.updated_at }, who(r.created_by), who(r.updated_by), ...defs.map((d) => customCell(d, r, people, records))]);
     const slug = type.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'items';
-    return { filename: `${slug}-${new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10)}.csv`, csv, rows: kept.length, matching: total, truncated: total > EXPORT_CAP };
+    return { ...(await exportFile(format, slug, type.name, header, cells)), rows: rows.length, matching: total, truncated: total > EXPORT_CAP };
   }
 }

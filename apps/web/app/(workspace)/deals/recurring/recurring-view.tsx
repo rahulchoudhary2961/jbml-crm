@@ -6,14 +6,16 @@ import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { RecurringDialog } from '@/components/crm/RecurringDialog';
 import { api } from '@/lib/api';
 import { can, useAccess } from '@/lib/access';
-import { formatDay, rupees } from '@/lib/deals';
-import { everyText, type RecurringDeal } from '@/lib/recurring';
+import { useCurrencies } from '@/lib/currencies';
+import { formatDay } from '@/lib/deals';
+import { carriesText, everyText, type RecurringDeal } from '@/lib/recurring';
 import { personById, type Person } from '@/lib/tasks';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
 
 /** All recurring deals (CRM-37): when each makes its next deal, and pause, change or stop. */
 export function RecurringView() {
   const access = useAccess();
+  const currencies = useCurrencies();
   const [rows, setRows] = useState<RecurringDeal[] | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [error, setError] = useState<unknown>(null);
@@ -88,7 +90,7 @@ export function RecurringView() {
                 <tr key={t.id} className="border-b border-line last:border-0">
                   <td className="px-3 py-2">
                     {t.source_deal_id ? <Link href={`/deals/${t.source_deal_id}`} className="font-medium text-ink hover:underline">{t.name}</Link> : <span className="font-medium">{t.name}</span>}
-                    <p className="text-sm text-ink-500">{rupees(t.value)} · {t.pipeline_name}</p>
+                    <p className="text-sm text-ink-500">{carriesText(currencies, t)} · {t.pipeline_name}</p>
                     {t.last_error && <p role="alert" className="text-sm text-danger-text">{t.last_error}</p>}
                   </td>
                   <td className="px-3 py-2">
@@ -131,7 +133,7 @@ export function RecurringView() {
           </table>
         </div>
       )}
-      {editing && <RecurringDialog template={editing} people={people} onClose={() => setEditing(null)} onSaved={() => { setNotice('Schedule saved.'); void load(); }} />}
+      {editing && <RecurringDialog template={editing} people={people} onClose={() => setEditing(null)} onSaved={(said) => { setNotice(said ?? 'Schedule saved.'); void load(); }} />}
     </div>
   );
 }

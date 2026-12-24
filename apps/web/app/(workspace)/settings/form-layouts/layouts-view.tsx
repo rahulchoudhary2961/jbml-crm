@@ -271,6 +271,10 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
             </p>
           )}
 
+          {(entity === 'quote' || entity === 'invoice') && (
+            <p className="text-sm text-ink-500">The customer and the date always show. The items and the totals are not part of the layout: they stay below these fields.</p>
+          )}
+
           <ol className="flex flex-col gap-3">
             {sections.map((s, si) => (
               <li key={s.id} className="rounded-lg border border-line bg-surface p-3">

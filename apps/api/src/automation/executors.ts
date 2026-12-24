@@ -16,6 +16,7 @@ import { PeopleService } from '../tasks/people.service.js';
 import { ExceptionsService } from '../exceptions/exceptions.service.js';
 import { RecordProductsService } from '../record-products/record-products.service.js';
 import { DocumentsService } from '../documents/documents.service.js';
+import { publicDocumentLink } from '../documents/public-link.js';
 import { PostgresFileStorage } from '../documents/storage.js';
 import { HistoryService } from '../history/history.service.js';
 import { ItemsService } from '../record-types/items.service.js';
@@ -251,21 +252,24 @@ export class AutomationExecutors {
     }
     if (x.test) return { message: `Would copy the deal as “${name}”` };
     const d = x.record;
+    // The amount, currency, product lines and visibility come from the deal itself, in the creation, with a link back to it.
     const copy = await this.deals.createDeal(this.ctx(x), {
-      name, pipeline_id: pipelineId, stage_id: stage && stage !== 'won' && stage !== 'lost' ? stage : undefined, value: d.value ?? undefined, owner_id: owner,
+      name, pipeline_id: pipelineId, stage_id: stage && stage !== 'won' && stage !== 'lost' ? stage : undefined, owner_id: owner,
       expected_close_date: d.expected_close_date ?? undefined, contact_id: d.contact_id ?? undefined, company_id: d.company_id ?? undefined,
       source: d.source ?? undefined, deal_type: d.deal_type ?? undefined, description: d.description ?? undefined, custom: d.custom ?? undefined,
-    });
+    }, x.recordId);
     if (timeline) {
-      await this.db.query(
-        `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, old_value, new_value, user_id, body, created_at)
-         SELECT tenant_id, $2, activity_type, old_value, new_value, user_id, body, created_at FROM deal_activities WHERE deal_id = $1 AND activity_type <> 'created'`,
-        [x.recordId, copy.id],
-        this.ctx(x)
-      );
+      await this.db.transaction(async (client) => {
+        // Old notes are not news: they do not make the copy ask for attention.
+        await client.query(`SELECT set_config('app.skip_attention', 'on', true)`);
+        await client.query(
+          `INSERT INTO deal_activities (tenant_id, deal_id, activity_type, old_value, new_value, user_id, body, created_at)
+           SELECT tenant_id, $2, activity_type, old_value, new_value, user_id, body, created_at FROM deal_activities
+            WHERE deal_id = $1 AND activity_type NOT IN ('created', 'copied')`,
+          [x.recordId, copy.id]
+        );
+      }, this.ctx(x));
     }
-    await this.db.query(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, user_id, body) VALUES ($1, $2, 'activity', $3, $4)`,
-      [x.tenantId, copy.id, x.userId, `Copied by automation from “${String(d.name).slice(0, 120)}”`], this.ctx(x));
     return { message: `Copied the deal as “${name}”`, result: { deal_id: copy.id } };
   }
 
@@ -688,7 +692,7 @@ export class AutomationExecutors {
     const doc = await this.documents.save(this.ctx(x), { record_type: x.entity, record_id: x.recordId, template_key: key });
     let link: string | null = null;
     if (x.s.public_link === true) link = (await this.documents.setLink(this.ctx(x), doc.id, true)).link_token;
-    return { message: 'Made the document', result: { document_id: doc.id, public_link: link ? `/api/documents/public/${link}` : null } };
+    return { message: 'Made the document', result: { document_id: doc.id, public_link: link ? publicDocumentLink(link) : null } };
   }
 
   // ---- Flow and data -------------------------------------------------------------------------------------------------------------

@@ -60,6 +60,8 @@ export type Meta = {
   targets: FormTarget[];
   entities_of: Record<FormTarget, string[]>;
   catalog: Record<string, CatalogField[]>;
+  /** Custom fields staff must fill on every save, by kind of record; can_ask: whether a form may show the field to visitors. */
+  required_custom?: Record<string, { key: string; label: string; can_ask: boolean }[]>;
   people: { id: string; name: string; away_until: string | null }[];
   accents: string[];
   recaptcha_configured: boolean;

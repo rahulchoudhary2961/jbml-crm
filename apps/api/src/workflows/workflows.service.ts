@@ -1,25 +1,39 @@
 import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { canEditSql, requireCan, requireRight, hasRight } from '../common/access.js';
-import { FIELDS } from '../automation/catalogue.js';
+import { FIELDS, type FieldDef } from '../automation/catalogue.js';
 import { customFields } from '../automation/custom.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { cleanConditions, OPERATORS } from '../automation/conditions.js';
 import { RULES, TRIGGERS } from '../automation/catalogue.js';
-import { WorkflowEngine } from './engine.js';
-import { STEP_TYPES, STEP_LABELS, START_MODES, EXCLUDED_RULE_TYPES, missingIn, validateStates, validateSteps, type State, type Step } from './catalogue.js';
-import { WORKFLOW_ENTITIES, type WorkflowEntity } from './records.js';
+import { WorkflowEngine, type LoopResult } from './engine.js';
+import { STEP_TYPES, STEP_LABELS, START_MODES, EXCLUDED_RULE_TYPES, LOOP_STEPS_MAX, called, canLoop, leftIn, loopOver, problemIn, validateStates, validateSteps, type Known, type State, type Step } from './catalogue.js';
+import { MANY, RECORD_TABLE, WORKFLOW_ENTITIES, isWorkflowEntity, type WorkflowEntity } from './records.js';
 
 type Ctx = { tenantId: string; userId: string };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACCESS: Record<WorkflowEntity, 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice'> = {
   lead: 'lead', deal: 'deal', contact: 'contact', company: 'company', quote: 'quote', invoice: 'invoice',
 };
-const RECORD_TABLE = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices' } as const;
+/** What each kind of record is called on screen, from its row x. */
+const NAME_SQL: Record<WorkflowEntity, string> = {
+  lead: 'x.name', deal: 'x.name', contact: `concat_ws(' ', x.first_name, x.last_name)`, company: 'x.name', quote: 'x.invoice_number', invoice: 'x.invoice_number',
+};
+/** A company's own field. Its name means nothing once the field is removed, or in another company. */
+const isCustom = (key: string) => /^custom\.cf_[0-9a-f]{10}$/.test(key);
 /** The state a state-based run (r) is in, by name; NULL for a step-by-step one. */
 const STATE_NAME = `(SELECT x->>'name' FROM jsonb_array_elements(COALESCE(r.states_snapshot, '[]')) x WHERE x->>'id' = r.state) AS state_name`;
 /** How many workflows one company may build (the "limit reached" state). */
 export const WORKFLOW_LIMIT = 50;
+
+/** What the checks refuse is the person's to fix, never a server error. */
+function refusing<T>(check: () => T): T {
+  try {
+    return check();
+  } catch (err) {
+    throw err instanceof HttpException ? err : new BadRequestException(err instanceof Error ? err.message : String(err));
+  }
+}
 
 function entityOf(v: unknown): WorkflowEntity {
   if (typeof v !== 'string' || !(WORKFLOW_ENTITIES as readonly string[]).includes(v)) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes or invoices');
@@ -60,7 +74,8 @@ export class WorkflowsService {
       this.cf.list(ctx),
     ]);
     return {
-      step_types: STEP_TYPES.map((t) => ({ type: t, label: STEP_LABELS[t] })),
+      step_types: STEP_TYPES.map((t) => ({ type: t, label: STEP_LABELS[t], in_loop: canLoop(t) })),
+      loop_blocks_max: LOOP_STEPS_MAX,
       start_modes: START_MODES,
       entities: WORKFLOW_ENTITIES,
       fields: Object.fromEntries(WORKFLOW_ENTITIES.map((e) => [e, [...FIELDS[e], ...customFields(custom.fields.filter((d) => d.entity === e), ctx.userId)].map((f) => (f.type === 'stage' ? { ...f, options: stages[e] ?? [] } : f))])),
@@ -70,16 +85,33 @@ export class WorkflowsService {
     };
   }
 
-  /** `ready`: it is (to be) turned on, so every block must have what it needs. One that is off can be saved half done. */
+  /** Every field of a kind of record, also a custom one kept private from this person: a colleague may have used it in a workflow. */
+  private async fieldsOf(ctx: Ctx, entity: WorkflowEntity): Promise<FieldDef[]> {
+    return [...FIELDS[entity], ...customFields(await this.cf.defs(ctx.tenantId, entity))];
+  }
+
+  /** `ready`: it is (to be) turned on, so every block must be able to run. One that is off can be saved half done. */
   private async validate(ctx: Ctx, entity: WorkflowEntity, body: Record<string, unknown>, kind: 'sequential' | 'states', ready: boolean) {
-    // Every custom field, also one kept private from this person: a colleague may have used it here.
-    const fields = [...FIELDS[entity], ...customFields(await this.cf.defs(ctx.tenantId, entity))].map((f) => f.key);
-    try {
-      return this.check(entity, body, fields, kind, ready);
-    } catch (err) {
-      // What the checks refuse is the person's to fix, never a server error.
-      throw err instanceof HttpException ? err : new BadRequestException(err instanceof Error ? err.message : String(err));
+    const own = await this.fieldsOf(ctx, entity);
+    const v = refusing(() => this.check(entity, body, own.map((f) => f.key), kind, ready));
+    const blocks = [...v.steps.map((s) => ({ s, where: '' })), ...v.states.flatMap((st) => st.steps.map((s) => ({ s, where: `“${st.name}”, ` })))];
+    const known: Known = { fields: { [entity]: own }, people: [] };
+    // A loop may go through another kind of record. What is in it reads those records, so whoever builds it must be able to see them as well.
+    for (const { s } of blocks) {
+      const over = s.type === 'loop' ? loopOver(s, entity) : entity;
+      if (!isWorkflowEntity(over) || known.fields[over]) continue;
+      await requireCan(this.db, ctx, ACCESS[over], 'read', `${called(s)} goes through ${MANY[over]}, which you do not have access to`);
+      known.fields[over] = await this.fieldsOf(ctx, over);
     }
+    if (!ready) return v;
+    known.people = (await this.db.query(`SELECT id, COALESCE(full_name, email) AS name, status = 'active' AS active FROM tenant_members()`, [], ctx)).rows;
+    const need = (where: string, problem: string | null) => {
+      if (problem) throw new BadRequestException(`${where}: ${problem}. Or turn the workflow off to save it unfinished.`);
+    };
+    for (const { s, where } of blocks) need(`${where}${called(s)}`, problemIn(s, entity, known));
+    for (const st of v.states) for (const b of st.buttons) need(`“${st.name}”, the button “${b.label}”`, leftIn(b.who, known));
+    need('The person it acts as', leftIn(v.runAs, known));
+    return v;
   }
 
   private check(entity: WorkflowEntity, body: Record<string, unknown>, fields: string[], kind: 'sequential' | 'states', ready: boolean) {
@@ -87,23 +119,29 @@ export class WorkflowsService {
     if (!name || name.length > 200) throw new BadRequestException('Give the workflow a name (1-200 characters)');
     const startMode = String(body.start_mode ?? '');
     if (!(START_MODES as readonly string[]).includes(startMode)) throw new BadRequestException('Choose when it starts');
-    const startFields = Array.isArray(body.start_fields) ? body.start_fields.map(String).filter((f) => fields.includes(f)) : [];
-    const startConditions = cleanConditions(body.start_conditions, fields);
+    // A custom field that is gone, or is another company's, is kept while the workflow is off: so it can still be imported, opened and turned off.
+    const conditions = (raw: unknown, where: string, used: boolean) => {
+      const lost = (Array.isArray(raw) ? raw : []).flat().map((x) => String(x?.field ?? '')).filter((f) => isCustom(f) && !fields.includes(f));
+      if (lost.length && used) throw new BadRequestException(`${where}: a field it checks is no longer there. Choose another, or turn the workflow off to save it unfinished.`);
+      return cleanConditions(raw, [...fields, ...lost]);
+    };
+    const wanted = Array.isArray(body.start_fields) ? body.start_fields.map(String) : [];
+    const startFields = wanted.filter((f) => fields.includes(f) || (!ready && isCustom(f)));
+    // With none left it would start on every change, which nobody asked for.
+    if (startMode === 'change' && wanted.length && !startFields.length) throw new BadRequestException('The field that starts it is no longer there. Choose again what starts it.');
+    const startConditions = conditions(body.start_conditions, 'Starts only if', ready && startMode !== 'manual');
     const states: State[] = kind === 'states' ? validateStates(entity, body.states) : [];
     const steps: Step[] = kind === 'states' ? [] : validateSteps(entity, body.steps ?? []);
-    const required = (type: string) => RULES.find((r) => r.type === type)?.settings.filter((s) => s.required) ?? [];
     for (const [s, where] of [...steps.map((x) => [x, ''] as const), ...states.flatMap((st) => st.steps.map((x) => [x, `“${st.name}”, `] as const))]) {
       if (s.type === 'goto' && kind !== 'states') throw new BadRequestException(`“${s.name}” only works in a workflow with states`);
-      if (s.type === 'condition') s.settings = { ...s.settings, conditions: cleanConditions(s.settings.conditions, fields) };
+      if (s.type === 'condition') s.settings = { ...s.settings, conditions: conditions(s.settings.conditions, `${where}${called(s)}`, ready) };
       // {{var.<name>}} is only recognised with these characters, so any other name would never be filled in.
       const key = s.type === 'set_variable' ? String(s.settings.key ?? '').trim() : '';
       if (key && !/^[A-Za-z0-9_-]{1,40}$/.test(key)) throw new BadRequestException(`${where}“${s.name}”: a variable's name can have English letters, numbers, - and _, for example budget_ok`);
-      const gap = ready ? missingIn(s, required) : null;
-      if (gap) throw new BadRequestException(`${where}“${s.name}”: ${gap}. Or turn the workflow off to save it unfinished.`);
       if (s.type === 'rule' && s.settings.rule_type) {
         const type = String(s.settings.rule_type);
         const d = RULES.find((r) => r.type === type && r.status === 'ready' && !EXCLUDED_RULE_TYPES.has(type));
-        if (!d || !d.entities.includes(entity as any)) throw new BadRequestException(`${where}“${s.name}”: choose a rule that can run on ${entity === 'company' ? 'companies' : `${entity}s`}`);
+        if (!d || !d.entities.includes(entity as any)) throw new BadRequestException(`${where}“${s.name}”: choose a rule that can run on ${MANY[entity]}`);
       }
     }
     const variables = Array.isArray(body.variables) ? body.variables.filter((v: any) => v && typeof v.key === 'string' && /^[a-z][a-z0-9_]{0,40}$/.test(v.key)).slice(0, 50) : [];
@@ -115,7 +153,7 @@ export class WorkflowsService {
   async create(ctx: Ctx, body: Record<string, unknown>) {
     await requireRight(this.db, ctx, 'automation', 'build workflows');
     const entity = entityOf(body.entity);
-    await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity === 'quote' ? 'quotes' : entity === 'company' ? 'companies' : `${entity}s`}`);
+    await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${MANY[entity]}`);
     const count = (await this.db.query(`SELECT count(*)::int AS n FROM workflow_definitions WHERE deleted_at IS NULL`, [], ctx)).rows[0].n;
     if (count >= WORKFLOW_LIMIT) throw new BadRequestException(`A company may build up to ${WORKFLOW_LIMIT} workflows`);
     const kind = body.kind === 'states' ? 'states' : 'sequential';
@@ -186,7 +224,7 @@ export class WorkflowsService {
     await requireRight(this.db, ctx, 'automation', 'build workflows');
     if (body?.format !== 'crm-workflow') throw new BadRequestException('That is not a workflow file');
     const entity = entityOf(body.entity);
-    await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${entity}s`);
+    await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${MANY[entity]}`);
     const kind = body.kind === 'states' ? 'states' : 'sequential';
     const states = (Array.isArray(body.states) ? (body.states as Record<string, any>[]) : []).map((s) => ({
       ...s,
@@ -208,9 +246,9 @@ export class WorkflowsService {
     return this.get(ctx, r.rows[0].id);
   }
 
-  /** Clears people pickers in imported steps; pipelines and stages are plain text here (CRM-46 has none of its own pickers
-   * yet beyond people), so the person re-adding the workflow chooses them again on the designer screen. */
-  private stripIds(steps: unknown): unknown {
+  /** Clears who and which pipeline was chosen in imported blocks, a loop's own blocks included, so the person importing the workflow chooses
+   * them again. What a block compares with or writes into a field is no such choice: without it, the field would be emptied on the record. */
+  private stripIds(steps: unknown): unknown[] {
     if (!Array.isArray(steps)) return [];
     const clear = (v: unknown): unknown => {
       if (typeof v === 'string' && UUID.test(v)) return null;
@@ -218,7 +256,16 @@ export class WorkflowsService {
       if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clear(x)]));
       return v;
     };
-    return steps.map((s: any) => ({ ...s, settings: { ...(clear(s.settings) as Record<string, unknown>), fields: s.settings?.fields, conditions: s.settings?.conditions } }));
+    const chosen = (settings: unknown): Record<string, unknown> => {
+      const s = (settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {}) as Record<string, unknown>;
+      const out = clear(s) as Record<string, unknown>;
+      for (const k of ['fields', 'conditions']) if (k in s) out[k] = s[k];
+      if (Array.isArray(s.steps)) out.steps = this.stripIds(s.steps);
+      // A "Run an automation rule" block keeps the rule's own settings one level down.
+      if (s.settings) out.settings = chosen(s.settings);
+      return out;
+    };
+    return steps.map((s) => (s && typeof s === 'object' ? { ...s, settings: chosen((s as Step).settings) } : s));
   }
 
   // ---- running --------------------------------------------------------------------------------------------------------------
@@ -253,21 +300,65 @@ export class WorkflowsService {
         ORDER BY (status = 'active') DESC, started_at DESC LIMIT 20`,
       [entity, recordId], ctx
     )).rows;
-    const ids = runs.map((r) => r.id);
+    const steps = await this.stepsOf(ctx, runs.map((r) => r.id));
+    const buttons = new Map<string, { id: string; label: string; to: string }[]>();
+    for (const r of runs) if (r.status === 'active' && r.state) buttons.set(r.id, await this.engine.buttonsFor(ctx.tenantId, r.id, ctx.userId, canEdit));
+    return runs.map((r) => {
+      const own = steps.filter((s) => s.run_id === r.id);
+      return { ...r, buttons: buttons.get(r.id) ?? [], steps: own, waiting_on: own.find((s) => s.status === 'waiting')?.step_name ?? null };
+    });
+  }
+
+  /** The blocks of these runs, in order: what each did or why it could not, who was asked, and through how many records a loop went. */
+  private async stepsOf(ctx: Ctx, runs: string[]) {
     const steps = (await this.db.query(
-      `SELECT id, run_id, step_index, step_type, step_name, state_name, status, message, error, run_at, finished_at FROM workflow_run_steps WHERE run_id = ANY($1::uuid[]) ORDER BY step_index`, [ids], ctx
+      `SELECT id, run_id, step_index, step_type, step_name, state_name, status, message, error, run_at, finished_at,
+              CASE WHEN jsonb_typeof(result->'rounds') = 'array' THEN jsonb_array_length(result->'rounds') END AS rounds
+         FROM workflow_run_steps WHERE run_id = ANY($1::uuid[]) ORDER BY step_index`, [runs], ctx
     )).rows;
     const approvals = (await this.db.query(
       `SELECT a.run_step_id, a.status, a.comment, a.decided_at, COALESCE(m.full_name, m.email) AS name
          FROM workflow_approvals a JOIN workflow_run_steps s ON s.id = a.run_step_id LEFT JOIN tenant_members() m ON m.id = a.approver_id
-        WHERE s.run_id = ANY($1::uuid[]) ORDER BY a.sequence`, [ids], ctx
+        WHERE s.run_id = ANY($1::uuid[]) ORDER BY a.sequence`, [runs], ctx
     )).rows;
-    const buttons = new Map<string, { id: string; label: string; to: string }[]>();
-    for (const r of runs) if (r.status === 'active' && r.state) buttons.set(r.id, await this.engine.buttonsFor(ctx.tenantId, r.id, ctx.userId, canEdit));
-    return runs.map((r) => {
-      const own = steps.filter((s) => s.run_id === r.id).map((s) => ({ ...s, approvals: approvals.filter((a) => a.run_step_id === s.id) }));
-      return { ...r, buttons: buttons.get(r.id) ?? [], steps: own, waiting_on: own.find((s) => s.status === 'waiting')?.step_name ?? null };
-    });
+    return steps.map((s) => ({ ...s, approvals: approvals.filter((a) => a.run_step_id === s.id) }));
+  }
+
+  private async runRow(ctx: Ctx, runId: string) {
+    const r = UUID.test(runId)
+      ? (await this.db.query(`SELECT id, workflow_id, workflow_name, entity, record_id, status, cursor, stop_reason, started_at, finished_at, state, ${STATE_NAME} FROM workflow_runs r WHERE id = $1`, [runId], ctx)).rows[0]
+      : null;
+    if (!r) throw new NotFoundException('That run was not found');
+    return r;
+  }
+
+  /** The names of these records, for as many as this person may see. */
+  private async names(ctx: Ctx, entity: WorkflowEntity, ids: string[]): Promise<Map<string, string>> {
+    const r = await this.db.query(`SELECT x.id, ${NAME_SQL[entity]} AS name FROM ${RECORD_TABLE[entity]} x WHERE x.id = ANY($1::uuid[])`, [ids], ctx);
+    return new Map(r.rows.map((x) => [x.id as string, (x.name as string | null) ?? '']));
+  }
+
+  /** One run, block by block, for the Runs tab. What its blocks said is about the record, so it shows only to who may see that. */
+  async run(ctx: Ctx, runId: string) {
+    await requireRight(this.db, ctx, 'automation', 'see workflow runs');
+    const r = await this.runRow(ctx, runId);
+    const seen = (await this.names(ctx, r.entity, [r.record_id])).size > 0;
+    const steps = await this.stepsOf(ctx, [runId]);
+    return { ...r, seen, steps: seen ? steps : steps.map((s) => ({ ...s, message: null, error: null, approvals: [] })) };
+  }
+
+  /** What a loop did with each record. A record this person may not see, or that is in the recycle bin, is counted but not named, and what was said about it is left out. */
+  async rounds(ctx: Ctx, runId: string, stepId: string) {
+    const r = await this.runRow(ctx, runId);
+    if (!(await this.names(ctx, r.entity, [r.record_id])).size && !(await hasRight(this.db, ctx, 'automation'))) throw new NotFoundException('That run was not found');
+    const s = UUID.test(stepId) ? (await this.db.query(`SELECT result FROM workflow_run_steps WHERE id = $1 AND run_id = $2`, [stepId, runId], ctx)).rows[0] : null;
+    const result = s?.result as LoopResult | null | undefined;
+    if (!Array.isArray(result?.rounds)) throw new NotFoundException('That block did not go through any records');
+    const names = await this.names(ctx, result.entity, result.rounds.map((x) => x.id));
+    return {
+      entity: result.entity,
+      rounds: result.rounds.map((x) => (names.has(x.id) ? { ...x, name: names.get(x.id) } : { id: null, name: null, blocks: x.blocks.map((b) => ({ ...b, said: '' })) })),
+    };
   }
 
   /** The Workflows box on a record: its runs, and the workflows a person may start on it by hand. */
@@ -307,9 +398,8 @@ export class WorkflowsService {
     await requireRight(this.db, ctx, 'automation', 'see workflow runs');
     const r = await this.db.query(
       `SELECT id, workflow_id, workflow_name, entity, record_id, status, cursor, stop_reason, started_at, finished_at, ${STATE_NAME},
-              CASE entity WHEN 'lead' THEN (SELECT x.name FROM leads x WHERE x.id = r.record_id) WHEN 'deal' THEN (SELECT x.name FROM deals x WHERE x.id = r.record_id)
-                          WHEN 'contact' THEN (SELECT concat_ws(' ', x.first_name, x.last_name) FROM contacts x WHERE x.id = r.record_id)
-                          WHEN 'company' THEN (SELECT x.name FROM companies x WHERE x.id = r.record_id) ELSE (SELECT x.invoice_number FROM invoices x WHERE x.id = r.record_id) END AS record_name
+              CASE WHEN status = 'active' THEN (SELECT s.step_name FROM workflow_run_steps s WHERE s.run_id = r.id AND s.status = 'waiting' ORDER BY s.step_index LIMIT 1) END AS waiting_on,
+              CASE entity ${WORKFLOW_ENTITIES.map((e) => `WHEN '${e}' THEN (SELECT ${NAME_SQL[e]} FROM ${RECORD_TABLE[e]} x WHERE x.id = r.record_id)`).join(' ')} END AS record_name
          FROM workflow_runs r
         WHERE ($1::uuid IS NULL OR workflow_id = $1) ORDER BY started_at DESC LIMIT 200`,
       [workflowId ?? null], ctx

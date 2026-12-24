@@ -104,8 +104,8 @@ export class RecordTypesController {
   }
 
   @Get(':id/export')
-  exportCsv(@NestRequest() req: any, @Param('id') id: string, @Query() query: Record<string, string>) {
-    return this.items.exportCsv(ctx(req), id, query);
+  exportFile(@NestRequest() req: any, @Param('id') id: string, @Query() query: Record<string, string>) {
+    return this.items.exportFile(ctx(req), id, query);
   }
 }
 

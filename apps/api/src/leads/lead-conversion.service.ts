@@ -3,10 +3,12 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { parseGstin } from '../common/gst.js';
-import { emailNorms, phoneNorms, type Point } from '../common/contact-points.js';
+import type { Point } from '../common/contact-points.js';
+import { clientReach, companyMatches, contactMatches } from '../contacts/duplicates.js';
 import { hasRight, requireCan, withCompanyWide, requirePipelineAdd } from '../common/access.js';
-import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { CustomFieldsService, requiredFields } from '../custom-fields/custom-fields.service.js';
 import { missingRequired, requiredMessage } from '../deals/deals.service.js';
+import { GONE } from './leads.service.js';
 import { moveLinesToDeal } from '../record-products/record-products.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
@@ -32,7 +34,14 @@ export type ConvertInput = {
   skip_duplicate_check?: boolean;
   /** Make the lead's custom fields on the new records when they do not have them (owner or admin only, ADM-13). */
   create_custom_fields?: boolean;
+  /** Custom fields of the new records, typed in the convert form, by field code: they win over what the lead carries across. */
+  contact_custom?: Record<string, unknown>;
+  company_custom?: Record<string, unknown>;
+  deal_custom?: Record<string, unknown>;
 };
+
+type NewKind = 'contact' | 'company' | 'deal';
+const TYPED = { contact: 'contact_custom', company: 'company_custom', deal: 'deal_custom' } as const;
 
 const LEAD_FIELDS = `id, name, email, phone, phone_normalized, email_lower, status, gstin, owner_id, source, notes,
                      company_name, title, website, city, state_code, expected_value, expected_value_manual, currency, contact_id, company_id,
@@ -67,33 +76,29 @@ export class LeadConversionService {
     return r.rows[0];
   }
 
-  /** Contacts and companies that look like the lead (same phone, email, GSTIN or company name). */
+  /**
+   * Contacts and companies that look like the lead: same phone, email, GSTIN or company name. The whole company is checked, as when a lead
+   * is added; of a record outside the person's role they are told only that it exists and who has it (`hidden`).
+   */
   private async matches(client: PoolClient, lead: Record<string, any>, companyName?: string | null) {
-    // Any of the lead's numbers or emails matches any of a contact's (CRM-28).
-    const phoneKeys = phoneNorms((lead.phones ?? []) as Point[]);
-    const emailKeys = emailNorms((lead.emails ?? []) as Point[]);
-    const contacts = phoneKeys.length || emailKeys.length
+    const reach = clientReach(client);
+    // Any of the lead's numbers or emails matches any of a contact's or a company's (CRM-28).
+    const phones = ((lead.phones ?? []) as Point[]).map((p) => p.value);
+    const emails = ((lead.emails ?? []) as Point[]).map((p) => p.value);
+    const people = await contactMatches(reach, { phones, emails });
+    const firms = await companyMatches(reach, { gstin: lead.gstin, name: companyName ?? lead.company_name, phones, emails });
+    const contacts = people.ids.length
       ? (
           await client.query(
             `SELECT p.id, p.first_name, p.last_name, p.email, p.phone, p.phone_normalized, p.title, p.company_id, c.name AS company_name
              FROM contacts p LEFT JOIN companies c ON c.id = p.company_id
-             WHERE p.id IN (SELECT contact_id FROM contact_point_keys WHERE kind = 'phone' AND key = ANY($1::text[])
-                            UNION SELECT contact_id FROM contact_point_keys WHERE kind = 'email' AND key = ANY($2::text[]))
-             ORDER BY p.created_at DESC LIMIT 10`,
-            [phoneKeys, emailKeys]
+             WHERE p.id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], p.id)`,
+            [people.ids]
           )
         ).rows
       : [];
-    const name = (companyName ?? lead.company_name ?? '').trim();
-    const companies = lead.gstin || name
-      ? (
-          await client.query(
-            `SELECT id, name, gstin, state_code FROM companies
-             WHERE ($1::text IS NOT NULL AND gstin = $1) OR ($2::text <> '' AND lower(name) = lower($2))
-             ORDER BY created_at DESC LIMIT 10`,
-            [lead.gstin, name]
-          )
-        ).rows
+    const companies = firms.ids.length
+      ? (await client.query(`SELECT id, name, gstin, state_code, phone, email FROM companies WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)`, [firms.ids])).rows
       : [];
     // The client chosen on the lead (CRM-28) comes first, so the form preselects it.
     if (lead.contact_id && !contacts.some((c: { id: string }) => c.id === lead.contact_id)) {
@@ -109,11 +114,12 @@ export class LeadConversionService {
       contacts.sort((a: { id: string }, b: { id: string }) => (a.id === lead.contact_id ? -1 : b.id === lead.contact_id ? 1 : 0));
     }
     if (lead.company_id && !companies.some((c: { id: string }) => c.id === lead.company_id)) {
-      companies.unshift(...(await client.query(`SELECT id, name, gstin, state_code FROM companies WHERE id = $1`, [lead.company_id])).rows);
+      companies.unshift(...(await client.query(`SELECT id, name, gstin, state_code, phone, email FROM companies WHERE id = $1`, [lead.company_id])).rows);
     } else if (lead.company_id) {
       companies.sort((a: { id: string }, b: { id: string }) => (a.id === lead.company_id ? -1 : b.id === lead.company_id ? 1 : 0));
     }
-    return { contacts, companies };
+    // The client a repeat lead already names is not a duplicate of itself.
+    return { contacts, companies, hidden: { contacts: people.hidden.filter((h) => h.id !== lead.contact_id), companies: firms.hidden.filter((h) => h.id !== lead.company_id) } };
   }
 
   private async defaultPipeline(client: PoolClient) {
@@ -121,6 +127,7 @@ export class LeadConversionService {
     const pipelines = (
       await client.query(
         `SELECT p.id, p.name, p.is_default,
+                (SELECT s.id FROM pipeline_stages s WHERE s.pipeline_id = p.id ORDER BY s.position LIMIT 1) AS first_stage_id,
                 COALESCE((SELECT s.required_fields FROM pipeline_stages s WHERE s.pipeline_id = p.id ORDER BY s.position LIMIT 1), '[]'::jsonb) AS first_stage_required
          FROM pipelines p ORDER BY p.is_default DESC, p.name`
       )
@@ -133,6 +140,12 @@ export class LeadConversionService {
     return this.db.transaction(async (client) => {
       const lead = await this.lead(client, leadId);
       const { pipelines, default_id } = await this.defaultPipeline(client);
+      const ctx = { tenantId, userId };
+      const kinds = ['contact', 'company', 'deal'] as const;
+      const carried = {} as Record<NewKind, { custom: Record<string, unknown>; unmatched: string[] }>;
+      for (const to of kinds) carried[to] = await this.cf.copy(ctx, 'lead', to, (lead.custom ?? {}) as Record<string, unknown>, { q: client });
+      // Required custom fields a new record of each kind would still lack, so the form asks for them before it converts (CRM-05, ADM-13).
+      const lacks = async (to: NewKind, stageId: string | null) => requiredFields(await this.cf.defs(tenantId, to, client), carried[to].custom, stageId, userId).map((d) => d.code);
       const company = lead.company_name || lead.gstin
         ? { name: lead.company_name ?? '', gstin: lead.gstin, state_code: lead.state_code, website: lead.website, city: lead.city }
         : null;
@@ -152,16 +165,23 @@ export class LeadConversionService {
         },
         matches: await this.matches(client, lead),
         pipelines,
+        missing: {
+          contact: await lacks('contact', null),
+          company: await lacks('company', null),
+          // By pipeline: a deal starts at its pipeline's first stage, which may require more.
+          deal: Object.fromEntries(await this.eachInTurn(pipelines as { id: string; first_stage_id: string | null }[], async (p) => [p.id, await lacks('deal', p.first_stage_id)] as const)),
+        },
         // Custom fields the lead has values in that a new record of each kind has no field for (ADM-13).
-        custom_unmatched: Object.keys(lead.custom ?? {}).length
-          ? {
-              contact: (await this.cf.copy({ tenantId, userId }, 'lead', 'contact', lead.custom, { q: client })).unmatched,
-              company: (await this.cf.copy({ tenantId, userId }, 'lead', 'company', lead.custom, { q: client })).unmatched,
-              deal: (await this.cf.copy({ tenantId, userId }, 'lead', 'deal', lead.custom, { q: client })).unmatched,
-            }
-          : { contact: [], company: [], deal: [] },
+        custom_unmatched: { contact: carried.contact.unmatched, company: carried.company.unmatched, deal: carried.deal.unmatched },
       };
     }, { tenantId });
+  }
+
+  /** Runs one after another: a transaction's connection takes one query at a time. */
+  private async eachInTurn<T, R>(list: T[], fn: (x: T) => Promise<R>): Promise<R[]> {
+    const out: R[] = [];
+    for (const x of list) out.push(await fn(x));
+    return out;
   }
 
   /** One step (CRM-05): contact, company and deal in one transaction. */
@@ -200,11 +220,21 @@ export class LeadConversionService {
       if (!data.skip_duplicate_check && !data.contact_id) {
         const found = await this.matches(client, lead, companyName);
         const companyClash = !data.company_id && companyName ? found.companies : [];
-        if (found.contacts.length || companyClash.length) {
+        // Records outside the person's role stop it too, when a new one of that kind would be made beside them.
+        const hidden = {
+          contacts: data.create_contact !== false ? found.hidden.contacts : [],
+          companies: !data.company_id && companyName && data.create_company !== false ? found.hidden.companies : [],
+        };
+        const seen = found.contacts.length || companyClash.length;
+        if (seen || hidden.contacts.length || hidden.companies.length) {
+          const owners = [...new Set([...hidden.contacts, ...hidden.companies].map((h) => h.owner_name).filter(Boolean))];
           throw new ConflictException({
             statusCode: 409,
-            message: 'This person or company may already be in your CRM. Choose an existing record or create new ones.',
+            message: seen
+              ? 'This person or company may already be in your CRM. Choose an existing record or create new ones.'
+              : `This person or company may already be in your CRM, ${owners.length ? `with ${owners.join(' and ')}. Ask them first` : 'in a record your role does not show. Ask an admin'}, or create new records anyway.`,
             duplicates: { contacts: found.contacts, companies: companyClash },
+            hidden,
           });
         }
       }
@@ -213,8 +243,11 @@ export class LeadConversionService {
       if (data.create_custom_fields && !(await hasRight(this.db, ctx, 'fields'))) {
         throw new ForbiddenException('You do not have permission to create custom fields. Ask the owner or an admin.');
       }
-      const copyTo = async (to: 'contact' | 'company' | 'deal') =>
-        JSON.stringify((await this.cf.copy(ctx, 'lead', to, (lead.custom ?? {}) as Record<string, unknown>, { create: !!data.create_custom_fields, q: client })).custom);
+      /** A new record's custom values: what the lead carries across, then what was typed in the form. */
+      const customOf = async (to: NewKind) => {
+        const carried = (await this.cf.copy(ctx, 'lead', to, (lead.custom ?? {}) as Record<string, unknown>, { create: !!data.create_custom_fields, q: client })).custom;
+        return (await this.cf.clean(ctx, to, data[TYPED[to]] ?? undefined, { existing: carried, q: client })).custom;
+      };
 
       // Company: an existing one, or a new one with everything the lead knows about it.
       let companyId: string | null = repeat ? ((lead.company_id as string | null) ?? null) : data.company_id || null;
@@ -234,7 +267,36 @@ export class LeadConversionService {
         if (!existing) throw new BadRequestException('That contact does not exist');
         if (!companyId && existing.company_id && data.company_name === undefined) companyId = existing.company_id;
       }
-      if (!companyId && companyName && data.create_company !== false) {
+
+      // The deal's pipeline, stage and amount are worked out first, because every new record is checked before any is made.
+      let plan: { pipelineId: string; stage: Record<string, any> | undefined; owner: string | null; value: number } | null = null;
+      if (data.create_deal !== false) {
+        let pipelineId = data.pipeline_id;
+        if (pipelineId && (await client.query(`SELECT 1 FROM pipelines WHERE id = $1`, [pipelineId])).rows.length === 0) {
+          throw new BadRequestException('That pipeline does not exist');
+        }
+        pipelineId ??= (await this.defaultPipeline(client)).default_id ?? undefined;
+        if (!pipelineId) throw new BadRequestException('No sales pipeline exists for this company yet');
+        // The converting person must be allowed to add deals to this pipeline (CRM-36).
+        await requirePipelineAdd(this.db, ctx, pipelineId);
+        const stage = (
+          await client.query(`SELECT id, name, win_probability, required_fields FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position LIMIT 1`, [pipelineId])
+        ).rows[0];
+        // The person converting owns the deal when the lead had no owner, as when creating a deal.
+        plan = { pipelineId, stage, owner: lead.owner_id ?? ctx.userId ?? null, value: data.deal_value_in_paise ?? lead.expected_value ?? 0 };
+      }
+      const newCompany = !companyId && !!companyName && data.create_company !== false;
+      const newContact = !existing && data.create_contact !== false;
+      const custom: Partial<Record<NewKind, Record<string, unknown>>> = {};
+      if (newCompany) custom.company = await customOf('company');
+      if (newContact) custom.contact = await customOf('contact');
+      if (plan) custom.deal = await customOf('deal');
+      await this.checkRequired(client, ctx, custom, plan && {
+        stage: plan.stage,
+        values: { value: plan.value, expected_close_date: closeDate, contact_id: existing || newContact || (repeat && lead.contact_id) ? 'yes' : null, owner_id: plan.owner },
+      });
+
+      if (newCompany) {
         // A lead's GSTIN passed the format check; an unknown state code just leaves the state empty.
         let gstin: string | null = lead.gstin ?? null;
         let state: string | null = null;
@@ -243,11 +305,16 @@ export class LeadConversionService {
         } catch {
           state = null;
         }
+        // The lead's numbers and emails belong to the person. Without a contact they go to the company, or they would stay behind on the lead.
+        const onCompany = !existing && data.create_contact === false;
         companyId = (
           await client.query(
-            `INSERT INTO companies (tenant_id, name, gstin, state_code, pan, website, custom)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-            [ctx.tenantId, companyName.slice(0, 200), gstin, state ?? lead.state_code ?? null, gstin ? gstin.slice(2, 12) : null, lead.website, await copyTo('company')]
+            `INSERT INTO companies (tenant_id, name, gstin, state_code, pan, website, custom, phones, emails)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+            [
+              ctx.tenantId, companyName.slice(0, 200), gstin, state ?? lead.state_code ?? null, gstin ? gstin.slice(2, 12) : null, lead.website, JSON.stringify(custom.company),
+              JSON.stringify(onCompany ? (lead.phones ?? []) : []), JSON.stringify(onCompany ? (lead.emails ?? []) : []),
+            ]
           )
         ).rows[0].id;
         companyCreated = true;
@@ -258,7 +325,7 @@ export class LeadConversionService {
           ? (await client.query(`UPDATE contacts SET company_id = $2, updated_at = now() WHERE id = $1 RETURNING id, first_name, last_name, email, company_id`, [existing.id, companyId])).rows[0]
           : undefined;
         contact = gained ?? existing;
-      } else if (data.create_contact !== false) {
+      } else if (newContact) {
         // The lead's name parts, every phone and email with its type, and where it came from all carry over (CRM-28).
         const parts = lead.first_name ? { first_name: lead.first_name as string, last_name: (lead.last_name as string | null) ?? null } : splitName(lead.name);
         contact = (
@@ -274,7 +341,7 @@ export class LeadConversionService {
               // First person at a new company is its main contact.
               companyCreated,
               lead.source, lead.source_description, lead.visible_to_all ?? true,
-              await copyTo('contact'),
+              JSON.stringify(custom.contact),
             ]
           )
         ).rows[0];
@@ -284,25 +351,9 @@ export class LeadConversionService {
 
       // Deal: carries the value, source, owner and notes of the lead.
       let deal: Record<string, any> | null = null;
-      if (data.create_deal !== false) {
-        let pipelineId = data.pipeline_id;
-        if (pipelineId && (await client.query(`SELECT 1 FROM pipelines WHERE id = $1`, [pipelineId])).rows.length === 0) {
-          throw new BadRequestException('That pipeline does not exist');
-        }
-        pipelineId ??= (await this.defaultPipeline(client)).default_id ?? undefined;
-        if (!pipelineId) throw new BadRequestException('No sales pipeline exists for this company yet');
-        // The converting person must be allowed to add deals to this pipeline (CRM-36).
-        await requirePipelineAdd(this.db, ctx, pipelineId);
-        const stage = (
-          await client.query(`SELECT id, name, win_probability, required_fields FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position LIMIT 1`, [pipelineId])
-        ).rows[0];
+      if (plan) {
+        const { pipelineId, stage, owner, value } = plan;
         const name = data.deal_name?.trim() || (companyName ? `${companyName} deal` : `Deal with ${lead.name}`);
-        // The person converting owns the deal when the lead had no owner, as when creating a deal.
-        const owner = lead.owner_id ?? ctx.userId ?? null;
-        const value = data.deal_value_in_paise ?? lead.expected_value ?? 0;
-        // The first stage's required fields apply here too; the whole conversion stops otherwise.
-        const missing = missingRequired(stage?.required_fields, { value, expected_close_date: closeDate, contact_id: contact?.id ?? null, owner_id: owner });
-        if (missing.length) throw new BadRequestException(requiredMessage(missing, stage.name));
         deal = (
           await client.query(
             `INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value, win_probability, contact_id, company_id,
@@ -312,7 +363,7 @@ export class LeadConversionService {
             [
               ctx.tenantId, pipelineId, stage?.id ?? null, name.slice(0, 200),
               value, stage?.win_probability ?? 0,
-              contact?.id ?? null, companyId, owner, lead.source, leadId, closeDate, await copyTo('deal'),
+              contact?.id ?? null, companyId, owner, lead.source, leadId, closeDate, JSON.stringify(custom.deal),
               // The deal keeps the lead's currency (CRM-42), so its amount and moved product lines mean the same.
               lead.currency ?? 'INR',
             ]
@@ -389,6 +440,30 @@ export class LeadConversionService {
   }
 
   /**
+   * The same check as adding each record by hand (CRM-05, ADM-13): custom fields required on every save, or at the deal's first stage, and
+   * the stage's standard fields. Everything that is missing is named at once, and nothing has been made yet. A record that already
+   * exists is only linked, so it is not checked again.
+   */
+  private async checkRequired(
+    client: PoolClient,
+    ctx: Ctx,
+    custom: Partial<Record<NewKind, Record<string, unknown>>>,
+    deal: { stage: Record<string, any> | undefined; values: Record<string, unknown> } | null
+  ) {
+    const labels = async (to: NewKind, stageId: string | null) => requiredFields(await this.cf.defs(ctx.tenantId, to, client), custom[to], stageId, ctx.userId).map((d) => d.label);
+    const parts: string[] = [];
+    for (const to of ['contact', 'company'] as const) {
+      const lacks = custom[to] ? await labels(to, null) : [];
+      if (lacks.length) parts.push(`the ${lacks.join(' and ')} of the new ${to}`);
+    }
+    if (deal) {
+      const lacks = [...missingRequired(deal.stage?.required_fields, deal.values), ...(await labels('deal', (deal.stage?.id as string | undefined) ?? null))];
+      if (lacks.length) parts.push(requiredMessage(lacks, String(deal.stage?.name ?? 'New')).replace(/^Fill in /, '').replace(/ before moving the deal to .*$/, ' of the new deal'));
+    }
+    if (parts.length) throw new BadRequestException(`Fill in ${parts.join(', and ')}.`);
+  }
+
+  /**
    * Convert many leads with the same choices (Bitrix24 batch conversion, crm-modules.md §2.5). Each lead is its own
    * transaction, so one that cannot convert (already converted, may be a duplicate, stage needs a value) is skipped
    * and named while the rest go through.
@@ -413,7 +488,7 @@ export class LeadConversionService {
         converted.push(id);
       } catch (err) {
         const reason = err instanceof ConflictException ? 'May already be in your CRM. Convert it on its own to choose.' : err instanceof Error ? err.message : 'Could not convert';
-        skipped.push({ id, name: names.get(id) ?? id, reason });
+        skipped.push(names.has(id) ? { id, name: names.get(id)!, reason } : { id, ...GONE });
       }
     }
     return { converted: converted.length, skipped };

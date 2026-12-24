@@ -3,19 +3,26 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, StatusChip, confirmAction } from '@/components/ui';
-import { RecurringDialog } from '@/components/crm/RecurringDialog';
+import { RecurringDialog, TakeAgain } from '@/components/crm/RecurringDialog';
 import { api } from '@/lib/api';
+import { useCurrencies } from '@/lib/currencies';
 import { formatDay } from '@/lib/deals';
-import { everyText, type RecurringDeal } from '@/lib/recurring';
+import { carriesText, everyText, type RecurringDeal } from '@/lib/recurring';
 import type { Person } from '@/lib/tasks';
 
 interface ForDeal {
   template: RecurringDeal | null;
   made_by: { id: string; name: string; run_date: string } | null;
+  /** What a repeat started now would carry. */
+  deal: Pick<RecurringDeal, 'value' | 'currency' | 'products_count'> | null;
 }
 
-/** The "Repeat" box on a deal page (CRM-37): make the deal recurring, see the next date, pause, change or stop it. */
-export function RecurringPanel({ dealId, people, canChange, onChanged }: { dealId: string; people: Person[]; canChange: boolean; onChanged: () => void }) {
+/**
+ * The "Repeat" box on a deal page (CRM-37): make the deal recurring, see what each new deal gets and when the next one comes, pause, change
+ * or stop it. `refreshKey` changes when the deal does, so the box can say that the schedule no longer matches it.
+ */
+export function RecurringPanel({ dealId, people, canChange, refreshKey, onChanged }: { dealId: string; people: Person[]; canChange: boolean; refreshKey?: string; onChanged: () => void }) {
+  const currencies = useCurrencies();
   const [data, setData] = useState<ForDeal | null>(null);
   const [failed, setFailed] = useState('');
   const [dialog, setDialog] = useState(false);
@@ -34,7 +41,7 @@ export function RecurringPanel({ dealId, people, canChange, onChanged }: { dealI
     // Loading data from the API when the box opens is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const act = async (path: string, method: string, ok: string) => {
     try {
@@ -80,7 +87,18 @@ export function RecurringPanel({ dealId, people, canChange, onChanged }: { dealI
             <span>{t.next_run ? `Next deal: ${formatDay(t.next_run)}` : t.status === 'paused' ? 'No deals while paused' : 'No more deals planned'}</span>
             <span>· {t.runs_done} made</span>
           </p>
+          <p className="text-sm text-ink-500">Each new deal gets <span className="font-medium text-ink">{carriesText(currencies, t)}</span>.</p>
           {t.last_error && <p role="alert" className="text-sm text-danger-text">{t.last_error}</p>}
+          <TakeAgain
+            template={t}
+            from="this deal"
+            canChange={canChange}
+            onTaken={(next) => {
+              setNotice(`New deals now get ${carriesText(currencies, next)}.`);
+              void load();
+              onChanged();
+            }}
+          />
           {canChange && (
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={() => setDialog(true)}>Change</Button>
@@ -113,7 +131,18 @@ export function RecurringPanel({ dealId, people, canChange, onChanged }: { dealI
       )}
       {notice && <p role="status" className="text-sm text-ink-700">{notice}</p>}
       {dialog && (
-        <RecurringDialog dealId={dealId} template={t ?? undefined} people={people} onClose={() => setDialog(false)} onSaved={() => { setNotice(t ? 'Schedule saved.' : 'The deal now repeats.'); void load(); onChanged(); }} />
+        <RecurringDialog
+          dealId={dealId}
+          carries={data.deal}
+          template={t ?? undefined}
+          people={people}
+          onClose={() => setDialog(false)}
+          onSaved={(said) => {
+            setNotice(said ?? (t ? 'Schedule saved.' : 'The deal now repeats.'));
+            void load();
+            onChanged();
+          }}
+        />
       )}
     </section>
   );

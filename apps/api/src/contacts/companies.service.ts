@@ -5,12 +5,14 @@ import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
 import { canEditSql, refuseEdit, requireCan } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
+import { cleanPoints, type Point } from '../common/contact-points.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { cleanCompanyQuery, companyOrder, companyWhere } from './contact-query.js';
+import { companyMatches, serviceReach } from './duplicates.js';
 
-const COLUMNS = `id, name, gstin, pan, state_code, website, industry, employee_count, phone,
+const COLUMNS = `id, name, gstin, pan, state_code, website, industry, employee_count, phone, email, phones, emails,
                  billing_address, shipping_address, company_type, company_size, custom, owner_id, visible_to_all, include_in_export, created_at`;
-const EDITABLE = ['include_in_export', 'name', 'gstin', 'pan', 'state_code', 'website', 'industry', 'employee_count', 'phone', 'billing_address', 'shipping_address', 'company_type', 'company_size'];
+const EDITABLE = ['include_in_export', 'name', 'gstin', 'pan', 'state_code', 'website', 'industry', 'employee_count', 'phone', 'email', 'phones', 'emails', 'billing_address', 'shipping_address', 'company_type', 'company_size'];
 
 type CompanyInput = Partial<{
   name: string;
@@ -20,7 +22,12 @@ type CompanyInput = Partial<{
   website: string;
   industry: string;
   employee_count: number;
+  /** The primary phone and email. Sent alone, they replace the first entry of the lists below. */
   phone: string;
+  email: string;
+  /** Every phone and email, the primary one first (CRM-28). */
+  phones: Point[] | string[] | null;
+  emails: Point[] | string[] | null;
   billing_address: string;
   shipping_address: string;
   /** Values from the company's dropdown lists (CRM-27). */
@@ -31,6 +38,13 @@ type CompanyInput = Partial<{
   /** Custom field values by field code (ADM-13). */
   custom: Record<string, unknown>;
 }>;
+
+/** A company's numbers can be landlines, toll-free numbers or abroad, so any number goes; words without one are a mistake. */
+function cleanPhones(input: unknown): Point[] {
+  const list = cleanPoints(input, 'phone', false);
+  if (list.some((p) => p.value.replace(/\D/g, '').length < 3)) throw new BadRequestException('Enter a phone number, for example 022 2345 6789 or 98111 00055');
+  return list;
+}
 
 /** Checks the fields and fills the state from the GSTIN (CRM-08). */
 function clean(data: CompanyInput, partial: boolean): Record<string, unknown> {
@@ -50,9 +64,14 @@ function clean(data: CompanyInput, partial: boolean): Record<string, unknown> {
   }
   if (data.state_code !== undefined && out.state_code === undefined) out.state_code = cleanStateCode(data.state_code);
   if (data.pan !== undefined) out.pan = cleanPan(data.pan);
-  for (const k of ['website', 'industry', 'phone', 'billing_address', 'shipping_address', 'company_type', 'company_size'] as const) {
+  for (const k of ['website', 'industry', 'billing_address', 'shipping_address', 'company_type', 'company_size'] as const) {
     if (data[k] !== undefined) out[k] = String(data[k] ?? '').trim() || null;
   }
+  // The lists win over the single phone and email; the database keeps the two in step (130_company_points.sql).
+  if (data.phones !== undefined) out.phones = JSON.stringify(cleanPhones(data.phones));
+  else if (data.phone !== undefined) out.phone = cleanPhones([String(data.phone ?? '')])[0]?.value ?? null;
+  if (data.emails !== undefined) out.emails = JSON.stringify(cleanPoints(data.emails, 'email', true));
+  else if (data.email !== undefined) out.email = cleanPoints([String(data.email ?? '')], 'email', true)[0]?.value ?? null;
   if (data.include_in_export !== undefined) {
     if (typeof data.include_in_export !== 'boolean') throw new BadRequestException('Include in export must be yes or no');
     out.include_in_export = data.include_in_export;
@@ -137,24 +156,19 @@ export class CompaniesService {
       { tenantId }
     );
     const company = result.rows[0];
-    const duplicates = await this.getDuplicates(tenantId, { name: company.name, gstin: company.gstin }, company.id);
+    const values = (list: Point[]) => list.map((p) => p.value);
+    const duplicates = await this.getDuplicates(tenantId, { name: company.name, gstin: company.gstin, phones: values(company.phones), emails: values(company.emails) }, company.id);
     return { ...company, duplicates };
   }
 
-  /** Companies with the same GSTIN or the same name (case ignored). */
-  async getDuplicates(tenantId: string, q: { name?: string | null; gstin?: string | null }, excludeId?: string) {
-    const name = (q.name ?? '').trim();
-    const gstin = (q.gstin ?? '').trim().toUpperCase() || null;
-    if (!name && !gstin) return [];
-    const r = await this.db.query(
-      `SELECT ${COLUMNS} FROM companies
-       WHERE (($1::text IS NOT NULL AND gstin = $1) OR ($2::text <> '' AND lower(name) = lower($2)))
-         AND ($3::uuid IS NULL OR id <> $3)
-       ORDER BY created_at DESC LIMIT 10`,
-      [gstin, name, excludeId ?? null],
-      { tenantId }
-    );
-    return r.rows;
+  /**
+   * Companies with the same GSTIN, the same name (case ignored), or one of these numbers or emails. The whole company is checked, as for
+   * leads: one the person may not see comes back as hidden, with nothing but its owner.
+   */
+  async getDuplicates(tenantId: string, q: { name?: string | null; gstin?: string | null; phones?: string[]; emails?: string[] }, excludeId?: string): Promise<any[]> {
+    const { ids, hidden } = await companyMatches(serviceReach(this.db, tenantId), q, excludeId);
+    const seen = ids.length ? (await this.db.query(`SELECT ${COLUMNS} FROM companies WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)`, [ids], { tenantId })).rows : [];
+    return [...seen, ...hidden.map((h) => ({ ...h, name: 'A company you cannot see', gstin: null, phone: null, email: null }))];
   }
 
   /** A company's people, deals (its own and its people's) and their invoices. */

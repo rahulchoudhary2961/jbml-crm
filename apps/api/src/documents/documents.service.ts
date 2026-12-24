@@ -29,6 +29,8 @@ export function recordKind(v: unknown): RecordKind {
   if (typeof v !== 'string' || !(RECORD_KINDS as readonly string[]).includes(v)) throw new BadRequestException(`record_type must be one of: ${RECORD_KINDS.join(', ')}`);
   return v as RecordKind;
 }
+/** A document's name as a file name, without its ending: letters of every script with their vowel signs, digits, dots, dashes and underscores. */
+const fileBase = (name: unknown) => String(name).replace(/[^\p{L}\p{M}\p{N}._ -]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 80) || 'document';
 function uuid(v: unknown, what: string): string {
   if (typeof v !== 'string' || !UUID.test(v)) throw new BadRequestException(`${what} must be an id`);
   return v;
@@ -341,8 +343,7 @@ export class DocumentsService {
     if (!d) throw new NotFoundException('Document not found');
     const file = await this.storage.get(ctx, f === 'docx' ? d.docx_file_id : d.pdf_file_id);
     if (!file) throw new NotFoundException('The file is not available');
-    const base = String(d.name).replace(/[^\p{L}\p{N}._ -]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 80) || 'document';
-    return { data: file.data, contentType: file.contentType, filename: `${base}.${f}` };
+    return { data: file.data, contentType: file.contentType, filename: `${fileBase(d.name)}.${f}` };
   }
 
   private async parentOf(client: PoolClient, docId: string): Promise<{ kind: RecordKind; id: string; name: string }> {
@@ -376,15 +377,35 @@ export class DocumentsService {
     return { deleted: true };
   }
 
-  /** The PDF behind a public link. No sign-in: the token is the only key, and a wrong, turned-off or purged one is "not found". */
-  async publicPdf(token: string) {
+  /** The client opened the link: the "Track entity view" trigger (CRM-45). It never stops the document being shown. */
+  private async viewed(token: string) {
+    await this.db.queryNoContext(`SELECT crm_automation_document_viewed($1)`, [token]).catch(() => undefined);
+  }
+
+  /**
+   * What the page of a shared document shows around the PDF: its name, and the company's name and logo. Nothing about the customer, the record
+   * or a person. No sign-in: the token is the only key, and a wrong, turned-off or purged one is "not found". Opening the page is the view.
+   */
+  async publicPage(token: string) {
+    const d = TOKEN.test(token) ? (await this.db.queryNoContext(`SELECT out_name, out_company, out_has_logo FROM public_document_page($1)`, [token])).rows[0] : null;
+    if (!d) throw new NotFoundException('This document is not available');
+    await this.viewed(token);
+    return { name: d.out_name as string, company: d.out_company as string, has_logo: d.out_has_logo as boolean };
+  }
+
+  async publicLogo(token: string) {
+    const l = TOKEN.test(token) ? (await this.db.queryNoContext(`SELECT out_content_type, out_data FROM public_document_logo($1)`, [token])).rows[0] : null;
+    if (!l) throw new NotFoundException('There is no logo');
+    return { data: l.out_data as Buffer, contentType: l.out_content_type as string };
+  }
+
+  /** The PDF behind a public link, on the same terms as its page. Asked for by that page, it is part of a visit that is counted already. */
+  async publicPdf(token: string, fromPage = false) {
     if (!TOKEN.test(token)) throw new NotFoundException('This document is not available');
     const r = await this.db.queryNoContext(`SELECT out_name, out_content_type, out_data FROM public_document_file($1)`, [token]);
     const d = r.rows[0];
     if (!d) throw new NotFoundException('This document is not available');
-    // The client opened the link: the "Track entity view" trigger (CRM-45). It never stops the file being served.
-    await this.db.queryNoContext(`SELECT crm_automation_document_viewed($1)`, [token]).catch(() => undefined);
-    const base = String(d.out_name).replace(/[^\p{L}\p{N}._ -]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 80) || 'document';
-    return { data: d.out_data as Buffer, contentType: d.out_content_type as string, filename: `${base}.pdf` };
+    if (!fromPage) await this.viewed(token);
+    return { data: d.out_data as Buffer, contentType: d.out_content_type as string, filename: `${fileBase(d.out_name)}.pdf` };
   }
 }

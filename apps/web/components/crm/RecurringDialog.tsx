@@ -3,9 +3,40 @@
 import { useState } from 'react';
 import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { api } from '@/lib/api';
-import { parseRupees } from '@/lib/deals';
-import { istTomorrow, type RecurringDeal } from '@/lib/recurring';
+import { currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
+import { formatMoney, plural } from '@/lib/format';
+import { carriesText, istTomorrow, type RecurringDeal } from '@/lib/recurring';
 import type { Person } from '@/lib/tasks';
+
+/** Shown when the deal a schedule came from has other products or another amount by now: one button gives the schedule those. */
+export function TakeAgain({ template, from, canChange, onTaken }: { template: RecurringDeal; from: 'this deal' | 'the deal'; canChange: boolean; onTaken: (t: RecurringDeal) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (template.same_as_deal !== false) return null;
+  const take = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      onTaken(await api<RecurringDeal>(`/recurring-deals/${template.id}/refresh`, { method: 'POST' }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save');
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-md border border-warning-line bg-warning-faint p-3">
+      <p className="text-sm text-warning-strong">
+        {from === 'this deal' ? 'This deal' : 'The deal it was made from'} has other products or another amount now. New deals still get what the schedule has.
+      </p>
+      {canChange && (
+        <Button size="sm" loading={busy} className="h-auto whitespace-normal py-1 text-left" onClick={() => void take()}>
+          Take the products and amount from {from} again
+        </Button>
+      )}
+      {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
+    </div>
+  );
+}
 
 /**
  * Makes a deal recurring (from a deal page) or changes a schedule (from the recurring list). A deal is made on its date at
@@ -13,17 +44,25 @@ import type { Person } from '@/lib/tasks';
  */
 export function RecurringDialog({
   dealId,
-  template,
+  carries,
+  template: first,
   people,
   onClose,
   onSaved,
 }: {
   dealId?: string;
+  /** For a new schedule: the amount and products of the deal it is made from. */
+  carries?: Pick<RecurringDeal, 'value' | 'currency' | 'products_count'> | null;
   template?: RecurringDeal;
   people: Person[];
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (notice?: string) => void;
 }) {
+  const currencies = useCurrencies();
+  const [template, setTemplate] = useState(first);
+  const cur = currencyOf(currencies, template?.currency);
+  // How many decimals another currency has comes with the list; until then its amount can be read but not typed.
+  const known = !template || template.currency === 'INR' || currencies !== null;
   const [every, setEvery] = useState(String(template?.every ?? 1));
   const [unit, setUnit] = useState<string>(template?.unit ?? 'months');
   const [start, setStart] = useState(template?.start_date ?? istTomorrow());
@@ -31,7 +70,9 @@ export function RecurringDialog({
   const [maxRuns, setMaxRuns] = useState(String(template?.max_runs ?? 12));
   const [endDate, setEndDate] = useState(template?.end_date ?? '');
   const [name, setName] = useState(template?.name ?? '');
-  const [value, setValue] = useState(template?.value ? String(template.value / 100) : '');
+  /** What was typed as the amount; null while it is as saved, so that saving other changes never touches it. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const saved = template && template.value !== null && (template.value !== 0 || template.value_manual) ? String(template.value / 10 ** cur.decimals) : '';
   const [owner, setOwner] = useState(template?.owner_id ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -51,9 +92,9 @@ export function RecurringDialog({
     setError('');
     try {
       if (template) {
-        const paise = parseRupees(value);
-        if (value && paise === null) throw new Error('Enter the value in rupees');
-        await api(`/recurring-deals/${template.id}`, { method: 'PATCH', body: { ...schedule, name, value: paise, owner_id: owner || null } });
+        const amount = typed === null ? null : parseAmount(typed, cur.decimals);
+        if (typed?.trim() && amount === null) throw new Error('Enter the value as a number, such as 1250.50');
+        await api(`/recurring-deals/${template.id}`, { method: 'PATCH', body: { ...schedule, name, ...(typed === null ? {} : { value: amount }), owner_id: owner || null } });
       } else {
         await api('/recurring-deals', { method: 'POST', body: { deal_id: dealId, ...schedule } });
       }
@@ -68,12 +109,26 @@ export function RecurringDialog({
   return (
     <Modal title={template ? 'Change recurring deal' : 'Make this deal recurring'} onClose={onClose}>
       <form onSubmit={save} className="flex flex-col gap-3">
-        {!template && <p className="text-base text-ink-500">A new deal is made from this one&apos;s current details on each date. You can change the details later.</p>}
+        {!template && (
+          <p className="text-base text-ink-500">
+            A new deal is made from this one&apos;s current details on each date
+            {carries ? <>: <span className="font-medium text-ink">{carriesText(currencies, carries)}</span></> : ''}. You can change the details later.
+          </p>
+        )}
         {template && (
           <>
             <Labeled label="Deal name"><input className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} required /></Labeled>
             <div className="grid grid-cols-2 gap-3">
-              <Labeled label="Value (₹)"><input inputMode="decimal" className={fieldClass} value={value} onChange={(e) => setValue(e.target.value)} /></Labeled>
+              <Labeled label={`Value (${cur.symbol})`}>
+                <input
+                  inputMode="decimal"
+                  className={fieldClass}
+                  value={typed ?? saved}
+                  disabled={!known}
+                  aria-describedby={template.products_count ? 'repeat-products' : undefined}
+                  onChange={(e) => setTyped(e.target.value)}
+                />
+              </Labeled>
               <Labeled label="Owner">
                 <select className={fieldClass} value={owner} onChange={(e) => setOwner(e.target.value)}>
                   <option value="">Nobody</option>
@@ -81,6 +136,21 @@ export function RecurringDialog({
                 </select>
               </Labeled>
             </div>
+            {template.products_count > 0 && (
+              <p id="repeat-products" className="text-sm text-ink-500">
+                Each new deal also gets {plural(template.products_count, 'product')}, {formatMoney(template.products_total, cur)} in all. Leave the value empty to use that total.
+              </p>
+            )}
+            <TakeAgain
+              template={template}
+              from="the deal"
+              canChange
+              onTaken={(t) => {
+                setTemplate(t);
+                setTyped(null);
+                onSaved(`New deals now get ${carriesText(currencies, t)}.`);
+              }}
+            />
           </>
         )}
         <fieldset className="flex flex-col gap-2">
@@ -110,7 +180,7 @@ export function RecurringDialog({
         <p className="text-sm text-ink-500">Dates are India dates. A deal is made at the start of its day. A month with no matching day (31st) uses its last day.</p>
         {error && <p role="alert" className="rounded-md border border-danger-line bg-danger-faint p-2 text-base text-danger-strong">{error}</p>}
         <div className="flex gap-2">
-          <Button type="submit" variant="primary" disabled={busy}>{template ? 'Save' : 'Make recurring'}</Button>
+          <Button type="submit" variant="primary" loading={busy}>{template ? 'Save' : 'Make recurring'}</Button>
           <Button type="button" onClick={onClose}>Cancel</Button>
         </div>
       </form>

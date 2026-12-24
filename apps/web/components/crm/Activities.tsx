@@ -1,13 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Labeled, Modal, Skeleton, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { removeJob, runJobs, sendJob, type ActivityFile, type FileJob } from '@/lib/activities';
 import { api } from '@/lib/api';
 import { activePeople, formatDateTime, personById, type Person } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '@/app/(workspace)/tasks/task-ui';
-import { ClientField, type ClientValue } from './ClientPicker';
+import { FailedFiles, FormFiles, useCardFiles, useStrayDropGuard } from './ActivityFiles';
+import { ClientField, contactName, type ClientContact, type ClientValue } from './ClientPicker';
 
 interface TemplateChoice {
   id: string;
@@ -38,6 +40,7 @@ export interface Activity {
   invitee_ids: string[];
   postponed_count: number;
   reminders: number[];
+  files: ActivityFile[];
 }
 
 const KIND_LABEL: Record<Kind, string> = { call: 'Call', meeting: 'Meeting', todo: 'To-do', email: 'Email' };
@@ -76,7 +79,7 @@ export function describeOffset(minutes: number): string {
 
 /**
  * Activities on a CRM record (CRM-31), after Bitrix24's activities: calls, meetings, to-dos and logged emails with a
- * deadline, reminders and a colour, plus incoming items that wait until someone deals with them. Anyone who can see the
+ * deadline, reminders, a colour and files, plus incoming items that wait until someone deals with them. Anyone who can see the
  * record sees them; changing them takes the right to edit the record.
  */
 export function Activities({ type, id, people: given, canEdit, onChanged }: { type: ActivityParent; id: string; people?: Person[]; canEdit: boolean; onChanged?: () => void }) {
@@ -92,9 +95,9 @@ export function Activities({ type, id, people: given, canEdit, onChanged }: { ty
   const [editing, setEditing] = useState<Activity | 'new' | null>(null);
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
-  const [confirmId, setConfirmId] = useState<string | null>(null);
   const [nowMs] = useState(() => Date.now());
   const [busy, once] = useOnce();
+  useStrayDropGuard(canEdit);
 
   const load = useCallback(() => {
     api<{ activities: Activity[] }>(`/crm-activities?type=${type}&id=${id}`)
@@ -166,91 +169,16 @@ export function Activities({ type, id, people: given, canEdit, onChanged }: { ty
         <>
           {open.length === 0 && <p className="text-sm text-ink-500">Nothing is waiting. Everything here is done.</p>}
           <ul className="flex flex-col gap-2">
-            {open.map((a) => {
-              const incoming = a.kind === 'incoming';
-              const overdue = !incoming && !!a.deadline && new Date(a.deadline).getTime() < nowMs;
-              return (
-                <li key={a.id} className={cn('flex flex-col gap-1 rounded-md border border-l-4 border-line p-2 text-sm', COLOR_BAR[a.color])}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{incoming ? INCOMING_LABEL[a.incoming_kind ?? 'enquiry'] : KIND_LABEL[a.kind as Kind]}</span>
-                    <span className="font-medium">{a.subject}</span>
-                    <span className={overdue ? 'text-danger-text' : 'text-ink-500'}>
-                      {incoming ? 'Waiting for you' : `${overdue ? 'Overdue, ' : 'Due '}${formatDateTime(a.deadline)}`}
-                    </span>
-                  </div>
-                  {a.description && <p className="whitespace-pre-wrap text-ink-700">{a.description}</p>}
-                  <p className="text-xs text-ink-500">
-                    {a.responsible_name ?? personById(people, a.responsible_id)?.name ?? 'Someone'}
-                    {a.location ? ` · ${a.location}` : ''}
-                    {a.add_to_calendar ? ' · on the calendar' : ''}
-                    {a.auto_complete ? ' · done when the stage changes' : ''}
-                    {a.reminders.length ? ` · Reminder: ${a.reminders.map(describeOffset).join(', ').toLowerCase()}` : ''}
-                    {a.postponed_count ? ` · postponed ${a.postponed_count}×` : ''}
-                  </p>
-                  {a.video_link && (
-                    <a className="w-fit text-primary hover:underline" href={a.video_link} target="_blank" rel="noopener noreferrer">
-                      Join the video call
-                    </a>
-                  )}
-                  {canEdit && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api(`/crm-activities/${a.id}/complete`, { method: 'POST' }), `Done: ${a.subject}`)}>
-                        Done
-                      </Button>
-                      {!incoming && (
-                        <select
-                          aria-label={`Postpone ${a.subject}`}
-                          className="h-8 rounded-md border border-line bg-surface px-2 text-sm"
-                          value=""
-                          disabled={busy}
-                          onChange={(e) => {
-                            const minutes = Number(e.target.value);
-                            if (minutes) void act(() => api(`/crm-activities/${a.id}/postpone`, { method: 'POST', body: { minutes } }), `Postponed: ${a.subject}`);
-                          }}
-                        >
-                          <option value="">Postpone…</option>
-                          {POSTPONE.map((p) => (
-                            <option key={p.minutes} value={p.minutes}>
-                              By {p.label}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      {!incoming && (
-                        <Button size="sm" onClick={() => setEditing(a)}>
-                          Edit
-                        </Button>
-                      )}
-                      {confirmId === a.id ? (
-                        <span className="flex items-center gap-1">
-                          <span>Delete this?</span>
-                          <Button size="sm" variant="danger" disabled={busy} onClick={() => void act(async () => { await api(`/crm-activities/${a.id}`, { method: 'DELETE' }); setConfirmId(null); }, 'Deleted.')}>
-                            Yes, delete
-                          </Button>
-                          <Button size="sm" onClick={() => setConfirmId(null)}>
-                            Keep
-                          </Button>
-                        </span>
-                      ) : (
-                        <Button size="sm" onClick={() => setConfirmId(a.id)}>
-                          Delete
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
+            {open.map((a) => (
+              <OpenActivity key={a.id} a={a} people={people} canEdit={canEdit} nowMs={nowMs} busy={busy} act={act} onEdit={() => setEditing(a)} onChanged={done} />
+            ))}
           </ul>
           {finished.length > 0 && (
             <details className="text-sm">
               <summary className="cursor-pointer text-ink-500">Done ({finished.length})</summary>
               <ul className="mt-1 flex flex-col gap-1">
                 {finished.map((a) => (
-                  <li key={a.id} className="flex flex-wrap items-center gap-2 text-ink-500">
-                    <span className="line-through">{a.subject}</span>
-                    <span>{a.kind === 'incoming' ? INCOMING_LABEL[a.incoming_kind ?? 'enquiry'] : KIND_LABEL[a.kind as Kind]} · done {formatDateTime(a.completed_at)}</span>
-                  </li>
+                  <DoneActivity key={a.id} a={a} people={people} canEdit={canEdit} onChanged={done} />
                 ))}
               </ul>
             </details>
@@ -264,13 +192,124 @@ export function Activities({ type, id, people: given, canEdit, onChanged }: { ty
           activity={editing === 'new' ? null : editing}
           people={people}
           onClose={() => setEditing(null)}
-          onSaved={(msg) => {
-            setEditing(null);
-            done(msg);
-          }}
+          onSaved={done}
         />
       )}
     </section>
+  );
+}
+
+const labelOf = (a: Activity) => (a.kind === 'incoming' ? INCOMING_LABEL[a.incoming_kind ?? 'enquiry'] : KIND_LABEL[a.kind]);
+
+/** An open activity's card: what it is, its files, and what can be done with it. */
+function OpenActivity({
+  a,
+  people,
+  canEdit,
+  nowMs,
+  busy,
+  act,
+  onEdit,
+  onChanged,
+}: {
+  a: Activity;
+  people: Person[];
+  canEdit: boolean;
+  nowMs: number;
+  busy: boolean;
+  act: (fn: () => Promise<unknown>, msg: string) => Promise<unknown>;
+  onEdit: () => void;
+  onChanged: (msg: string) => void;
+}) {
+  const incoming = a.kind === 'incoming';
+  const overdue = !incoming && !!a.deadline && new Date(a.deadline).getTime() < nowMs;
+  const [asking, setAsking] = useState(false);
+  const files = useCardFiles(a, { people, canEdit: canEdit && !incoming, onChanged });
+  return (
+    <li {...files.card} className={cn('flex flex-col gap-1 rounded-md border border-l-4 border-line p-2 text-sm', COLOR_BAR[a.color], files.over && 'bg-info-faint ring')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{labelOf(a)}</span>
+        <span className="font-medium">{a.subject}</span>
+        <span className={overdue ? 'text-danger-text' : 'text-ink-500'}>{incoming ? 'Waiting for you' : `${overdue ? 'Overdue, ' : 'Due '}${formatDateTime(a.deadline)}`}</span>
+      </div>
+      {a.description && <p className="whitespace-pre-wrap text-ink-700">{a.description}</p>}
+      <p className="text-xs text-ink-500">
+        {a.responsible_name ?? personById(people, a.responsible_id)?.name ?? 'Someone'}
+        {a.location ? ` · ${a.location}` : ''}
+        {a.add_to_calendar ? ' · on the calendar' : ''}
+        {a.auto_complete ? ' · done when the stage changes' : ''}
+        {a.reminders.length ? ` · Reminder: ${a.reminders.map(describeOffset).join(', ').toLowerCase()}` : ''}
+        {a.postponed_count ? ` · postponed ${a.postponed_count}×` : ''}
+      </p>
+      {a.video_link && (
+        <a className="w-fit text-primary hover:underline" href={a.video_link} target="_blank" rel="noopener noreferrer">
+          Join the video call
+        </a>
+      )}
+      {files.list}
+      {canEdit && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api(`/crm-activities/${a.id}/complete`, { method: 'POST' }), `Done: ${a.subject}`)}>
+            Done
+          </Button>
+          {!incoming && (
+            <select
+              aria-label={`Postpone ${a.subject}`}
+              className="h-8 rounded-md border border-line bg-surface px-2 text-sm"
+              value=""
+              disabled={busy}
+              onChange={(e) => {
+                const minutes = Number(e.target.value);
+                if (minutes) void act(() => api(`/crm-activities/${a.id}/postpone`, { method: 'POST', body: { minutes } }), `Postponed: ${a.subject}`);
+              }}
+            >
+              <option value="">Postpone…</option>
+              {POSTPONE.map((p) => (
+                <option key={p.minutes} value={p.minutes}>
+                  By {p.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {!incoming && (
+            <Button size="sm" onClick={onEdit}>
+              Edit
+            </Button>
+          )}
+          {files.attach}
+          {asking ? (
+            <span className="flex items-center gap-1">
+              <span>{a.files.length ? 'Delete this and its files?' : 'Delete this?'}</span>
+              <Button size="sm" variant="danger" disabled={busy} onClick={() => void act(() => api(`/crm-activities/${a.id}`, { method: 'DELETE' }), 'Deleted.')}>
+                Yes, delete
+              </Button>
+              <Button size="sm" onClick={() => setAsking(false)}>
+                Keep
+              </Button>
+            </span>
+          ) : (
+            <Button size="sm" onClick={() => setAsking(true)}>
+              Delete
+            </Button>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** A finished one: a line, with its files. More can still be added, like the notes of a meeting that is over. */
+function DoneActivity({ a, people, canEdit, onChanged }: { a: Activity; people: Person[]; canEdit: boolean; onChanged: (msg: string) => void }) {
+  const files = useCardFiles(a, { people, canEdit: canEdit && a.kind !== 'incoming', onChanged });
+  return (
+    <li {...files.card} className={cn('flex flex-col gap-1 rounded text-ink-500', files.over && 'bg-info-faint ring')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="line-through">{a.subject}</span>
+        <span>{labelOf(a)} · done {formatDateTime(a.completed_at)}</span>
+        {files.attach}
+      </div>
+      {files.list}
+    </li>
   );
 }
 
@@ -302,8 +341,34 @@ function ActivityForm({
   const [auto, setAuto] = useState(activity?.auto_complete ?? false);
   const [responsible, setResponsible] = useState(activity?.responsible_id ?? '');
   const [invitees, setInvitees] = useState<Set<string>>(new Set(activity?.invitee_ids ?? []));
+  // The customer already involved, by name. It is saved only when it was changed here, so one this person cannot see stays on the activity.
   const [customer, setCustomer] = useState<ClientValue>({ contact: null, company: null });
+  const [customerChanged, setCustomerChanged] = useState(false);
+  const involved = activity?.customer_ids[0];
+  useEffect(() => {
+    if (!involved) return;
+    let live = true;
+    api<ClientContact>(`/contacts/${involved}`)
+      .then((c) => live && setCustomer((v) => (v.contact ? v : { ...v, contact: { id: c.id, name: contactName(c) } })))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [involved]);
   const [log, setLog] = useState(false);
+  // Files wait here until the activity is saved: a new one has nothing to add them to yet, and Cancel must undo a removal.
+  const [kept, setKept] = useState<ActivityFile[]>(activity?.files ?? []);
+  const [chosen, setChosen] = useState<File[]>([]);
+  const [progress, setProgress] = useState('');
+  // The activity is saved but some of its files are not: only those are left to do.
+  const [left, setLeft] = useState<{ jobs: FileJob[]; msg: string } | null>(null);
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
   const [error, setError] = useState('');
   const [busy, once] = useOnce();
   const team = activePeople(people);
@@ -344,6 +409,15 @@ function ActivityForm({
     setCustom({ ...custom, n: '' });
   };
 
+  /** The files of an activity that is saved. When all went well the form closes; if not it stays with what is left, or says so on the record once it was closed. */
+  const doFiles = async (jobs: FileJob[], msg: string) => {
+    const failed = await runJobs(jobs, (n) => setProgress(jobs.length === 1 ? 'Saving the file…' : `Saving file ${n} of ${jobs.length}…`));
+    setProgress('');
+    if (failed.length && shown.current) return setLeft({ jobs: failed, msg });
+    onSaved([msg, ...failed.map((f) => `“${f.name}” was not ${f.what}. ${f.problem}`)].join(' '));
+    if (shown.current) onClose();
+  };
+
   const save = async () => {
     setError('');
     if (!log && !deadline) return setError('Choose a deadline.');
@@ -361,20 +435,51 @@ function ActivityForm({
       auto_complete: auto,
       responsible_id: responsible || undefined,
       invitee_ids: [...invitees],
-      ...(customer.contact ? { customer_ids: [customer.contact.id] } : activity ? { customer_ids: [] } : {}),
+      ...(customerChanged ? { customer_ids: customer.contact ? [customer.contact.id] : [] } : {}),
     };
     try {
+      let savedId = activity?.id ?? '';
       if (activity) {
         await api(`/crm-activities/${activity.id}`, { method: 'PUT', body: { ...body, subject: subject.trim() || 'Contact customer' } });
-        onSaved('Saved.');
       } else {
-        await api('/crm-activities', { method: 'POST', body: { ...body, type, id, log: log || undefined, ...(log ? { deadline: undefined, reminders: [] } : {}) } });
-        onSaved(log ? 'Logged.' : 'Activity added.');
+        savedId = (await api<Activity>('/crm-activities', { method: 'POST', body: { ...body, type, id, log: log || undefined, ...(log ? { deadline: undefined, reminders: [] } : {}) } })).id;
       }
+      // Removals first: they make room for the new ones.
+      const gone = (activity?.files ?? []).filter((f) => !kept.includes(f));
+      await doFiles([...gone.map((f) => removeJob(savedId, f)), ...chosen.map((f) => sendJob(savedId, f))], activity ? 'Saved.' : log ? 'Logged.' : 'Activity added.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save');
     }
   };
+
+  if (left) {
+    const close = () => {
+      onSaved(left.msg);
+      onClose();
+    };
+    return (
+      <Modal title="Some files need another try" onClose={close}>
+        <div role="alert" className="flex flex-col gap-2">
+          <p className="text-base">The activity is saved, but not all of its files are.</p>
+          <FailedFiles
+            jobs={left.jobs}
+            disabled={busy}
+            onForget={(j) => {
+              const jobs = left.jobs.filter((x) => x !== j);
+              if (jobs.length) setLeft({ ...left, jobs });
+              else close();
+            }}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" autoFocus disabled={busy} onClick={() => void once(() => doFiles(left.jobs, left.msg))}>
+            {busy ? progress || 'Saving…' : 'Try again'}
+          </Button>
+          <Button disabled={busy} onClick={close}>Close without {left.jobs.length === 1 ? 'it' : 'them'}</Button>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal title={activity ? 'Edit activity' : 'Add activity'} onClose={onClose} wide>
@@ -408,6 +513,7 @@ function ActivityForm({
       <Labeled label="Description">
         <textarea className={cn(fieldClass, 'h-20 py-2')} value={description} maxLength={5000} onChange={(e) => setDescription(e.target.value)} />
       </Labeled>
+      <FormFiles kept={kept} chosen={chosen} onKept={setKept} onChosen={setChosen} disabled={busy} />
       {!activity && (
         <label className="flex items-center gap-2 text-base">
           <input type="checkbox" checked={log} onChange={(e) => setLog(e.target.checked)} />
@@ -484,7 +590,7 @@ function ActivityForm({
                 ))}
               </select>
             </Labeled>
-            <ClientField label="Customer involved" value={customer} onChange={setCustomer} />
+            <ClientField label="Customer involved" value={customer} onChange={(v) => { setCustomer(v); setCustomerChanged(true); }} />
           </div>
           {team.length > 1 && (
             <fieldset className="flex flex-col gap-1">
@@ -522,7 +628,7 @@ function ActivityForm({
       )}
       <div className="flex gap-2">
         <Button variant="primary" disabled={busy} onClick={() => void once(save)}>
-          {busy ? 'Saving…' : activity ? 'Save' : log ? 'Log it' : 'Add activity'}
+          {busy ? progress || 'Saving…' : activity ? 'Save' : log ? 'Log it' : 'Add activity'}
         </Button>
         <Button onClick={onClose}>Cancel</Button>
       </div>

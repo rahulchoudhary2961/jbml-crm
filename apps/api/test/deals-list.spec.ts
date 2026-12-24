@@ -4,6 +4,8 @@ import { BadRequestException } from '@nestjs/common';
 import { DatabaseService } from '../src/database/database.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
 import { DealsService } from '../src/deals/deals.service.js';
+import { ExportsService } from '../src/exports/exports.service.js';
+import { SavedViewsService } from '../src/views/saved-views.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /**
@@ -200,5 +202,68 @@ describe('Deal list, board, columns and calendar', () => {
     await as(raj, () => deals.bulk(ctx(raj), { filter: { pipeline_id: pipeline, search: 'Bulk ', [field.code]: 'o' }, action: 'assign', owner_id: sue }));
     expect((await admin.query(`SELECT owner_id FROM deals WHERE id = ANY($1::uuid[]) ORDER BY name`, [[a, b, c]])).rows.map((x) => x.owner_id)).toEqual([sue, sue, raj]);
     await expect(as(raj, () => deals.bulk(ctx(raj), { filter: { pipeline_id: pipeline, search: 'zzz-no-match' }, action: 'assign', owner_id: sue }))).rejects.toThrow(/at least one/);
+  });
+
+  it('takes the same custom field filters in the list, chips, totals, board, Activities, calendar, saved views, export and bulk actions', async () => {
+    const field = async (label: string, type: string, extra: Record<string, unknown> = {}) => (await cf.create({ tenantId: tenant, userId: ann }, { entity: 'deal', label, type, ...extra })).code as string;
+    const tier = await field('Tier', 'list', { options: [{ label: 'Gold' }, { label: 'Tin' }] });
+    const budget = await field('Budget', 'money');
+    const visit = await field('Visit on', 'date');
+    const secret = await field('Margin', 'number', { visible_to: [ann] });
+    const [gold, tin] = (await admin.query(`SELECT options FROM custom_fields WHERE tenant_id = $1 AND code = $2`, [tenant, tier])).rows[0].options.map((o: { code: string }) => o.code);
+    const make = async (name: string, stage: string, value: number, close: string, custom: Record<string, unknown>) => {
+      const id = await deal(name, raj, { stage, value, close });
+      await admin.query(`UPDATE deals SET custom = $2 WHERE id = $1`, [id, JSON.stringify(custom)]);
+      return id;
+    };
+    const a = await make('Cf A', s1, 1000, '2031-05-10', { [tier]: gold, [budget]: 900000, [visit]: '2031-05-10', [secret]: 5 });
+    const b = await make('Cf B', s2, 2000, '2031-05-20', { [tier]: gold, [budget]: 100000, [visit]: '2031-05-20', [secret]: 9 });
+    const c = await make('Cf C', s1, 4000, '2031-05-10', { [tier]: tin, [budget]: 500000, [visit]: '2031-05-12' });
+    const filter = { pipeline_id: pipeline, [tier]: gold };
+
+    // The list, with its totals and chips. Money is typed in rupees; ranges are written 5..10.
+    expect(await names(mia, { ...filter, sort: 'name' })).toEqual(['Cf A', 'Cf B']);
+    expect((await list(mia, filter)).sums?.value).toBe(3000);
+    expect(await names(mia, { [budget]: '4000..6000' })).toEqual(['Cf C']);
+    expect(await names(mia, { [visit]: '2031-05-01..2031-05-15', sort: 'name' })).toEqual(['Cf A', 'Cf C']);
+    expect(await names(mia, { ...filter, [visit]: '2031-05-01..2031-05-15', search: 'cf' })).toEqual(['Cf A']);
+    const mine = await list(raj, filter);
+    expect(mine.counters).toMatchObject({ idle: 2, overdue: 0 });
+    expect((await list(raj, { ...filter, counter: 'idle' })).total).toBe(2);
+    // The board, stage by stage, and the Activities columns.
+    const board = await as(mia, () => deals.board(ctx(mia), filter));
+    expect([board.stages[s1]?.total, board.stages[s2]?.total, board.stages[s3]?.total ?? 0]).toEqual([1, 1, 0]);
+    expect(board.stages[s1].value).toBe(1000);
+    const cols = (await as(mia, () => deals.columns(ctx(mia), filter))).columns;
+    expect(BUCKETS.map((k) => cols[k].total)).toEqual([0, 0, 0, 0, 0, 2]);
+    expect(cols.none.deals.map((d) => d.name as string).sort()).toEqual(['Cf A', 'Cf B']);
+    // The calendar.
+    const cal = await as(mia, () => deals.calendar(ctx(mia), { ...filter, cal_field: 'close', cal_from: '2031-05-01', cal_to: '2031-05-31' }));
+    expect(cal.days.map((d: { day: string; total: number }) => [d.day, d.total])).toEqual([['2031-05-10', 1], ['2031-05-20', 1]]);
+    // A saved view keeps the filter and the person's own column order, and opens the same deals.
+    const views = new SavedViewsService(db);
+    const saved = await as(mia, () => views.create(ctx(mia), { entity: 'deals', name: 'Gold', filters: { ...filter, status: 'open' }, columns: ['close', tier, 'value', 'company'], layout: 'list' }));
+    expect(saved).toMatchObject({ filters: { ...filter, status: 'open' }, columns: ['close', tier, 'value', 'company'] });
+    expect(await names(mia, { ...saved.filters, sort: 'name' })).toEqual(['Cf A', 'Cf B']);
+    // The file.
+    const file = await as(mia, () => new ExportsService(db, cf, null as never, deals, null as never, null as never, null as never).file(ctx(mia), 'deals', filter));
+    expect(file.rows).toBe(2);
+    expect(file.csv).toContain('Cf A');
+    expect(file.csv).not.toContain('Cf C');
+    // "All that match", for a change or a task on each.
+    expect((await as(mia, () => deals.idsMatching(ctx(mia), filter))).sort()).toEqual([a, b].sort());
+    expect((await as(mia, () => deals.bulk(ctx(mia), { filter, action: 'assign', owner_id: sue }))).updated).toBe(2);
+    expect((await admin.query(`SELECT owner_id FROM deals WHERE id = ANY($1::uuid[]) ORDER BY name`, [[a, b, c]])).rows.map((x) => x.owner_id)).toEqual([sue, sue, raj]);
+
+    // A field Mia may not see does not filter her list, so an old view still opens; a bulk action must not reach more than was asked for.
+    expect((await list(mia, { ...filter, [secret]: '9..' })).total).toBe(2);
+    expect(await names(ann, { ...filter, [secret]: '9..' })).toEqual(['Cf B']);
+    for (const code of [secret, 'cf_00000000ff']) {
+      await expect(as(mia, () => deals.bulk(ctx(mia), { filter: { ...filter, [code]: '9..' }, action: 'assign', owner_id: raj }))).rejects.toThrow(/no longer exists/);
+      await expect(list(mia, { ...filter, sort: code })).rejects.toThrow(/sort must be one of/);
+    }
+    // A value the field cannot hold is refused, not ignored.
+    await expect(list(mia, { [tier]: 'platinum' })).rejects.toThrow(/listed choices/);
+    await expect(list(mia, { [budget]: 'a lot' })).rejects.toThrow(/enter a number/);
   });
 });

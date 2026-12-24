@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
+import { phonePattern } from '../common/contact-points.js';
 import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from '../common/list-sql.js';
 
 /**
@@ -47,7 +48,9 @@ export const COMPANY_SORTS: Record<string, string> = {
   type: 'lower(c.company_type)',
   size: 'lower(c.company_size)',
   state: 'c.state_code',
-  phone: 'c.phone',
+  // The way the numbers are compared, so 098111… and +91 98111… stand together.
+  phone: 'COALESCE(c.phone_normalized, c.phone)',
+  email: 'c.email_lower',
   owner: 'om.owner_sort',
   created: 'c.created_at',
   // How many people it has: the same count the list shows.
@@ -97,11 +100,11 @@ export function peopleWhere(q: PeopleQuery, params: unknown[], defs: FieldDef[] 
   const parts: string[] = [];
   if (q.search) {
     const s = p(like(q.search));
-    const digits = q.search.replace(/\D/g, '');
+    // Any of a person's numbers, in any format, and any of their emails (CRM-28).
+    const phone = phonePattern(q.search.replace(/\D/g, ''));
     parts.push(
-      `(p.first_name ILIKE ${s} OR (p.first_name || COALESCE(' ' || p.last_name, '')) ILIKE ${s} OR p.email ILIKE ${s} OR p.phone ILIKE ${s} OR c.name ILIKE ${s} OR p.title ILIKE ${s}` +
-        (digits.length >= 4 ? ` OR EXISTS (SELECT 1 FROM contact_point_keys k WHERE k.contact_id = p.id AND k.kind = 'phone' AND k.key LIKE ${p(`%${digits}%`)})` : '') +
-        ')'
+      `(p.first_name ILIKE ${s} OR (p.first_name || COALESCE(' ' || p.last_name, '')) ILIKE ${s} OR p.phone ILIKE ${s} OR c.name ILIKE ${s} OR p.title ILIKE ${s}
+        OR EXISTS (SELECT 1 FROM contact_point_keys k WHERE k.contact_id = p.id AND ((k.kind = 'email' AND k.key ILIKE ${s})${phone ? ` OR (k.kind = 'phone' AND k.key LIKE ${p(phone)})` : ''})))`
     );
   }
   if (q.owner === 'none') parts.push('p.owner_id IS NULL');
@@ -127,7 +130,12 @@ export function companyWhere(q: CompanyQuery, params: unknown[], defs: FieldDef[
   const parts: string[] = [];
   if (q.search) {
     const s = p(like(q.search));
-    parts.push(`(c.name ILIKE ${s} OR c.gstin ILIKE ${s} OR c.industry ILIKE ${s} OR c.phone ILIKE ${s} OR c.website ILIKE ${s})`);
+    // Any of its numbers, in any format, and any of its emails (CRM-28). A GSTIN has digits too, so only a text that is a number is one.
+    const phone = phonePattern(q.search);
+    parts.push(
+      `(c.name ILIKE ${s} OR c.gstin ILIKE ${s} OR c.industry ILIKE ${s} OR c.phone ILIKE ${s} OR c.website ILIKE ${s}
+        OR EXISTS (SELECT 1 FROM company_point_keys k WHERE k.company_id = c.id AND ((k.kind = 'email' AND k.key ILIKE ${s})${phone ? ` OR (k.kind = 'phone' AND k.key LIKE ${p(phone)})` : ''})))`
+    );
   }
   if (q.owner === 'none') parts.push('c.owner_id IS NULL');
   else if (q.owner && q.owner !== 'any') parts.push(`c.owner_id = ${p(q.owner)}`);

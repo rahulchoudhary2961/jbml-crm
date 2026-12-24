@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 
 /** A kind of record, or a company's own record type as 'type:<id>' (CRM-47). */
-export type FormEntity = 'lead' | 'deal' | 'contact' | 'company' | `type:${string}`;
+export type FormEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | `type:${string}`;
 export interface LayoutSection {
   id: string;
   title: string;
@@ -22,7 +22,7 @@ export interface LayoutAnswer {
   fields: { keys: string[]; locked: string[] };
 }
 
-export const FORM_ENTITY_LABEL: Record<FormEntity, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies' };
+export const FORM_ENTITY_LABEL: Record<FormEntity, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies', quote: 'Quotes', invoice: 'Invoices' };
 
 /** The standard fields of each form, in the built-in order, as they read in the layout editor. Must match the keys the API accepts. */
 export const FIELD_LABELS: Record<FormEntity, Record<string, string>> = {
@@ -36,13 +36,16 @@ export const FIELD_LABELS: Record<FormEntity, Record<string, string>> = {
     source: 'Source', source_description: 'Source description', billing_address: 'Billing address', shipping_address: 'Shipping address', visible_to_all: 'Visible to everyone',
   },
   company: {
-    name: 'Company name', gstin: 'GSTIN', pan: 'PAN', company_type: 'Company type', industry: 'Industry', company_size: 'Company size', phone: 'Phone', website: 'Website',
+    name: 'Company name', gstin: 'GSTIN', pan: 'PAN', company_type: 'Company type', industry: 'Industry', company_size: 'Company size', phones: 'Phone numbers', emails: 'Emails', website: 'Website',
     employee_count: 'Employees', billing_address: 'Billing address', shipping_address: 'Shipping address',
   },
   deal: {
     name: 'Deal name', value: 'Value', win_probability: 'Win probability', expected_close_date: 'Expected close date', contact_id: 'Contact', company_id: 'Company',
     source: 'Source', deal_type: 'Deal type', owner: 'Owner', description: 'Description',
   },
+  // The items and the totals are not part of the layout: they stay below these fields.
+  quote: { contact_id: 'Customer', place_of_supply: 'Place of supply', invoice_date: 'Date', due_date: 'Valid until', notes: 'Notes for the customer', terms_conditions: 'Terms' },
+  invoice: { contact_id: 'Customer', place_of_supply: 'Place of supply', invoice_date: 'Date', due_date: 'Due date', notes: 'Notes for the customer', terms_conditions: 'Terms' },
 };
 
 /** The standard fields of an item of a company's own record type (CRM-47). */

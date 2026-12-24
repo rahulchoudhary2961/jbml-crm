@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { hasRight, requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
+import { LEAD_SOURCE } from './funnels.service.js';
 import { optionalUuid, parsePeriod } from './period.js';
 
 type Who = { tenantId: string; userId: string };
@@ -38,7 +39,7 @@ export class ReportsService {
 
   /**
    * Leads, deals and activities per responsible person in the period.
-   * Leads: new (created), converted and lost (moved there, from the lead's history). Deals: new (created), won and lost
+   * Leads: new (created), converted and lost (moved or added there: the same source as the lead funnel, so the two agree). Deals: new (created), won and lost
    * (closed in the period, by the date the status last changed, with the value won). Activities: created, completed in the
    * period, and open ones that are overdue right now.
    */
@@ -46,17 +47,15 @@ export class ReportsService {
     const p = parsePeriod(q.from, q.to, now);
     const owner = optionalUuid(q.owner_id, 'owner_id');
     const sql = `
-      WITH l_new AS (
+      WITH ${LEAD_SOURCE},
+      l_new AS (
         SELECT owner_id, count(*)::int AS n FROM leads
          WHERE deleted_at IS NULL AND created_at >= $1 AND created_at < $2 GROUP BY owner_id),
-      l_moves AS (
-        SELECT l.owner_id, a.activity_type, a.new_value, a.lead_id
-          FROM lead_activities a JOIN leads l ON l.id = a.lead_id
-         WHERE l.deleted_at IS NULL AND a.created_at >= $1 AND a.created_at < $2 AND a.activity_type IN ('status_change', 'converted')),
-      l_conv AS (SELECT owner_id, count(DISTINCT lead_id)::int AS n FROM l_moves WHERE activity_type = 'converted' GROUP BY owner_id),
-      l_lost AS (
-        SELECT m.owner_id, count(DISTINCT m.lead_id)::int AS n FROM l_moves m
-          JOIN lead_stages s ON s.code = m.new_value AND s.semantic = 'lost' GROUP BY m.owner_id),
+      l_closed AS (
+        SELECT r.owner_id, f.sem, count(DISTINCT f.rec)::int AS n FROM fin f JOIN recs r ON r.id = f.rec
+         WHERE f.at >= $1 AND f.at < $2 GROUP BY r.owner_id, f.sem),
+      l_conv AS (SELECT owner_id, n FROM l_closed WHERE sem = 'won'),
+      l_lost AS (SELECT owner_id, n FROM l_closed WHERE sem = 'lost'),
       d_new AS (
         SELECT owner_id, count(*)::int AS n FROM deals
          WHERE deleted_at IS NULL AND created_at >= $1 AND created_at < $2 GROUP BY owner_id),

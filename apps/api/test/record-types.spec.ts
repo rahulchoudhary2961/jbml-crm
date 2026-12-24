@@ -302,8 +302,12 @@ describe('Custom record types', () => {
 
   it('moves items to the recycle bin and back, with their links and lines', async () => {
     const id = contracts.linked as string;
+    // The timeline is newest first. A database clock can step back a little, so what came before is moved well into the past.
+    const older = () => admin.query(`UPDATE crm_history SET created_at = created_at - interval '1 hour' WHERE item_id = $1`, [id]);
+    await older();
     // Raj (an Employee) may delete his own: Employees delete their own deals.
     await as(emp, () => items.remove(ctx(emp), id));
+    await older();
     await expect(as(emp, () => items.get(ctx(emp), id))).rejects.toThrow(/not found/i);
     expect((await as(mgr, () => items.linkedTo(ctx(mgr), 'contact', contact))).types[0].items).toEqual([]);
     const binned = await as(emp, () => bin.list(ctx(emp), false, { type: 'item' }));
@@ -321,10 +325,10 @@ describe('Custom record types', () => {
   });
 
   it('exports with the export right only, with the fields the person may see', async () => {
-    await expect(as(emp, () => items.exportCsv(ctx(emp), contracts.id, {}))).rejects.toThrow(/permission to export/);
-    const f = await as(mgr, () => items.exportCsv(ctx(mgr), contracts.id, { stage: stage(contracts, 'Draft') }));
-    const lines = f.csv.trim().split('\r\n');
-    expect(f.csv.charCodeAt(0)).toBe(0xfeff);
+    await expect(as(emp, () => items.exportFile(ctx(emp), contracts.id, {}))).rejects.toThrow(/permission to export/);
+    const f = await as(mgr, () => items.exportFile(ctx(mgr), contracts.id, { stage: stage(contracts, 'Draft') }));
+    const lines = f.csv!.trim().split('\r\n');
+    expect(f.csv!.charCodeAt(0)).toBe(0xfeff);
     expect(lines[0]).toBe('Title,Stage,Owner,Amount (₹),Created,Changed,Added by,Changed by,Contract value,Signed on,Kind');
     expect(f.rows).toBe(f.matching);
     expect(lines.length - 1).toBe(f.rows);

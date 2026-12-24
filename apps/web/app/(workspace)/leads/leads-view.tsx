@@ -1,19 +1,23 @@
 'use client';
 
-import { can, useAccess } from '@/lib/access';
+import { can, hasRight, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Button, Labeled, Modal, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { parseRupees, rupees } from '@/lib/deals';
-import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
+import { amountText, currencyOf, ensureCurrencies, parseAmount, useCurrencies } from '@/lib/currencies';
 import { CallLog } from '@/components/crm/CallLog';
 import { formatMoney, formatPhone, plural } from '@/lib/format';
-import { SavedViewsBar, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
-import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
+import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
+import { ExportMenu } from '@/components/crm/ExportMenu';
+import { BulkProgress } from '@/components/crm/BulkProgress';
+import { useBulkRun, type BulkJob, type LeftAlone } from '@/lib/bulk-run';
+import { downloadExport, downloadText, otherPoints, rowsToObjects, toCsv, waNumber, type ExportFormat } from '@/lib/csv';
+import { readSheet } from '@/lib/sheet';
 import { activePeople, formatDate, formatDateTime, personById, type Person } from '@/lib/tasks';
 import { ErrorState, NewTaskDialog, PersonAvatar, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
@@ -100,6 +104,8 @@ export interface Lead {
   converted_deal_id: string | null;
   created_at: string;
   updated_at?: string;
+  /** The newest thing that happened on the lead: a note, a change, a call, a message, a to-do added or finished. */
+  last_activity_at?: string | null;
   duplicates?: Lead[];
   /** Open to-dos on this lead, and how many are past their deadline (CRM-21). */
   open_tasks?: number;
@@ -123,13 +129,27 @@ const LEAD_COLUMNS = [
   { id: 'owner', label: 'Owner' },
   { id: 'value', label: 'Expected value' },
   { id: 'created', label: 'Created' },
+  { id: 'activity', label: 'Last activity' },
   { id: 'created_by', label: 'Added by' },
   { id: 'updated_by', label: 'Changed by' },
   { id: 'utm_source', label: 'UTM source' },
   { id: 'utm_medium', label: 'UTM medium' },
   { id: 'utm_campaign', label: 'UTM campaign' },
 ];
+/** Columns the server cannot sort by. */
+const UNSORTED = ['created_by', 'updated_by'];
+/** Columns that start with the newest or biggest first when a person sorts by them. */
+const DOWN_FIRST = ['created', 'activity', 'value'];
 const DEFAULT_COLUMNS = ['phone', 'source', 'status', 'owner', 'created'];
+/** The "Sort by" choices for the list and the board; a column heading offers the others. */
+const SORT_CHOICES = [
+  { id: 'created:desc', label: 'Newest first' },
+  { id: 'created:asc', label: 'Oldest first' },
+  { id: 'activity:desc', label: 'Last activity, latest first' },
+  { id: 'activity:asc', label: 'Last activity, quiet longest first' },
+  { id: 'value:desc', label: 'Highest value first' },
+  { id: 'name:asc', label: 'Name, A to Z' },
+];
 /** Board cards per column before "show in the list" (keeps a 5,000-lead board fast). */
 const BOARD_LIMIT = 100;
 const field = 'h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring';
@@ -159,7 +179,7 @@ interface ListResponse {
   counters_for?: string | null;
   sources: string[];
 }
-type SortKey = `cf_${string}` | 'name' | 'phone' | 'email' | 'company' | 'city' | 'source' | 'status' | 'owner' | 'value' | 'created';
+type SortKey = `cf_${string}` | 'name' | 'phone' | 'email' | 'company' | 'city' | 'source' | 'status' | 'owner' | 'value' | 'created' | 'activity' | 'utm_source' | 'utm_medium' | 'utm_campaign';
 /** The board shows one page of up to this many leads; the list pages through the rest. */
 const BOARD_PAGE = 200;
 /** How often an open list checks for leads added by others (the "N new leads" banner). */
@@ -462,7 +482,7 @@ function LeadsScreen() {
     ownerBefore.current = null;
     const f = v?.filters ?? {};
     const tabs: Tab[] = ['all', 'my', 'unassigned', 'in_work', 'closed', 'duplicates'];
-    const sorts: SortKey[] = ['name', 'phone', 'email', 'company', 'city', 'source', 'status', 'owner', 'value', 'created'];
+    const sorts: SortKey[] = ['name', 'phone', 'email', 'company', 'city', 'source', 'status', 'owner', 'value', 'created', 'activity', 'utm_source', 'utm_medium', 'utm_campaign'];
     setTab(tabs.includes(f.tab as Tab) ? (f.tab as Tab) : 'all');
     setSearch(f.search ?? '');
     setQ(f.search ?? '');
@@ -480,7 +500,7 @@ function LeadsScreen() {
     setCfFilter(Object.fromEntries(Object.entries(f).filter(([k, v]) => /^cf_[0-9a-f]{10}$/.test(k) && typeof v === 'string' && v)) as Record<string, string>);
     const s = sorts.includes(f.sort as SortKey) || /^cf_[0-9a-f]{10}$/.test(f.sort ?? '') ? (f.sort as SortKey) : 'created';
     setSort(s);
-    setDir(f.dir === 'asc' || f.dir === 'desc' ? f.dir : s === 'created' || s === 'value' ? 'desc' : 'asc');
+    setDir(f.dir === 'asc' || f.dir === 'desc' ? f.dir : DOWN_FIRST.includes(s) ? 'desc' : 'asc');
     setColumns(v ? v.columns : DEFAULT_COLUMNS);
     setLayout(v?.layout ?? 'list');
     setPage(0);
@@ -493,7 +513,7 @@ function LeadsScreen() {
     if (sort === key) setDir(dir === 'asc' ? 'desc' : 'asc');
     else {
       setSort(key);
-      setDir(key === 'created' || key === 'value' ? 'desc' : 'asc');
+      setDir(DOWN_FIRST.includes(key) ? 'desc' : 'asc');
     }
     setPage(0);
   };
@@ -523,18 +543,38 @@ function LeadsScreen() {
     await afterChange();
   };
 
-  /** The leads a bulk action applies to: ticked rows, or every lead matching the filters (CRM-03). */
-  const bulkTarget = () => (allMatching ? { filter: { ...filterParams(), sort: undefined, dir: undefined } } : { ids: selectedIds });
+  const group = useBulkRun('leads', () => void afterChange());
+  /**
+   * Starts a group action on the ticked rows, or on every lead matching the filters (CRM-03), which the server lists first. It runs in
+   * batches that can be stopped (CRM-25); its progress and result show above the list. False when another one is still running.
+   */
+  const startGroup = (job: Omit<BulkJob, 'noun' | 'ids'>): boolean => {
+    const filter = { ...filterParams(), sort: undefined, dir: undefined };
+    const ids: BulkJob['ids'] = allMatching ? () => api<{ ids: string[]; total: number }>('/leads/bulk-ids', { method: 'POST', body: { filter } }) : selectedIds;
+    if (!group.start({ ...job, noun: 'lead', ids })) {
+      setNotice({ tone: 'error', text: 'Another group action is still running. Wait for it to end, or stop it first.' });
+      return false;
+    }
+    setNotice(null);
+    setSelected(new Set());
+    setAllMatching(false);
+    return true;
+  };
+  /** One batch of an action that changes leads. */
+  const bulkBatch = (action: Record<string, unknown>): BulkJob['run'] => async (ids, run) => {
+    const r = await api<{ updated: number; skipped?: LeftAlone[] }>('/leads/bulk', { method: 'POST', body: { ids, run, ...action } });
+    return { done: r.updated, skipped: r.skipped };
+  };
 
-  /** Actions with no questions to ask: do not contact (CRM-26). */
+  /** Actions with no questions to ask: do not contact (CRM-26). On the selection, or on one lead from its row menu. */
   const runDirect = async (action: 'exclude' | 'include' | 'show' | 'hide', ids?: string[]) => {
+    const body = action === 'show' || action === 'hide' ? { action: 'visibility', visible_to_all: action === 'show' } : { action };
+    const done = { exclude: 'marked do not contact', include: 'allowed to be contacted again', show: 'made visible to everyone', hide: 'hidden from people who only see shared records' }[action];
+    const label = { exclude: 'Marking do not contact', include: 'Allowing contact again', show: 'Making visible to everyone', hide: 'Hiding from others' }[action];
+    if (!ids) return void startGroup({ label, doneText: (n) => `${plural(n, 'lead')} ${done}.`, run: bulkBatch(body) });
     try {
-      const body = action === 'show' || action === 'hide' ? { action: 'visibility', visible_to_all: action === 'show' } : { action };
-      const r = await api<{ updated: number }>('/leads/bulk', { method: 'POST', body: { ...(ids ? { ids } : bulkTarget()), ...body } });
-      const done = { exclude: 'marked do not contact', include: 'allowed to be contacted again', show: 'made visible to everyone', hide: 'hidden from people who only see shared records' }[action];
-      setNotice({ tone: 'ok', text: `${r.updated} lead${r.updated === 1 ? '' : 's'} ${done}.` });
-      if (!ids) setSelected(new Set());
-      setAllMatching(false);
+      const r = await api<{ updated: number }>('/leads/bulk', { method: 'POST', body: { ids, ...body } });
+      setNotice({ tone: 'ok', text: `${plural(r.updated, 'lead')} ${done}.` });
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Could not update the leads' });
     }
@@ -552,37 +592,115 @@ function LeadsScreen() {
     await afterChange();
   };
 
-  const runBulk = async () => {
-    try {
-      const action = bulk === 'assign' ? { action: 'assign', owner_id: bulkValue || null } : bulk === 'status' ? { action: 'status', status: bulkValue, lost_reason: bulkReason } : { action: 'delete' };
-      // "All matching" sends the filters, so leads beyond this page are included (CRM-03).
-      const target = bulkTarget();
-      const r = await api<{ updated: number; skipped?: { id: string; name: string; reason: string }[] }>('/leads/bulk', { method: 'POST', body: { ...target, ...action } });
-      const skipped = r.skipped ?? [];
-      setNotice({
-        tone: skipped.length ? 'error' : 'ok',
-        text: `${r.updated} lead${r.updated === 1 ? '' : 's'} ${bulk === 'delete' ? 'deleted' : 'updated'}.${skipped.length ? ` Left alone (a required field is empty): ${skipped.slice(0, 5).map((x) => x.name).join(', ')}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ''}. ${skipped[0].reason}` : ''}`,
-      });
-      setSelected(new Set());
-      setAllMatching(false);
-      setBulk(null);
-      setBulkValue('');
-      setBulkReason('');
-    } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Could not update the leads' });
-    }
-    await afterChange();
+  const runBulk = () => {
+    const stage = stages.find((x) => x.code === bulkValue);
+    if (bulk === 'status' && stage?.semantic === 'lost' && !bulkReason.trim()) return setNotice({ tone: 'error', text: `Write why these leads are lost before moving them to “${stage.name}”.` });
+    const who = bulkValue ? (personById(people, bulkValue)?.name ?? 'the person') : '';
+    const started =
+      bulk === 'assign'
+        ? startGroup({ label: who ? `Assigning to ${who}` : 'Removing the owner', doneText: (n) => (who ? `${plural(n, 'lead')} given to ${who}.` : `${plural(n, 'lead')} left without an owner.`), run: bulkBatch({ action: 'assign', owner_id: bulkValue || null }) })
+        : bulk === 'status'
+          ? startGroup({ label: `Moving to ${stage?.name ?? 'the stage'}`, doneText: (n) => `${plural(n, 'lead')} moved to ${stage?.name ?? 'the stage'}.`, run: bulkBatch({ action: 'status', status: bulkValue, lost_reason: bulkReason }) })
+          : startGroup({ label: 'Deleting', doneText: (n) => `${plural(n, 'lead')} deleted. They stay in the recycle bin for 30 days.`, run: bulkBatch({ action: 'delete' }) });
+    if (!started) return;
+    setBulk(null);
+    setBulkValue('');
+    setBulkReason('');
   };
 
   /** Exports every lead matching the filters (up to 5,000), not just the page on screen. */
-  const exportCsv = async () => {
+  const exportList = async (format: ExportFormat) => {
     try {
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all') qs.set(k, v);
-      const note = await downloadExport('leads', String(qs));
+      const note = await downloadExport('leads', String(qs), format);
       if (note) setNotice({ tone: 'ok', text: note });
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Could not export the leads' });
+    }
+  };
+
+  /** The chosen columns in the person's own order (CRM-34): the headings and the cells both follow this one list. */
+  const listColumns = shownColumns(columns, allColumns);
+  const leadCell = (col: ColumnSpec, l: Lead) => {
+    const canEdit = !!l.can_edit && canEditLeads;
+    const td = (body: ReactNode, className = 'text-ink-700') => (
+      <td key={col.id} className={cn('p-3', className)}>
+        {body}
+      </td>
+    );
+    switch (col.id) {
+      case 'phone':
+        return td(l.phone ? <a href={`tel:${l.phone}`} className="hover:underline">{formatPhone(l.phone)}</a> : '—', 'whitespace-nowrap text-ink-700');
+      case 'email':
+        return td(l.email ? <a href={`mailto:${l.email}`} className="hover:underline">{l.email}</a> : '—');
+      case 'company':
+        return td(<InlineCell label="Company" display={l.company_name ?? '—'} raw={l.company_name} canEdit={canEdit} onSave={(v) => saveLead(l.id, { company_name: v })} />);
+      case 'city':
+        return td(<InlineCell label="City" display={l.city ?? '—'} raw={l.city} canEdit={canEdit} onSave={(v) => saveLead(l.id, { city: v })} />);
+      case 'source':
+        return td(l.source ?? '—');
+      case 'status':
+        return td(<StageBar lead={l} canConvert={canEditLeads} onMove={(id, st) => void moveTo(id, st)} />, '');
+      case 'owner': {
+        const o = personById(people, l.owner_id);
+        return td(
+          <InlineCell
+            label="Owner"
+            kind="select"
+            options={activePeople(people).map((p) => ({ value: p.id, label: p.name }))}
+            raw={l.owner_id}
+            canEdit={canEdit}
+            onSave={(v) => saveLead(l.id, { owner_id: v })}
+            display={
+              o ? (
+                <PersonFilter name={o.name} onFilter={() => chooseOwner(o.id)}>
+                  <PersonAvatar person={o} />
+                  {o.name}
+                </PersonFilter>
+              ) : (
+                <span className="text-ink-500">Unassigned</span>
+              )
+            }
+          />,
+          'whitespace-nowrap',
+        );
+      }
+      case 'value': {
+        const cur = currencyOf(currencies, l.currency);
+        return td(
+          <InlineCell label="Expected value" kind="money" display={l.expected_value ? formatMoney(l.expected_value, cur) : '—'} raw={l.expected_value} canEdit={canEdit && cur.decimals === 2} onSave={(v) => saveLead(l.id, { expected_value: v })} />,
+          'whitespace-nowrap text-right text-ink-700',
+        );
+      }
+      case 'created':
+        return td(formatDate(l.created_at), 'whitespace-nowrap text-ink-500');
+      case 'activity':
+        return td(l.last_activity_at ? formatDateTime(l.last_activity_at) : '—', 'whitespace-nowrap text-ink-500');
+      case 'created_by':
+      case 'updated_by': {
+        const k = col.id;
+        const who = personById(people, l[k]);
+        return td(
+          who ? (
+            <PersonFilter name={who.name} onFilter={() => { setMore((m) => ({ ...m, [k]: who.id })); setPage(0); setSelected(new Set()); setAllMatching(false); }}>
+              {who.name}
+            </PersonFilter>
+          ) : '—',
+          'whitespace-nowrap text-ink-700',
+        );
+      }
+      case 'utm_source':
+      case 'utm_medium':
+      case 'utm_campaign':
+        return td(l[col.id] ?? '—');
+      default: {
+        const c = cfs.find((x) => x.code === col.id);
+        if (!c) return td('—');
+        const shown = formatCustomValue(c, l.custom?.[c.code], { people, names: cfNames }) || '—';
+        const edit = customInline(c, l.custom?.[c.code]);
+        return td(edit ? <InlineCell label={c.label} kind={edit.kind} options={edit.options} raw={edit.raw} display={shown} canEdit={canEdit} onSave={(v) => saveLead(l.id, { custom: { [c.code]: edit.send(v) } })} /> : shown);
+      }
     }
   };
 
@@ -617,11 +735,7 @@ function LeadsScreen() {
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, 'lead', 'import') && !noNewLeads && <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>}
-          {can(access, 'lead', 'export') && (
-            <Button onClick={() => void exportCsv()} disabled={total === 0}>
-              Export
-            </Button>
-          )}
+          {can(access, 'lead', 'export') && <ExportMenu onExport={exportList} disabled={total === 0} />}
           <Link href="/settings/forms" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Web forms</Link>
           <Link href="/settings/assignment" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">
             Assignment rules
@@ -656,11 +770,39 @@ function LeadsScreen() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SavedViewsBar
           entity="leads"
-          current={{ filters: { ...cfFilter, ...moreParams(more), tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort: sort === 'created' ? '' : sort, dir: sort === 'created' ? (dir === 'desc' ? '' : dir) : dir === 'asc' ? '' : dir }, columns, layout }}
+          current={{ filters: { ...cfFilter, ...moreParams(more), tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort: sort === 'created' ? '' : sort, dir: sort === 'created' ? (dir === 'desc' ? '' : dir) : dir === 'asc' && !DOWN_FIRST.includes(sort) ? '' : dir }, columns, layout }}
           columns={allColumns}
+          defaultColumns={DEFAULT_COLUMNS}
           onApply={applyView}
           onColumns={setColumns}
         />
+        <div className="flex flex-wrap items-center gap-2">
+        {(layout === 'list' || layout === 'board') && (
+          <label className="flex items-center gap-1 text-sm text-ink-500">
+            Sort by
+            <select
+              className="h-7 rounded border border-line bg-surface px-2 text-sm text-ink focus-visible:outline-none focus-visible:ring"
+              value={`${sort}:${dir}`}
+              onChange={(e) => {
+                const [key, way] = e.target.value.split(':');
+                setSort(key as SortKey);
+                setDir(way as 'asc' | 'desc');
+                setPage(0);
+              }}
+            >
+              {SORT_CHOICES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+              {!SORT_CHOICES.some((c) => c.id === `${sort}:${dir}`) && (
+                <option value={`${sort}:${dir}`}>
+                  {sort === 'name' ? 'Lead' : (allColumns.find((c) => c.id === sort)?.label ?? 'Column')} {dir === 'asc' ? '▲' : '▼'}
+                </option>
+              )}
+            </select>
+          </label>
+        )}
         <div role="group" aria-label="Layout" className="flex">
           {(['list', 'board', 'activities', 'calendar'] as const).map((l, i, all) => (
             <button
@@ -673,6 +815,7 @@ function LeadsScreen() {
               {l === 'list' ? 'List' : l === 'board' ? 'Board' : l === 'activities' ? 'Activities' : 'Calendar'}
             </button>
           ))}
+        </div>
         </div>
       </div>
 
@@ -770,7 +913,9 @@ function LeadsScreen() {
         )}
       </div>
 
-      {bulkCount > 0 && (
+      <BulkProgress run={group.run} onStop={group.stop} onResume={group.resume} onDismiss={group.dismiss} />
+
+      {bulkCount > 0 && !group.busy && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
           <span className="px-2">
             {allMatching ? `All ${total.toLocaleString('en-IN')} matching leads selected` : `${selected.size} selected`}
@@ -843,7 +988,7 @@ function LeadsScreen() {
                 </>
               )}
               {bulk === 'delete' && <span className="px-1 text-danger-text">Delete {bulkCount.toLocaleString('en-IN')} lead{bulkCount === 1 ? '' : 's'}? They move to the recycle bin for 30 days.</span>}
-              <Button size="sm" variant={bulk === 'delete' ? 'danger' : 'primary'} onClick={() => void runBulk()}>
+              <Button size="sm" variant={bulk === 'delete' ? 'danger' : 'primary'} onClick={runBulk}>
                 {bulk === 'delete' ? 'Delete' : 'Apply'}
               </Button>
               <Button size="sm" onClick={() => setBulk(null)}>
@@ -871,7 +1016,7 @@ function LeadsScreen() {
                 </Button>
               )}
               {!noNewLeads && <Button onClick={() => setImportOpen(true)}>Import from Excel</Button>}
-              <Button onClick={() => setFormsOpen(true)}>Make a web form</Button>
+              {hasRight(access, 'crm_settings') && <Button onClick={() => setFormsOpen(true)}>Make a web form</Button>}
             </span>
           }
         >
@@ -950,6 +1095,7 @@ function LeadsScreen() {
                         {l.name}
                       </button>
                       <p className="text-xs text-ink-500">{[l.company_name, l.phone].filter(Boolean).join(' · ') || '—'}</p>
+                      {sort === 'activity' && l.last_activity_at && <p className="text-xs text-ink-500">Last activity {formatDateTime(l.last_activity_at)}</p>}
                       <div className="mt-1 flex items-center justify-between gap-2 text-xs text-ink-500">
                         <span className="flex items-center gap-1">
                           {o ? <PersonAvatar person={o} /> : 'Unassigned'}
@@ -1004,10 +1150,10 @@ function LeadsScreen() {
                     />
                   </th>
                   <SortHead id="name" label="Lead" sort={sort} dir={dir} onSort={sortBy} />
-                  {allColumns.filter((c) => columns.includes(c.id)).map((c) => {
+                  {listColumns.map((c) => {
                     const custom = cfs.find((x) => x.code === c.id);
-                    // A custom field the server cannot sort by (a list, a person…) gets a plain heading.
-                    if (custom && !SORTABLE_TYPES.includes(custom.type)) {
+                    // A column the server cannot sort by (a list, a person…) gets a plain heading.
+                    if (UNSORTED.includes(c.id) || (custom && !SORTABLE_TYPES.includes(custom.type))) {
                       return (
                         <th key={c.id} scope="col" className="p-3 text-left font-medium">
                           {c.label}
@@ -1070,76 +1216,7 @@ function LeadsScreen() {
                           )}
                         </p>
                       </td>
-                      {columns.includes('phone') && <td className="whitespace-nowrap p-3 text-ink-700">{l.phone ? <a href={`tel:${l.phone}`} className="hover:underline">{formatPhone(l.phone)}</a> : '—'}</td>}
-                      {columns.includes('email') && <td className="p-3 text-ink-700">{l.email ? <a href={`mailto:${l.email}`} className="hover:underline">{l.email}</a> : '—'}</td>}
-                      {columns.includes('company') && (
-                        <td className="p-3 text-ink-700">
-                          <InlineCell label="Company" display={l.company_name ?? '—'} raw={l.company_name} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { company_name: v })} />
-                        </td>
-                      )}
-                      {columns.includes('city') && (
-                        <td className="p-3 text-ink-700">
-                          <InlineCell label="City" display={l.city ?? '—'} raw={l.city} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { city: v })} />
-                        </td>
-                      )}
-                      {columns.includes('source') && <td className="p-3 text-ink-700">{l.source ?? '—'}</td>}
-                      {columns.includes('status') && (
-                        <td className="p-3">
-                          <StageBar lead={l} canConvert={canEditLeads} onMove={(id, st) => void moveTo(id, st)} />
-                        </td>
-                      )}
-                      {columns.includes('owner') && (
-                        <td className="whitespace-nowrap p-3">
-                          <InlineCell
-                            label="Owner"
-                            kind="select"
-                            options={activePeople(people).map((p) => ({ value: p.id, label: p.name }))}
-                            raw={l.owner_id}
-                            canEdit={!!l.can_edit && canEditLeads}
-                            onSave={(v) => saveLead(l.id, { owner_id: v })}
-                            display={
-                              o ? (
-                                <PersonFilter name={o.name} onFilter={() => chooseOwner(o.id)}>
-                                  <PersonAvatar person={o} />
-                                  {o.name}
-                                </PersonFilter>
-                              ) : (
-                                <span className="text-ink-500">Unassigned</span>
-                              )
-                            }
-                          />
-                        </td>
-                      )}
-                      {columns.includes('value') && (
-                        <td className="whitespace-nowrap p-3 text-right text-ink-700">
-                          <InlineCell label="Expected value" kind="money" display={l.expected_value ? formatMoney(l.expected_value, currencyOf(currencies, l.currency)) : '—'} raw={l.expected_value} canEdit={!!l.can_edit && canEditLeads && currencyOf(currencies, l.currency).decimals === 2} onSave={(v) => saveLead(l.id, { expected_value: v })} />
-                        </td>
-                      )}
-                      {columns.includes('created') && <td className="whitespace-nowrap p-3 text-ink-500">{formatDate(l.created_at)}</td>}
-                      {(['created_by', 'updated_by'] as const).filter((k) => columns.includes(k)).map((k) => {
-                        const who = personById(people, l[k]);
-                        return (
-                          <td key={k} className="whitespace-nowrap p-3 text-ink-700">
-                            {who ? (
-                              <PersonFilter name={who.name} onFilter={() => { setMore((m) => ({ ...m, [k]: who.id })); setPage(0); setSelected(new Set()); setAllMatching(false); }}>
-                                {who.name}
-                              </PersonFilter>
-                            ) : '—'}
-                          </td>
-                        );
-                      })}
-                      {columns.includes('utm_source') && <td className="p-3 text-ink-700">{l.utm_source ?? '—'}</td>}
-                      {columns.includes('utm_medium') && <td className="p-3 text-ink-700">{l.utm_medium ?? '—'}</td>}
-                      {columns.includes('utm_campaign') && <td className="p-3 text-ink-700">{l.utm_campaign ?? '—'}</td>}
-                      {cfs.filter((c) => columns.includes(c.code)).map((c) => (
-                        <td key={c.code} className="p-3 text-ink-700">
-                          {(() => {
-                            const shown = formatCustomValue(c, l.custom?.[c.code], { people, names: cfNames }) || '—';
-                            const edit = customInline(c, l.custom?.[c.code]);
-                            return edit ? <InlineCell label={c.label} kind={edit.kind} options={edit.options} raw={edit.raw} display={shown} canEdit={!!l.can_edit && canEditLeads} onSave={(v) => saveLead(l.id, { custom: { [c.code]: edit.send(v) } })} /> : shown;
-                          })()}
-                        </td>
-                      ))}
+                      {listColumns.map((c) => leadCell(c, l))}
                       <td className="p-1">
                         <RowMenu
                           name={l.name}
@@ -1208,7 +1285,9 @@ function LeadsScreen() {
       {bulkDialog && (
         <BulkActionDialog
           kind={bulkDialog}
-          target={bulkTarget()}
+          onStart={(job) => {
+            if (startGroup(job)) setBulkDialog(null);
+          }}
           count={bulkCount}
           people={people}
           me={me}
@@ -1396,15 +1475,13 @@ function LeadTimeline({ lead }: { lead: Lead }) {
 }
 
 
-type BulkTarget = { ids?: string[]; filter?: Record<string, unknown> };
-
 /**
  * The group actions that need a few answers first: convert many, merge selected, create a task for each, add observers
- * (Bitrix24 group actions, crm-modules.md §2.3).
+ * (Bitrix24 group actions, crm-modules.md §2.3). All but merging go on as a run that can be stopped (onStart).
  */
-function BulkActionDialog({ kind, target, count, people, me, picked, onClose, onDone }: {
+function BulkActionDialog({ kind, onStart, count, people, me, picked, onClose, onDone }: {
   kind: 'convert' | 'task' | 'observers' | 'merge';
-  target: BulkTarget;
+  onStart: (job: Omit<BulkJob, 'noun' | 'ids'>) => void;
   count: number;
   people: Person[];
   me: string;
@@ -1424,29 +1501,50 @@ function BulkActionDialog({ kind, target, count, people, me, picked, onClose, on
   useEffect(() => {
     if (kind === 'convert') api<typeof pipelines>('/deals/pipelines').then(setPipelines).catch(() => setPipelines([]));
   }, [kind]);
-  const plural = (n: number, w: string) => `${n.toLocaleString('en-IN')} ${w}${n === 1 ? '' : 's'}`;
 
   const submit = async () => {
     setError('');
     try {
       if (kind === 'convert') {
         if (!make.create_contact && !make.create_company && !make.create_deal) return setError('Choose at least one of contact, company or deal to create.');
-        const r = await api<{ converted: number; skipped: { id: string; name: string; reason: string }[] }>('/leads/bulk-convert', { method: 'POST', body: { ...target, options: { ...make, pipeline_id: (make.create_deal && pipelineId) || undefined } } });
-        const left = r.skipped.length ? ` Left alone: ${r.skipped.slice(0, 5).map((x) => `${x.name} (${x.reason})`).join('; ')}${r.skipped.length > 5 ? ` and ${r.skipped.length - 5} more` : ''}` : '';
-        return onDone(`${plural(r.converted, 'lead')} converted.${left}`, r.skipped.length ? 'error' : 'ok');
+        const options = { ...make, pipeline_id: (make.create_deal && pipelineId) || undefined };
+        return onStart({
+          label: 'Converting leads',
+          doneText: (n) => `${plural(n, 'lead')} converted.`,
+          batchSize: 20,
+          run: async (ids) => {
+            const r = await api<{ converted: number; skipped: LeftAlone[] }>('/leads/bulk-convert', { method: 'POST', body: { ids, options } });
+            return { done: r.converted, skipped: r.skipped };
+          },
+        });
       }
       if (kind === 'task') {
         if (!task.title.trim()) return setError('Give the task a title.');
-        const r = await api<{ created: number }>('/leads/bulk-task', {
-          method: 'POST',
-          body: { ...target, title: task.title.trim(), deadline: task.date ? `${task.date}T18:00:00+05:30` : null, responsible_id: task.responsible_id || undefined },
+        const body = { title: task.title.trim(), deadline: task.date ? `${task.date}T18:00:00+05:30` : null, responsible_id: task.responsible_id || undefined };
+        return onStart({
+          label: 'Creating tasks',
+          doneText: (n) => `${plural(n, 'task')} created. Find them in My tasks and on each lead’s history.`,
+          batchSize: 20,
+          // Sending a batch twice would give its leads a second task.
+          repeatable: false,
+          run: async (ids, run) => {
+            const r = await api<{ created: number; skipped?: LeftAlone[] }>('/leads/bulk-task', { method: 'POST', body: { ids, run, ...body } });
+            return { done: r.created, skipped: r.skipped };
+          },
         });
-        return onDone(`${plural(r.created, 'task')} created. Find them in My tasks and on each lead's history.`, 'ok');
       }
       if (kind === 'observers') {
         if (watchers.size === 0) return setError('Choose at least one person.');
-        const r = await api<{ updated: number }>('/leads/bulk', { method: 'POST', body: { ...target, action: 'observers', user_ids: [...watchers] } });
-        return onDone(`${plural(watchers.size, 'person')} now watching ${plural(r.updated, 'lead')}.`, 'ok');
+        const user_ids = [...watchers];
+        const who = user_ids.length === 1 ? (personById(people, user_ids[0])?.name ?? 'One person') : `${user_ids.length} people`;
+        return onStart({
+          label: 'Adding observers',
+          doneText: (n) => `${who} now watching ${plural(n, 'lead')}.`,
+          run: async (ids, run) => {
+            const r = await api<{ updated: number; skipped?: LeftAlone[] }>('/leads/bulk', { method: 'POST', body: { ids, run, action: 'observers', user_ids } });
+            return { done: r.updated, skipped: r.skipped };
+          },
+        });
       }
       const r = await api<{ merged: number }>('/leads/merge', { method: 'POST', body: { keep_id: keep, merge_ids: picked.filter((l) => l.id !== keep).map((l) => l.id) } });
       onDone(`Merged ${plural(r.merged, 'lead')} into ${picked.find((l) => l.id === keep)?.name ?? 'the kept lead'}.`, 'ok');
@@ -1482,7 +1580,7 @@ function BulkActionDialog({ kind, target, count, people, me, picked, onClose, on
                 </select>
               </Labeled>
             )}
-            <p className="text-sm text-ink-500">Each lead uses its own details. A lead that may already be in your CRM, or whose first deal stage needs a value or close date, is left alone and named, so you can convert it on its own.</p>
+            <p className="text-sm text-ink-500">Each lead uses its own details. A lead that may already be in your CRM, or that lacks something a new record must have (a required field, a value, a close date), is left alone and named with the reason, so you can convert it on its own.</p>
           </>
         )}
         {kind === 'task' && (
@@ -2259,11 +2357,25 @@ interface ConvertPreview {
     company: { name: string } | null;
     deal: { name: string; value: number | null; pipeline_id: string | null };
   };
-  matches: { contacts: MatchContact[]; companies: MatchCompany[] };
+  matches: { contacts: MatchContact[]; companies: MatchCompany[]; hidden?: { contacts: HiddenMatch[]; companies: HiddenMatch[] } };
   /** Custom fields of the lead that a new record of each kind has no field for (ADM-13). */
   custom_unmatched?: { contact: string[]; company: string[]; deal: string[] };
+  /** Required custom fields (codes) a new record would lack; a deal's by pipeline, because its first stage may ask for more (CRM-05). */
+  missing?: { contact: string[]; company: string[]; deal: Record<string, string[]> };
   /** first_stage_required: fields a new deal must have to enter the pipeline (CRM-06). */
-  pipelines: { id: string; name: string; first_stage_required: string[] }[];
+  pipelines: { id: string; name: string; first_stage_id?: string | null; first_stage_required: string[] }[];
+}
+
+/** A match in a record the person's role does not show: only who has it. */
+type HiddenMatch = { id: string; owner_name: string | null };
+function HiddenNote({ items, what }: { items: HiddenMatch[] | undefined; what: string }) {
+  if (!items?.length) return null;
+  const owners = [...new Set(items.map((h) => h.owner_name).filter(Boolean))];
+  return (
+    <p className="text-sm text-warning-strong">
+      {what} may already be in your CRM, {owners.length ? `with ${owners.join(' and ')}. Ask them before you create another.` : 'in a record your role does not show. Ask an admin before you create another.'}
+    </p>
+  );
 }
 
 /**
@@ -2284,14 +2396,38 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
   const [createFields, setCreateFields] = useState(false);
   const [conv, setConv] = useState({ company_name: '', create_contact: true, create_company: true, create_deal: true, deal_name: '', value: '', pipeline_id: '', close: '' });
   const [busy, once] = useOnce();
-  const required = preview?.pipelines.find((p) => p.id === conv.pipeline_id)?.first_stage_required ?? [];
+  const pipeline = preview?.pipelines.find((p) => p.id === conv.pipeline_id);
+  const required = pipeline?.first_stage_required ?? [];
+  const cur = currencyOf(useCurrencies(), lead.currency);
+  /** What the lead cannot fill in for the new records: asked here, so the conversion never ends in "fill in …" with nowhere to do it. */
+  const [custom, setCustom] = useState<Record<'contact' | 'company' | 'deal', Record<string, unknown>>>({ contact: {}, company: {}, deal: {} });
+  const contactFields = useCustomFieldNodes('contact', custom.contact, (v) => setCustom((c) => ({ ...c, contact: v })));
+  const companyFields = useCustomFieldNodes('company', custom.company, (v) => setCustom((c) => ({ ...c, company: v })));
+  const dealFields = useCustomFieldNodes('deal', custom.deal, (v) => setCustom((c) => ({ ...c, deal: v })), pipeline?.first_stage_id);
   /** A repeat lead's client is already in the CRM, so it converts only into a deal for that client (CRM-30). */
   const repeat = !!(lead.contact_id || lead.company_id);
+  const asked = {
+    contact: !repeat && conv.create_contact && contactChoice === 'new' ? (preview?.missing?.contact ?? []) : [],
+    company: !repeat && conv.create_company && companyChoice === 'new' && conv.company_name.trim() ? (preview?.missing?.company ?? []) : [],
+    deal: repeat || conv.create_deal ? (preview?.missing?.deal[conv.pipeline_id] ?? []) : [],
+  };
+  /** The typed values of one new record, only for the fields that were asked for. */
+  const typedFor = (kind: 'contact' | 'company' | 'deal') => {
+    const entries = asked[kind].filter((code) => custom[kind][code] !== undefined).map((code) => [code, custom[kind][code]]);
+    return entries.length ? Object.fromEntries(entries) : undefined;
+  };
+  const askFor = (kind: 'contact' | 'company' | 'deal', nodes: Record<string, { node: ReactNode; wide?: boolean }>) =>
+    asked[kind].length > 0 && (
+      <div role="group" aria-label={`Required for a new ${kind}`} className="grid grid-cols-1 gap-2 md:grid-cols-2">
+        {asked[kind].map((code) => nodes[code] && <div key={code} className={cn(nodes[code].wide && 'md:col-span-2')}>{nodes[code].node}</div>)}
+      </div>
+    );
   const clientName = [lead.client_contact_name, lead.client_company_name].filter(Boolean).join(' at ') || 'its client';
 
   useEffect(() => {
-    api<ConvertPreview>(`/leads/${lead.id}/convert-preview`)
-      .then((p) => {
+    // The currency's decimals are needed to write the amount, so the list of currencies comes first.
+    Promise.all([api<ConvertPreview>(`/leads/${lead.id}/convert-preview`), ensureCurrencies().catch(() => null)])
+      .then(([p, list]) => {
         setPreview(p);
         setConv({
           company_name: p.values.company?.name ?? '',
@@ -2299,7 +2435,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
           create_company: true,
           create_deal: true,
           deal_name: p.values.deal.name,
-          value: p.values.deal.value ? String(p.values.deal.value / 100) : '',
+          value: amountText(p.values.deal.value, currencyOf(list, lead.currency).decimals),
           pipeline_id: p.values.deal.pipeline_id ?? '',
           close: '',
         });
@@ -2308,21 +2444,20 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
         if (p.matches.companies[0]) setCompanyChoice(p.matches.companies[0].id);
       })
       .catch((err) => setLoadError(err instanceof Error ? err.message : 'Could not load the lead'));
-  }, [lead.id]);
+  }, [lead.id, lead.currency]);
 
   const convert = async () => {
     setError('');
     if (!repeat && !conv.create_contact && !conv.create_company && !conv.create_deal) return setError('Choose at least one of contact, company or deal to create.');
-    const value = conv.value.trim() ? parseRupees(conv.value) : 0;
-    if (value === null) return setError('Enter the deal value in rupees, like 1,50,000');
+    const value = !conv.value.trim() ? 0 : cur.code === 'INR' ? parseRupees(conv.value) : parseAmount(conv.value, cur.decimals);
+    if (value === null) return setError(`Enter the deal value as an amount in ${cur.code}, like ${cur.code === 'INR' ? '1,50,000' : '150,000'}`);
     if (repeat) {
-      if (value === null) return setError('Enter the deal value in rupees, like 1,50,000');
       if (required.includes('expected_close_date') && !conv.close) return setError('This pipeline needs an expected close date for new deals.');
       if (required.includes('value') && !value) return setError('This pipeline needs a deal value for new deals.');
       try {
         await api(`/leads/${lead.id}/convert`, {
           method: 'POST',
-          body: { create_deal: true, deal_name: conv.deal_name, deal_value_in_paise: value, pipeline_id: conv.pipeline_id || undefined, expected_close_date: conv.close || undefined, create_custom_fields: createFields || undefined },
+          body: { create_deal: true, deal_name: conv.deal_name, deal_value_in_paise: value, pipeline_id: conv.pipeline_id || undefined, expected_close_date: conv.close || undefined, deal_custom: typedFor('deal'), create_custom_fields: createFields || undefined },
         });
         return onDone(`${lead.name} is now a deal for ${clientName} on the Deals board.`);
       } catch (err) {
@@ -2331,6 +2466,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
     }
     if (conv.create_deal && required.includes('expected_close_date') && !conv.close) return setError('This pipeline needs an expected close date for new deals.');
     if (conv.create_deal && required.includes('value') && !value) return setError('This pipeline needs a deal value for new deals.');
+    if (conv.create_deal && required.includes('contact_id') && !conv.create_contact) return setError('This pipeline needs a contact for new deals. Tick “Contact” above.');
     if (conv.create_contact && contactChoice === 'pick' && !pickedContact) return setError('Choose the contact to use, or create a new one.');
     if (conv.create_company && companyChoice === 'pick' && !pickedCompany) return setError('Choose the company to use, or create a new one.');
     const match = preview?.matches.contacts.find((c) => c.id === contactChoice);
@@ -2361,6 +2497,9 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
           deal_value_in_paise: value,
           pipeline_id: conv.pipeline_id || undefined,
           expected_close_date: conv.close || undefined,
+          contact_custom: typedFor('contact'),
+          company_custom: typedFor('company'),
+          deal_custom: typedFor('deal'),
           // The user has seen the matches above and chosen.
           skip_duplicate_check: true,
           create_custom_fields: createFields || undefined,
@@ -2402,6 +2541,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
       {conv.create_contact && (
         <fieldset className={cn('flex flex-col gap-1 rounded-md border p-2', contacts.length > 0 ? 'border-warning-line bg-warning-faint' : 'border-line')}>
           <legend className={cn('px-1 text-sm font-medium', contacts.length > 0 ? 'text-warning-strong' : 'text-ink-500')}>{contacts.length > 0 ? 'This person may already be a contact' : 'Contact'}</legend>
+          {contactChoice === 'new' && <HiddenNote items={preview.matches.hidden?.contacts} what="This person" />}
           {contacts.map((c) => (
             <label key={c.id} className={radio}>
               <input type="radio" name="contact" checked={contactChoice === c.id} onChange={() => setContactChoice(c.id)} />
@@ -2415,6 +2555,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
             <input type="radio" name="contact" checked={contactChoice === 'new'} onChange={() => setContactChoice('new')} />
             Create a new contact
           </label>
+          {askFor('contact', contactFields.nodes)}
           <label className={radio}>
             <input type="radio" name="contact" checked={contactChoice === 'pick'} onChange={() => setContactChoice('pick')} />
             Use another existing contact
@@ -2426,6 +2567,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
       {conv.create_company && (
         <fieldset className={cn('flex flex-col gap-1 rounded-md border p-2', companies.length > 0 ? 'border-warning-line bg-warning-faint' : 'border-line')}>
           <legend className={cn('px-1 text-sm font-medium', companies.length > 0 ? 'text-warning-strong' : 'text-ink-500')}>{companies.length > 0 ? 'This company may already exist' : 'Company'}</legend>
+          {companyChoice === 'new' && conv.company_name.trim() && <HiddenNote items={preview.matches.hidden?.companies} what="This company" />}
           {companies.map((c) => (
             <label key={c.id} className={radio}>
               <input type="radio" name="company" checked={companyChoice === c.id} onChange={() => setCompanyChoice(c.id)} />
@@ -2442,6 +2584,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
           {companyChoice === 'new' && (
             <input aria-label="New company name" placeholder="Leave empty for none" className={cn(field, 'w-full')} value={conv.company_name} onChange={(e) => setConv({ ...conv, company_name: e.target.value })} />
           )}
+          {askFor('company', companyFields.nodes)}
           <label className={radio}>
             <input type="radio" name="company" checked={companyChoice === 'pick'} onChange={() => setCompanyChoice('pick')} />
             Use another existing company
@@ -2475,7 +2618,7 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
           <Labeled label="Deal name">
             <input className={cn(field, 'w-full')} value={conv.deal_name} onChange={(e) => setConv({ ...conv, deal_name: e.target.value })} />
           </Labeled>
-          <Labeled label={required.includes('value') ? 'Deal value (₹), required' : 'Deal value (₹)'}>
+          <Labeled label={`Deal value (${cur.symbol})${required.includes('value') ? ', required' : ''}`}>
             <input inputMode="decimal" className={cn(field, 'w-full')} value={conv.value} onChange={(e) => setConv({ ...conv, value: e.target.value })} placeholder="1,50,000" />
           </Labeled>
           <Labeled label={required.includes('expected_close_date') ? 'Expected close date, required' : 'Expected close date'}>
@@ -2494,6 +2637,8 @@ function ConvertLead({ lead, onDone }: { lead: Lead; onDone: (msg: string) => vo
           )}
         </div>
       )}
+      {askFor('deal', dealFields.nodes)}
+      {repeat && required.includes('contact_id') && !lead.contact_id && <p className="text-sm text-warning-strong">This pipeline needs a contact for new deals. Choose one under Client on this lead first.</p>}
       <p className="text-sm text-ink-500">
         {repeat || conv.create_deal ? 'The lead’s notes and tasks move to the deal.' : 'The lead’s tasks move to the contact; its notes stay on the lead.'}
       </p>
@@ -2518,7 +2663,7 @@ function LeadTaskDialog({ lead, people, me, onClose, onCreated }: { lead: Lead; 
   return <NewTaskDialog open onClose={onClose} onCreated={onCreated} people={people} me={me} projects={[]} defaults={defaults} />;
 }
 
-/** Import leads from an Excel sheet saved as CSV (CRM-01). */
+/** Import leads from an Excel or CSV file (CRM-01). */
 function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: string) => void }) {
   // A column named like a custom field fills it (links to records cannot be imported).
   const importable = (useCustomFields('lead') ?? []).filter((c) => c.type !== 'record');
@@ -2536,16 +2681,22 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
     // Whatever goes wrong below, the file chosen before this one must not stay ready to import.
     setRows(null);
     setFileName(file.name);
-    if (/\.xlsx?$/i.test(file.name)) {
-      return setError('Please save the sheet as CSV first: in Excel choose File → Save As → CSV UTF-8, then pick that file.');
+    let cells: string[][];
+    try {
+      cells = await readSheet(file);
+    } catch (err) {
+      return setError(err instanceof Error ? err.message : 'This file could not be read.');
     }
-    const text = await file.text();
     const customAliases = Object.fromEntries(importable.map((c) => [c.code, [c.label]]));
-    const { objects: raw, missing } = rowsToObjects(parseCsv(text), {
+    const { objects: raw, missing } = rowsToObjects(cells, {
       ...customAliases,
       name: ['name', 'full name', 'lead name', 'customer', 'contact name'],
       phone: ['phone', 'mobile', 'phone number', 'mobile number', 'whatsapp', 'contact number'],
       email: ['email', 'email address', 'e-mail'],
+      phone2: ['phone 2', 'mobile 2', 'second phone', 'alternate phone', 'alternate number', 'alternate mobile'],
+      email2: ['email 2', 'second email', 'alternate email'],
+      other_phones: ['other phones', 'other phone', 'more phones'],
+      other_emails: ['other emails', 'other email', 'more emails'],
       source: ['source', 'lead source'],
       gstin: ['gstin', 'gst', 'gst number', 'gstin number'],
       company_name: ['company', 'company name', 'organisation', 'organization', 'firm', 'business name'],
@@ -2567,7 +2718,11 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
             if (v) custom[k] = v;
           } else row[k] = v;
         }
-        return { ...row, custom } as unknown as Record<string, string>;
+        // A lead can have several numbers and emails: a second column, and the "Other …" columns of our own export (CRM-28).
+        const { phone2, email2, other_phones, other_emails, ...rest } = row as Record<string, string>;
+        const phones = otherPoints(phone2, other_phones);
+        const emails = otherPoints(email2, other_emails);
+        return { ...rest, ...(phones.length ? { phones } : {}), ...(emails.length ? { emails } : {}), custom } as unknown as Record<string, string>;
       }),
     );
   };
@@ -2590,14 +2745,15 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: 
   return (
     <Modal title="Import leads from Excel" onClose={onClose}>
       <p className="text-base text-ink-700">
-        Use a sheet with the columns Name, Phone, Email, Source and GSTIN. Save it as <span className="font-medium">CSV</span> from Excel or Google Sheets. Up to 5,000 rows at a time.
+        Use a sheet with the columns Name, Phone, Email, Source and GSTIN, as an Excel (.xlsx) or CSV file. The first sheet is read. Up to 5,000 rows at a time.
+        A lead with more numbers or emails can have Phone 2 and Email 2, and any others in Other phones and Other emails, separated by a semicolon. A file exported from Leads fits as it is.
       </p>
       <div>
-        <Button size="sm" onClick={() => downloadText('leads-template.csv', toCsv(['Name', 'Company', 'Designation', 'City', 'Phone', 'Email', 'Source', 'GSTIN', ...importable.map((c) => c.label)], [['Asha Rao', 'Rao Textiles', 'Owner', 'Surat', '98765 43210', 'asha@example.in', 'Trade fair', '', ...importable.map(() => '')]]))}>
+        <Button size="sm" onClick={() => downloadText('leads-template.csv', toCsv(['Name', 'Company', 'Designation', 'City', 'Phone', 'Phone 2', 'Other phones', 'Email', 'Email 2', 'Other emails', 'Source', 'GSTIN', ...importable.map((c) => c.label)], [['Asha Rao', 'Rao Textiles', 'Owner', 'Surat', '98765 43210', '98765 43211', '', 'asha@example.in', 'accounts@example.in', '', 'Trade fair', '', ...importable.map(() => '')]]))}>
           Download template
         </Button>
       </div>
-      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
+      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose an Excel or CSV file" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
       {rows && (
         <div className="rounded-md border border-line bg-surface-subtle p-3 text-base">
           <p>

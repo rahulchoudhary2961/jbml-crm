@@ -3,26 +3,29 @@
 import { useEffect, useState } from 'react';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { formatPhone } from '@/lib/format';
 
 export interface CompanyChoice {
   id: string;
   name: string;
 }
 
+type Found = CompanyChoice & { gstin?: string | null; phone?: string | null; email?: string | null };
+
 /**
- * Picks one company by typing, instead of a list of every company (a company can have any number). Searches by name or GSTIN on the server
+ * Picks one company by typing, instead of a list of every company (a company can have any number). Searches by name, GSTIN, phone or email on the server
  * and shows the first few matches.
  */
 export function CompanySelect({ value, onChange, className }: { value: CompanyChoice | null; onChange: (v: CompanyChoice | null) => void; className?: string }) {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
-  const [results, setResults] = useState<(CompanyChoice & { gstin?: string | null })[]>([]);
+  const [results, setResults] = useState<Found[]>([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     const timer = setTimeout(() => {
-      api<{ companies: (CompanyChoice & { gstin?: string | null })[] }>(`/contacts/clients?q=${encodeURIComponent(q.trim())}`)
+      api<{ companies: Found[] }>(`/contacts/clients?q=${encodeURIComponent(q.trim())}`)
         .then((r) => {
           setResults(r.companies);
           setError('');
@@ -46,7 +49,7 @@ export function CompanySelect({ value, onChange, className }: { value: CompanyCh
     <div className={cn('relative', className)}>
       <input
         aria-label="Find a company"
-        placeholder="No company. Type to find one"
+        placeholder="No company. Type a name, phone or GSTIN"
         className="h-9 w-full rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring"
         value={q}
         onFocus={() => setOpen(true)}
@@ -73,7 +76,7 @@ export function CompanySelect({ value, onChange, className }: { value: CompanyCh
                 }}
               >
                 <span>{c.name}</span>
-                {c.gstin && <span className="font-mono text-xs text-ink-500">{c.gstin}</span>}
+                {c.gstin ? <span className="font-mono text-xs text-ink-500">{c.gstin}</span> : (c.phone || c.email) && <span className="text-xs text-ink-500">{c.phone ? formatPhone(c.phone) : c.email}</span>}
               </button>
             </li>
           ))}

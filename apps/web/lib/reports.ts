@@ -15,6 +15,10 @@ export interface Funnel {
   stages: FunnelRow[];
   won: { count: number; value_in_paise: number };
   lost: { count: number; value_in_paise: number };
+  /** All the records in this funnel, each counted once. */
+  total: number;
+  /** Those that closed without ever being in an open stage. */
+  direct: number;
 }
 
 export interface PersonRow {

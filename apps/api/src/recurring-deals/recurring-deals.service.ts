@@ -1,15 +1,27 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
-import { canEditSql, requireCan } from '../common/access.js';
+import { canEditSql, requireCan, withCompanyWide } from '../common/access.js';
+import { LINE_COLUMNS } from '../record-products/record-products.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
 export const UNITS = ['days', 'weeks', 'months'] as const;
 const UNIT_WORD: Record<string, [string, string]> = { days: ['day', 'days'], weeks: ['week', 'weeks'], months: ['month', 'months'] };
 
-/** What a template looks like to the screens: its fields, the schedule, and where it stands. */
-const SELECT = `SELECT t.id, t.name, t.description, t.pipeline_id, p.name AS pipeline_name, t.stage_id, s.name AS stage_name, t.value, t.owner_id,
+/** A record's product lines as one value, without their ids, to tell whether two of them are the same. */
+const linesOf = (table: string, parent: string, order: string) =>
+  `(SELECT COALESCE(jsonb_agg(jsonb_build_array(${LINE_COLUMNS.map((c) => `l.${c}`).join(', ')}) ORDER BY ${order}), '[]'::jsonb) FROM ${table} l WHERE ${parent})`;
+/** Whether a new run would get the products, amount and currency the deal has today. Null when the deal is gone or out of the person's reach. */
+const SAME_AS_DEAL = `(SELECT d.currency = t.currency AND COALESCE(d.value, 0) = COALESCE(t.value, 0) AND d.value_manual = t.value_manual
+      AND ${linesOf('record_products', 'l.deal_id = d.id', 'l.position, l.created_at, l.id')} = ${linesOf('deal_recurring_products', 'l.template_id = t.id', 'l.position, l.id')}
+    FROM deals d WHERE d.id = t.source_deal_id)`;
+
+/** What a template looks like to the screens: its fields, what every new deal gets, the schedule, and where it stands. */
+const SELECT = `SELECT t.id, t.name, t.description, t.pipeline_id, p.name AS pipeline_name, t.stage_id, s.name AS stage_name, t.value, t.currency, t.value_manual,
+    (SELECT count(*)::int FROM deal_recurring_products l WHERE l.template_id = t.id) AS products_count,
+    (SELECT COALESCE(sum(l.line_total_in_paise + l.tax_in_paise), 0)::bigint FROM deal_recurring_products l WHERE l.template_id = t.id) AS products_total,
+    ${SAME_AS_DEAL} AS same_as_deal, t.owner_id,
     t.contact_id, t.company_id, t.source, t.deal_type, t.custom, t.source_deal_id, t.every, t.unit, t.start_date::text AS start_date,
     t.end_kind, t.max_runs, t.end_date::text AS end_date, t.status, t.last_error, t.created_at, t.updated_at,
     (SELECT count(*)::int FROM deal_recurring_runs r WHERE r.template_id = t.id) AS runs_done,
@@ -43,6 +55,37 @@ export class RecurringDealsService {
   private async log(client: PoolClient, ctx: Ctx, dealId: string | null, text: string) {
     if (!dealId) return;
     await client.query(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, body, user_id) VALUES ($1, $2, 'activity', $3, $4)`, [ctx.tenantId, dealId, text, ctx.userId ?? null]);
+  }
+
+  /** Why a change found no schedule: it is out of the person's reach, or they can see it but not change it. */
+  private async refuse(client: PoolClient, id: string): Promise<never> {
+    if ((await client.query(`SELECT 1 FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL`, [id])).rows.length) {
+      throw new ForbiddenException('You can see this recurring deal but your role does not let you change it.');
+    }
+    throw new NotFoundException('Recurring deal not found');
+  }
+
+  /** The deal a schedule copies, locked so that its amount and its product lines cannot change in between; null when the person cannot see it. */
+  private async source(client: PoolClient, dealId: string) {
+    if (!(await client.query(`SELECT 1 FROM deals WHERE id = $1`, [dealId])).rows.length) return null;
+    // Whoever may read the deal may copy it, but a lock asks for the right to change it: take it as the system.
+    await withCompanyWide(client, () => client.query(`SELECT 1 FROM deals WHERE id = $1 FOR UPDATE`, [dealId]));
+    return (await client.query(
+      `SELECT d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.currency, d.value_manual, d.owner_id, d.contact_id, d.company_id, d.source, d.deal_type, d.custom,
+              ${canEditSql('deals', 'd')} AS can_edit FROM deals d WHERE d.id = $1`,
+      [dealId]
+    )).rows[0] ?? null;
+  }
+
+  /** Gives a schedule the product lines its deal has now, in their order. */
+  private async takeLines(client: PoolClient, id: string, dealId: string) {
+    const cols = LINE_COLUMNS.join(', ');
+    await client.query(`DELETE FROM deal_recurring_products WHERE template_id = $1`, [id]);
+    await client.query(
+      `INSERT INTO deal_recurring_products (tenant_id, template_id, ${cols}, position)
+       SELECT tenant_id, $1, ${cols}, row_number() OVER (ORDER BY position, created_at, id) - 1 FROM record_products WHERE deal_id = $2`,
+      [id, dealId]
+    );
   }
 
   private schedule(body: Record<string, unknown>, prev?: { every: number; unit: string; start_date: string; end_kind: string; max_runs: number | null; end_date: string | null }) {
@@ -85,7 +128,7 @@ export class RecurringDealsService {
     return r.rows[0];
   }
 
-  /** For a deal page: the schedule this deal is the template of, and the schedule that made this deal. */
+  /** For a deal page: the schedule this deal is the template of, the schedule that made this deal, and what a repeat started now would carry. */
   async forDeal(ctx: Ctx, dealId: string) {
     const r = await this.db.transaction(async (client) => {
       const own = await client.query(`${SELECT} WHERE t.source_deal_id = $1 AND t.deleted_at IS NULL`, [dealId]);
@@ -93,12 +136,13 @@ export class RecurringDealsService {
         `SELECT t.id, t.name, r.run_date::text AS run_date FROM deal_recurring_runs r JOIN deal_recurring t ON t.id = r.template_id WHERE r.deal_id = $1 LIMIT 1`,
         [dealId]
       );
-      return { template: own.rows[0] ?? null, made_by: made.rows[0] ?? null };
+      const deal = await client.query(`SELECT value, currency, products_count FROM deals WHERE id = $1`, [dealId]);
+      return { template: own.rows[0] ?? null, made_by: made.rows[0] ?? null, deal: deal.rows[0] ?? null };
     }, ctx);
     return r;
   }
 
-  /** "Make recurring": copies the deal's current values into a template and starts the schedule. */
+  /** "Make recurring": copies the deal's current values and product lines into a template and starts the schedule. */
   async create(ctx: Ctx, body: Record<string, unknown>) {
     if (typeof body?.deal_id !== 'string') throw new BadRequestException('deal_id is required');
     await requireCan(this.db, ctx, 'deal', 'add', 'You do not have permission to add deals, so you cannot make one recurring');
@@ -106,21 +150,20 @@ export class RecurringDealsService {
     const s = this.schedule(body);
     const today = istToday();
     return this.db.transaction(async (client) => {
-      const deal = (await client.query(`SELECT d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.owner_id, d.contact_id, d.company_id, d.source, d.deal_type, d.custom FROM deals d WHERE d.id = $1`, [body.deal_id])).rows[0];
+      const deal = await this.source(client, body.deal_id as string);
       if (!deal) throw new NotFoundException('Deal not found');
-      if (!(await client.query(`SELECT ${canEditSql('deals', 'd')} AS ok FROM deals d WHERE d.id = $1`, [deal.id])).rows[0]?.ok) {
-        throw new ForbiddenException('You can see this deal but your role does not let you change it.');
-      }
+      if (!deal.can_edit) throw new ForbiddenException('You can see this deal but your role does not let you change it.');
       if ((await client.query(`SELECT 1 FROM deal_recurring WHERE source_deal_id = $1 AND deleted_at IS NULL`, [deal.id])).rows.length) {
         throw new ConflictException('This deal is already recurring. Change or stop its schedule instead.');
       }
       const r = await client.query(
         `INSERT INTO deal_recurring (tenant_id, source_deal_id, name, description, pipeline_id, stage_id, value, owner_id, contact_id, company_id, source, deal_type, custom,
-                                     every, unit, start_date, end_kind, max_runs, end_date, next_index, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, crm_recurring_index_from($15, $14, $16::date, $20::date), $21) RETURNING id`,
+                                     every, unit, start_date, end_kind, max_runs, end_date, next_index, created_by, currency, value_manual)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, crm_recurring_index_from($15, $14, $16::date, $20::date), $21, $22, $23) RETURNING id`,
         [ctx.tenantId, deal.id, deal.name, deal.description, deal.pipeline_id, deal.stage_id, deal.value, deal.owner_id ?? ctx.userId ?? null, deal.contact_id, deal.company_id,
-         deal.source, deal.deal_type, JSON.stringify(deal.custom ?? {}), s.every, s.unit, s.start, s.endKind, s.maxRuns, s.endDate, today, ctx.userId ?? null]
+         deal.source, deal.deal_type, JSON.stringify(deal.custom ?? {}), s.every, s.unit, s.start, s.endKind, s.maxRuns, s.endDate, today, ctx.userId ?? null, deal.currency, deal.value_manual]
       );
+      await this.takeLines(client, r.rows[0].id, deal.id);
       await this.log(client, ctx, deal.id, `Made the deal recurring: ${describe(s.every, s.unit)} from ${day(s.start)}`);
       return r.rows[0].id as string;
     }, ctx).then((id) => this.get(ctx, id));
@@ -130,7 +173,7 @@ export class RecurringDealsService {
     await requireCan(this.db, ctx, 'deal', 'edit');
     return this.db.transaction(async (client) => {
       const prev = (await client.query(`SELECT *, start_date::text AS start_date, end_date::text AS end_date FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id])).rows[0];
-      if (!prev) throw new NotFoundException('Recurring deal not found');
+      if (!prev) return this.refuse(client, id);
       const sets: string[] = [];
       const vals: unknown[] = [id];
       const set = (col: string, v: unknown) => { vals.push(v); sets.push(`${col} = $${vals.length}`); };
@@ -142,7 +185,16 @@ export class RecurringDealsService {
       if (body.value !== undefined) {
         const n = body.value === null || body.value === '' ? null : Number(body.value);
         if (n !== null && (!Number.isInteger(n) || n < 0)) throw new BadRequestException('Deal value must be a whole number of paise, 0 or more');
-        set('value', n);
+        if (n === null) {
+          // No amount typed: every new deal gets its products' total again, or no amount when there are none.
+          const lines = (await client.query(`SELECT count(*)::int AS n, COALESCE(sum(line_total_in_paise + tax_in_paise), 0)::bigint AS total FROM deal_recurring_products WHERE template_id = $1`, [id])).rows[0];
+          set('value', lines.n ? Number(lines.total) : null);
+          set('value_manual', false);
+        } else {
+          set('value', n);
+          // A new amount is set by hand; the same amount sent back leaves the schedule as it was.
+          if (prev.value === null || n !== Number(prev.value)) set('value_manual', true);
+        }
       }
       if (body.owner_id !== undefined) { await this.assertVisible(client, 'users', body.owner_id, 'owner'); set('owner_id', body.owner_id || null); }
       if (body.contact_id !== undefined) { await this.assertVisible(client, 'contacts', body.contact_id, 'contact'); set('contact_id', body.contact_id || null); }
@@ -184,11 +236,32 @@ export class RecurringDealsService {
     );
   }
 
+  /**
+   * "Take the products and amount from this deal again": deals made from now on get the products, amount and currency the deal has today.
+   * Deals already made, and everything else on the schedule, stay as they are.
+   */
+  async refresh(ctx: Ctx, id: string) {
+    await requireCan(this.db, ctx, 'deal', 'edit');
+    await this.db.transaction(async (client) => {
+      const t = (await client.query(`SELECT source_deal_id FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL`, [id])).rows[0];
+      if (!t) throw new NotFoundException('Recurring deal not found');
+      // The deal is locked before the schedule, in the order a change of the deal itself takes them.
+      const deal = t.source_deal_id ? await this.source(client, t.source_deal_id) : null;
+      const locked = (await client.query(`SELECT id FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id])).rows[0];
+      if (!locked) return this.refuse(client, id);
+      if (!deal) throw new BadRequestException('The deal this schedule was made from is deleted or out of your reach, so there is nothing to take from it.');
+      await client.query(`UPDATE deal_recurring SET value = $2, value_manual = $3, currency = $4, updated_at = now() WHERE id = $1`, [id, deal.value, deal.value_manual, deal.currency]);
+      await this.takeLines(client, id, deal.id);
+      await this.log(client, ctx, deal.id, 'The recurring schedule took the products and amount from this deal again');
+    }, ctx);
+    return this.get(ctx, id);
+  }
+
   async setPaused(ctx: Ctx, id: string, paused: boolean) {
     await requireCan(this.db, ctx, 'deal', 'edit');
     await this.db.transaction(async (client) => {
       const prev = (await client.query(`SELECT source_deal_id, status FROM deal_recurring WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id])).rows[0];
-      if (!prev) throw new NotFoundException('Recurring deal not found');
+      if (!prev) return this.refuse(client, id);
       if (paused) {
         const r = await client.query(`UPDATE deal_recurring SET status = 'paused', updated_at = now() WHERE id = $1 AND status = 'active' RETURNING id`, [id]);
         if (r.rows.length) await this.log(client, ctx, prev.source_deal_id, 'Paused the recurring schedule');
@@ -207,7 +280,7 @@ export class RecurringDealsService {
     await requireCan(this.db, ctx, 'deal', 'edit');
     await this.db.transaction(async (client) => {
       const r = await client.query(`UPDATE deal_recurring SET deleted_at = now(), deleted_by = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING source_deal_id`, [id, ctx.userId ?? null]);
-      if (!r.rows.length) throw new NotFoundException('Recurring deal not found');
+      if (!r.rows.length) return this.refuse(client, id);
       await this.log(client, ctx, r.rows[0].source_deal_id, 'Stopped the recurring schedule');
     }, ctx);
     return { ok: true };

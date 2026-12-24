@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { PeopleService } from './people.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
+import { nextTaskNumber } from './task-number.js';
 
 export const TASK_STATUSES = ['new', 'in_progress', 'waiting', 'review', 'done'] as const;
 export const TASK_PRIORITIES = ['low', 'normal', 'high'] as const;
@@ -252,12 +253,7 @@ export class TasksService {
       await this.people.assertProjectAccess(client, projectId, [responsibleId, ...helperIds, ...watcherIds]);
       const { stageId, status } = await this.resolveStage(client, projectId, body.stage_id, requestedStatus);
 
-      const counter = await client.query(
-        `INSERT INTO task_counters (tenant_id, last_number) VALUES ($1, 1)
-         ON CONFLICT (tenant_id) DO UPDATE SET last_number = task_counters.last_number + 1
-         RETURNING last_number`,
-        [ctx.tenantId]
-      );
+      const number = await nextTaskNumber(client, ctx.tenantId);
 
       const inserted = await client.query(
         `INSERT INTO tasks (tenant_id, number, project_id, stage_id, parent_task_id, title, description,
@@ -269,7 +265,7 @@ export class TasksService {
          RETURNING id`,
         [
           ctx.tenantId,
-          counter.rows[0].last_number,
+          number,
           projectId,
           stageId,
           body.parent_task_id || null,

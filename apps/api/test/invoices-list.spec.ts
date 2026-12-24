@@ -3,7 +3,9 @@ import { Pool } from 'pg';
 import { BadRequestException } from '@nestjs/common';
 import { DatabaseService } from '../src/database/database.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
+import { ExportsService } from '../src/exports/exports.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
+import { SavedViewsService } from '../src/views/saved-views.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /**
@@ -93,9 +95,86 @@ describe('Quote and invoice lists', () => {
     const s = (await as(mia, () => invoices.list(ctx(mia), { type: 'invoice', status: 'paid' }))).stats as Record<string, number>;
     // Outstanding: Late 100000 + Early 30000 (20000 paid). Overdue: Late. Paid this month: Paid Co. Billed: all but the cancelled one.
     expect(s).toMatchObject({ outstanding: 130000, outstanding_count: 2, overdue: 100000, overdue_count: 1, paid_month: 70000, paid_month_count: 1, billed: 220000, billed_count: 3 });
-    // The figures ignore the list's own filters; an Employee's cover their own invoices only.
+    // The figures ignore the stage; an Employee's cover their own invoices only.
     expect(((await as(sue, () => invoices.list(ctx(sue), { type: 'invoice' }))).stats as Record<string, number>)).toMatchObject({ outstanding: 0, paid_month: 70000, billed: 70000 });
     expect((await as(mia, () => invoices.list(ctx(mia), { type: 'quote' }))).stats).toBeNull();
+  });
+
+  it('lets the money figures follow every filter but the stage', async () => {
+    const stats = async (raw: Record<string, unknown>) => (await as(mia, () => invoices.list(ctx(mia), { type: 'invoice', ...raw }))).stats as Record<string, number>;
+    expect(await stats({ search: 'Late' })).toMatchObject({ outstanding: 100000, overdue: 100000, paid_month: 0, billed: 100000, billed_count: 1 });
+    expect(await stats({ owner: raj })).toMatchObject({ outstanding: 130000, outstanding_count: 2, billed: 150000 });
+    expect(await stats({ from: '2031-01-06', to: '2031-01-31', status: 'overdue' })).toMatchObject({ outstanding: 30000, overdue: 0, billed_count: 1 });
+    expect(await stats({ stage: 'paid' })).toEqual(await stats({}));
+    expect(await stats({ search: 'nobody at all' })).toMatchObject({ outstanding: 0, billed: 0, billed_count: 0 });
+  });
+
+  it('filters the list, the board, the deadlines, the figures, the file and the bulk actions by custom fields alike, and sorts by them', async () => {
+    const field = (entity: string, code: string, label: string, type: string, options = '[]', visible: string[] | null = null) =>
+      admin.query(`INSERT INTO custom_fields (tenant_id, entity, code, label, type, options, config, visible_to, position) VALUES ($1, $2, $3, $4, $5, $6, '{}', $7, 1)`, [tenant, entity, code, label, type, options, visible]);
+    const [tier, value, secret, quoteText] = ['cf_aaaaaaaa01', 'cf_aaaaaaaa02', 'cf_aaaaaaaa03', 'cf_aaaaaaaa04'];
+    await field('invoice', tier, 'Tier', 'list', '[{"code":"gold","label":"Gold"},{"code":"tin","label":"Tin"}]');
+    await field('invoice', value, 'Order value', 'money');
+    await field('invoice', secret, 'Margin', 'number', '[]', [ann]);
+    await field('quote', quoteText, 'Site', 'text');
+    const tomorrow = (await admin.query(`SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date + 1)::text AS d`)).rows[0].d;
+    const add = async (type: 'quote' | 'invoice', name: string, total: number, custom: Record<string, unknown>) => {
+      const id = await make(mia, type, { name, total, due: tomorrow });
+      await admin.query(`UPDATE invoices SET custom = $2 WHERE id = $1`, [id, JSON.stringify(custom)]);
+      return id;
+    };
+    const g1 = await add('invoice', 'Cf Gold A', 1000, { [tier]: 'gold', [value]: 900000, [secret]: 5 });
+    await add('invoice', 'Cf Gold B', 2000, { [tier]: 'gold', [value]: 100000, [secret]: 9 });
+    await add('invoice', 'Cf Tin', 4000, { [tier]: 'tin', [value]: 500000 });
+    await add('quote', 'Cf Quote', 500, { [quoteText]: 'Pune yard' });
+    await add('quote', 'Cf Quote 2', 700, { [quoteText]: 'Delhi' });
+
+    const gold = { type: 'invoice', [tier]: 'gold' };
+    expect(await numbers(mia, { ...gold, sort: value, dir: 'asc' })).toEqual(['Cf Gold B', 'Cf Gold A']);
+    expect(await numbers(mia, { ...gold, sort: value, dir: 'desc' })).toEqual(['Cf Gold A', 'Cf Gold B']);
+    // Money is typed in rupees.
+    expect(await numbers(mia, { type: 'invoice', [value]: '4000..6000' })).toEqual(['Cf Tin']);
+    expect(await numbers(mia, { ...gold, search: 'gold b' })).toEqual(['Cf Gold B']);
+    expect(await numbers(mia, { type: 'quote', [quoteText]: 'pune' })).toEqual(['Cf Quote']);
+    expect((await as(mia, () => invoices.list(ctx(mia), gold))).stats).toMatchObject({ outstanding: 3000, billed: 3000, billed_count: 2 });
+
+    const board = (await as(mia, () => invoices.board(ctx(mia), gold))) as { columns?: { total: number }[] };
+    expect(JSON.stringify(board)).toContain('Cf Gold A');
+    expect(JSON.stringify(board)).not.toContain('Cf Tin');
+    const due = JSON.stringify(await as(mia, () => invoices.deadlines(ctx(mia), gold)));
+    expect(due).toContain('Cf Gold B');
+    expect(due).not.toContain('Cf Tin');
+
+    const file = await as(mia, () => new ExportsService(db, cf, null as never, null as never, null as never, null as never, invoices).file(ctx(mia), 'invoices', gold));
+    expect(file.rows).toBe(2);
+    expect(file.csv).toContain('Cf Gold A');
+    expect(file.csv).not.toContain('Cf Tin');
+
+    // A change to many reaches exactly those the filter shows.
+    const r = await as(mia, () => invoices.bulk(ctx(mia), { filter: gold, action: 'assign', owner_id: raj }));
+    expect(r.updated).toBe(2);
+    expect((await admin.query(`SELECT bill_to_name FROM invoices WHERE tenant_id = $1 AND owner_id = $2 AND bill_to_name LIKE 'Cf %' ORDER BY 1`, [tenant, raj])).rows.map((x) => x.bill_to_name)).toEqual(['Cf Gold A', 'Cf Gold B']);
+
+    // A field Mia may not see does not filter her list, so an old view still opens; but it must not hand over everything.
+    expect(await numbers(mia, { ...gold, [secret]: '9..' })).toHaveLength(2);
+    expect(await numbers(ann, { ...gold, [secret]: '9..' })).toEqual(['Cf Gold B']);
+    for (const code of [secret, 'cf_00000000ff']) {
+      await expect(as(mia, () => invoices.bulk(ctx(mia), { filter: { ...gold, [code]: '9..' }, action: 'assign', owner_id: sue }))).rejects.toThrow(/no longer exists/);
+      await expect(as(mia, () => invoices.list(ctx(mia), { ...gold, sort: code }))).rejects.toThrow(/sort must be one of/);
+    }
+    expect((await admin.query(`SELECT owner_id FROM invoices WHERE id = $1`, [g1])).rows[0].owner_id).toBe(raj);
+  }, 60_000);
+
+  it('sorts by payment, and keeps custom filters and the person\'s own column order in a saved view', async () => {
+    const paid = (await as(mia, () => invoices.list(ctx(mia), { type: 'invoice', from: '2031-01-01', to: '2031-02-01', sort: 'payment' }))).invoices.map((i: { payment_status: string }) => i.payment_status);
+    expect(paid).toEqual(['paid', 'partial', 'unpaid']);
+    const views = new SavedViewsService(db);
+    const saved = await as(mia, () => views.create(ctx(mia), { entity: 'quotes', name: 'Pune', filters: { search: 'cf', cf_aaaaaaaa04: 'pune' }, columns: ['cf_aaaaaaaa04', 'total', 'date', 'valid_until', 'client'], layout: 'list' }));
+    expect(saved).toMatchObject({ filters: { search: 'cf', cf_aaaaaaaa04: 'pune' }, columns: ['cf_aaaaaaaa04', 'total', 'date', 'valid_until', 'client'] });
+    const inv = await as(mia, () => views.create(ctx(mia), { entity: 'invoices', name: 'Owed', columns: ['payment', 'due', 'date'], layout: 'list' }));
+    expect(inv.columns).toEqual(['payment', 'due', 'date']);
+    // Views saved before the list had a column picker hold no columns, and still save that way.
+    expect((await as(mia, () => views.create(ctx(mia), { entity: 'invoices', name: 'Old', columns: [], layout: 'board' }))).columns).toEqual([]);
   });
 
   it('pages a long list in a stable order with the real total', async () => {

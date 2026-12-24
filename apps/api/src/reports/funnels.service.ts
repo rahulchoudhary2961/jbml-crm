@@ -22,6 +22,10 @@ export interface Funnel {
   stages: FunnelRow[];
   won: { count: number; value_in_paise: number };
   lost: { count: number; value_in_paise: number };
+  /** All the records in this funnel, each counted once: what every share is worked out of. */
+  total: number;
+  /** Those of them that closed without ever being in an open stage, such as leads added already won or lost. */
+  direct: number;
 }
 
 /**
@@ -31,23 +35,37 @@ export interface Funnel {
  *   ent    every time a record entered a stage: (rec, at, code). The first row is the stage it was created in, which the
  *          "created" history line does not hold, so it is read from the record's first move (its "from"), or else from
  *          where the record sits now
- *   fin    every time a record was won or lost: (rec, at, sem)
+ *   fin    every time a record was won or lost: (rec, at, sem). For leads these are the entries into a won or lost stage, so a
+ *          lead added there counts too, when it was closed, or when it was added if that is later
+ *   A lead's moves leave out the lines a merge brought from other leads. Where its status was changed without a line (a merge
+ *   raised it, or it is old data), the missing entry is added: from the next move, or from when the status last changed.
  *   mark   times that end a stay in a stage without entering another (a deal won or lost stays on its stage)
  * Every source starts from the visible records, so a person with "own" scope sees only their own records' history.
  */
-const LEAD_SOURCE = `
-  recs AS (SELECT id, 0::bigint AS value FROM leads WHERE deleted_at IS NULL AND ($3::uuid IS NULL OR owner_id = $3)),
+export const LEAD_SOURCE = `
+  recs AS (
+    SELECT id, 0::bigint AS value, owner_id, status, created_at, status_updated_at, converted_at
+      FROM leads WHERE deleted_at IS NULL AND ($3::uuid IS NULL OR owner_id = $3)),
   stages AS (SELECT code, name, position, semantic FROM lead_stages),
   tr AS (
-    SELECT a.lead_id AS rec, a.created_at AS at, a.old_value AS from_code, a.new_value AS to_code
+    SELECT a.lead_id AS rec, a.created_at AS at, a.old_value AS from_code, a.new_value AS to_code,
+           lag(a.new_value) OVER w AS prev_code, row_number() OVER w AS n, lead(a.id) OVER w IS NULL AS last
       FROM lead_activities a JOIN recs r ON r.id = a.lead_id
-     WHERE a.activity_type IN ('status_change', 'converted') AND a.new_value IS NOT NULL),
-  first_tr AS (SELECT DISTINCT ON (rec) rec, from_code FROM tr ORDER BY rec, at),
+     WHERE a.activity_type IN ('status_change', 'converted') AND a.new_value IS NOT NULL AND a.merged_from IS NULL
+    WINDOW w AS (PARTITION BY a.lead_id ORDER BY a.created_at, a.id)),
   ent AS (
-    SELECT l.id AS rec, l.created_at AS at, COALESCE(f.from_code, l.status) AS code
-      FROM leads l JOIN recs r ON r.id = l.id LEFT JOIN first_tr f ON f.rec = l.id
-    UNION ALL SELECT rec, at, to_code FROM tr),
-  fin AS (SELECT t.rec, t.at, s.semantic AS sem FROM tr t JOIN stages s ON s.code = t.to_code WHERE s.semantic IN ('won', 'lost')),
+    SELECT r.id AS rec,
+           CASE WHEN f.rec IS NULL AND s.semantic IN ('won', 'lost')
+                THEN GREATEST(r.created_at, COALESCE(CASE s.semantic WHEN 'won' THEN r.converted_at END, r.status_updated_at))
+                ELSE r.created_at END AS at,
+           COALESCE(f.from_code, r.status) AS code
+      FROM recs r LEFT JOIN tr f ON f.rec = r.id AND f.n = 1 LEFT JOIN stages s ON s.code = r.status
+    UNION ALL SELECT rec, at, to_code FROM tr
+    UNION ALL SELECT rec, at - interval '1 microsecond', from_code FROM tr WHERE n > 1 AND from_code <> prev_code
+    UNION ALL
+    SELECT r.id, GREATEST(t.at + interval '1 microsecond', r.status_updated_at), r.status
+      FROM recs r JOIN tr t ON t.rec = r.id AND t.last WHERE t.to_code <> r.status),
+  fin AS (SELECT e.rec, e.at, s.semantic AS sem FROM ent e JOIN stages s ON s.code = e.code WHERE s.semantic IN ('won', 'lost')),
   mark AS (SELECT NULL::uuid AS rec, NULL::timestamptz AS at WHERE false)`;
 
 const DEAL_SOURCE = `
@@ -86,12 +104,19 @@ const CLASSIC_TAIL = `
   st AS (
     SELECT rec, code, at AS s, LEAD(at) OVER (PARTITION BY rec ORDER BY at, k) AS en FROM seq),
   hit AS (SELECT DISTINCT rec, code FROM st WHERE code IS NOT NULL AND s < $2 AND (en IS NULL OR en > $1)),
-  closed AS (SELECT DISTINCT rec, sem FROM fin WHERE at >= $1 AND at < $2)
+  closed AS (SELECT DISTINCT rec, sem FROM fin WHERE at >= $1 AND at < $2),
+  open_ent AS (SELECT e.rec, e.at FROM ent e JOIN stages s ON s.code = e.code AND s.semantic = 'open')
 SELECT 'stage' AS row, s.code AS id, s.name, s.position, count(h.rec)::int AS n, COALESCE(sum(r.value), 0)::bigint AS value
   FROM stages s LEFT JOIN hit h ON h.code = s.code LEFT JOIN recs r ON r.id = h.rec
  WHERE s.semantic = 'open' GROUP BY s.code, s.name, s.position
 UNION ALL
-SELECT c.sem, NULL, NULL, NULL, count(*)::int, COALESCE(sum(r.value), 0)::bigint FROM closed c JOIN recs r ON r.id = c.rec GROUP BY c.sem`;
+SELECT c.sem, NULL, NULL, NULL, count(*)::int, COALESCE(sum(r.value), 0)::bigint FROM closed c JOIN recs r ON r.id = c.rec GROUP BY c.sem
+UNION ALL
+SELECT 'total', NULL, NULL, NULL, count(*)::int, 0
+  FROM (SELECT h.rec FROM hit h JOIN stages s ON s.code = h.code AND s.semantic = 'open' UNION SELECT rec FROM closed) x
+UNION ALL
+SELECT 'direct', NULL, NULL, NULL, count(DISTINCT c.rec)::int, 0
+  FROM closed c WHERE NOT EXISTS (SELECT 1 FROM open_ent o WHERE o.rec = c.rec AND o.at < $2)`;
 
 /**
  * Conversion funnel: the records won or lost in the period, each counted in every open stage up to the furthest one it had
@@ -115,7 +140,11 @@ SELECT 'stage' AS row, s.code AS id, s.name, s.position, count(c.rec)::int AS n,
   FROM stages s LEFT JOIN counted c ON c.reach >= s.position LEFT JOIN recs r ON r.id = c.rec
  WHERE s.semantic = 'open' GROUP BY s.code, s.name, s.position
 UNION ALL
-SELECT c.sem, NULL, NULL, NULL, count(*)::int, COALESCE(sum(r.value), 0)::bigint FROM counted c JOIN recs r ON r.id = c.rec GROUP BY c.sem`;
+SELECT c.sem, NULL, NULL, NULL, count(*)::int, COALESCE(sum(r.value), 0)::bigint FROM counted c JOIN recs r ON r.id = c.rec GROUP BY c.sem
+UNION ALL
+SELECT 'total', NULL, NULL, NULL, count(*)::int, 0 FROM counted
+UNION ALL
+SELECT 'direct', NULL, NULL, NULL, count(*)::int, 0 FROM counted WHERE reach IS NULL`;
 
 /** Funnel reports (CRM-43), computed from the same history the timelines show, as the asking person sees it. */
 @Injectable()
@@ -153,7 +182,7 @@ export class FunnelsService {
   }
 
   private empty(kind: FunnelKind, mode: FunnelMode, period: Period): Funnel {
-    return { kind, mode, period: { from: period.from, to: period.to }, pipeline: null, stages: [], won: { count: 0, value_in_paise: 0 }, lost: { count: 0, value_in_paise: 0 } };
+    return { kind, mode, period: { from: period.from, to: period.to }, pipeline: null, stages: [], won: { count: 0, value_in_paise: 0 }, lost: { count: 0, value_in_paise: 0 }, total: 0, direct: 0 };
   }
 
   private async run(who: Who, kind: FunnelKind, mode: FunnelMode, period: Period, owner: string | null, pipeline: { id: string; name: string } | null): Promise<Funnel> {
@@ -174,6 +203,6 @@ export class FunnelsService {
       const r = rows.find((x) => x.row === k);
       return { count: r?.n ?? 0, value_in_paise: kind === 'deals' ? Number(r?.value ?? 0) : 0 };
     };
-    return { kind, mode, period: { from: period.from, to: period.to }, pipeline, stages, won: pick('won'), lost: pick('lost') };
+    return { kind, mode, period: { from: period.from, to: period.to }, pipeline, stages, won: pick('won'), lost: pick('lost'), total: pick('total').count, direct: pick('direct').count };
   }
 }

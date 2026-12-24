@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Labeled, Modal, Skeleton, fieldClass } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
-import { apiFile, printBlob, publicLink, saveBlob, type DocPreview, type DocRecordType, type DocTemplateSummary, type SavedDocument } from '@/lib/documents';
+import { apiFile, fileBase, printBlob, publicLink, saveBlob, type DocPreview, type DocRecordType, type DocTemplateSummary, type SavedDocument } from '@/lib/documents';
 import { formatDateTime } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '@/app/(workspace)/tasks/task-ui';
@@ -52,7 +52,7 @@ export function DocumentsPanel({ type, id, onChanged }: { type: DocRecordType; i
     });
 
   const download = (d: SavedDocument, format: 'pdf' | 'docx') =>
-    act(async () => saveBlob(await apiFile(`/documents/${d.id}/file?format=${format}`), `${d.name.replace(/[^\w.-]+/g, '_')}.${format}`));
+    act(async () => saveBlob(await apiFile(`/documents/${d.id}/file?format=${format}`), `${fileBase(d.name)}.${format}`));
   const print = (d: SavedDocument) => act(async () => printBlob(await apiFile(`/documents/${d.id}/file?format=pdf`)));
   const copyLink = (d: SavedDocument) =>
     act(async () => {
@@ -64,7 +64,7 @@ export function DocumentsPanel({ type, id, onChanged }: { type: DocRecordType; i
       if (!token) throw new Error('Could not make the link');
       try {
         await navigator.clipboard.writeText(publicLink(token));
-        return 'Link copied. Anyone who has it can open the PDF, without signing in.';
+        return 'Link copied. Anyone who has it can read and download the document, without signing in.';
       } catch {
         return `Link: ${publicLink(token)}`;
       }

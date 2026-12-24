@@ -5,7 +5,7 @@ import { BUCKET, calendarDay, cleanQuery, COUNTER_SQL, DUPLICATE_SQL, LEAD_COUNT
 import { normalizeLowercase, normalizePhone } from '../common/db-helpers.js';
 import { cleanStateCode } from '../common/gst.js';
 import { refreshTotals } from '../record-products/record-products.service.js';
-import { cleanPoints, mergePoints, type Point } from '../common/contact-points.js';
+import { cleanPoints, emailNorms, mergePoints, phoneNorms, type Point } from '../common/contact-points.js';
 import { CurrenciesService } from '../currencies/currencies.service.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { moveToBin } from '../common/recycle.js';
@@ -22,7 +22,9 @@ const LEAD_COLUMNS = `id, tenant_id, name, email, phone, source, status, gstin, 
                       converted_at, converted_contact_id, converted_company_id, converted_deal_id,
                       created_at, updated_at, lost_reason, excluded_at, contact_id, company_id,
                       salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom, attention_at,
-                      created_by, updated_by, utm_source, utm_medium, utm_campaign, utm_content, utm_term`;
+                      created_by, updated_by, utm_source, utm_medium, utm_campaign, utm_content, utm_term, last_activity_at`;
+/** How a lead that is no longer there is named in the result of a group action. */
+export const GONE = { name: 'A lead that is no longer in your list', reason: 'Deleted, or not yours to see any more' };
 /** The names of the lead’s client (CRM-28), for a query over leads aliased l. */
 const CLIENT_SQL = `(SELECT trim(p.first_name || ' ' || COALESCE(p.last_name, '')) FROM contacts p WHERE p.id = l.contact_id) AS client_contact_name,
   (SELECT c.name FROM companies c WHERE c.id = l.company_id) AS client_company_name`;
@@ -45,6 +47,7 @@ const MERGE_FIELDS = ['salutation', 'address', 'source_description', 'gstin', 's
 const MAX_BULK = 5000;
 
 type Ctx = { tenantId: string; userId?: string };
+type Skipped = { id: string; name: string; reason: string };
 type Query = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 /** Writes one entry on a lead's timeline (CRM-20). */
@@ -577,6 +580,15 @@ export class LeadsService {
       await client.query(`UPDATE lead_activities SET lead_id = $1 WHERE lead_id = ANY($2::uuid[])`, [keepId, others]);
       // Calls, meetings and to-dos (CRM-31) move to the kept lead before the others are deleted, or deleting them would delete these too.
       await withCompanyWide(client, () => client.query(`UPDATE crm_activities SET lead_id = $1, updated_at = now() WHERE lead_id = ANY($2::uuid[])`, [keepId, others]));
+      // Calls, messages, form submissions and watchers stay with the person too; without this, deleting the others would cut them loose.
+      await withCompanyWide(client, async () => {
+        for (const t of ['calls', 'conversations']) await client.query(`UPDATE ${t} SET lead_id = $1 WHERE lead_id = ANY($2::uuid[])`, [keepId, others]);
+        await client.query(`UPDATE form_submissions SET record_id = $1 WHERE record_type = 'lead' AND record_id = ANY($2::uuid[])`, [keepId, others]);
+        await client.query(
+          `INSERT INTO lead_observers (tenant_id, lead_id, user_id) SELECT DISTINCT tenant_id, $1::uuid, user_id FROM lead_observers WHERE lead_id = ANY($2::uuid[]) ON CONFLICT DO NOTHING`,
+          [keepId, others]
+        );
+      });
       // A lead the person may not delete stops the whole merge, so no history is left moved with the lead still there.
       const removed = await client.query(`DELETE FROM leads WHERE id = ANY($1::uuid[]) RETURNING id`, [others]);
       if (removed.rows.length !== others.length) throw new ForbiddenException('You do not have permission to delete one of these leads, so they cannot be merged');
@@ -798,14 +810,24 @@ export class LeadsService {
    * Pass `ids` for ticked rows, or `filter` for "all N leads matching" the list's filters,
    * which the server resolves itself so leads beyond the current page are included.
    * Each change is written to the lead's timeline in the same statement (CRM-20).
+   * `run` marks one batch of a longer group action (CRM-25): the reply then also names every lead that was left alone and why, and
+   * people hear about the whole action once. Each batch is all or nothing, so stopping between two leaves every lead done or untouched.
    */
   async bulk(
     tenantId: string,
-    body: { ids?: string[]; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; status?: string; lost_reason?: string; user_ids?: string[]; visible_to_all?: boolean },
+    body: { ids?: string[]; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; status?: string; lost_reason?: string; user_ids?: string[]; visible_to_all?: boolean; run?: string },
     actorId?: string
   ) {
     const ctx: Ctx = { tenantId, userId: actorId };
+    if (body?.run !== undefined && !(typeof body.run === 'string' && UUID.test(body.run))) throw new BadRequestException('run must be an id');
+    const run = body?.run;
     const ids = await this.resolveIds(ctx, body);
+    /** One message for the action, however many batches it takes. */
+    const tell = async (users: string[], count: number, n: { type: string; one: string; many: string }) => {
+      if (run) await this.notifications.notifyRun(ctx, users, run, { ...n, count, link: '/leads' });
+      else await this.notifications.notify(ctx, users, { type: n.type, title: (count === 1 ? n.one : n.many).replace('{n}', String(count)), link: '/leads' });
+    };
+    const reply = async (done: string[], known: Skipped[] = []) => (run ? { updated: done.length, skipped: [...known, ...(await this.leftAlone(ctx, body, ids, [...done, ...known.map((k) => k.id)]))] } : { updated: done.length });
 
     let result: { rows: { id: string }[] } | undefined;
     switch (body.action) {
@@ -818,7 +840,7 @@ export class LeadsService {
           return withCompanyWide(client, () => client.query(
           `WITH old AS (SELECT id, owner_id FROM leads WHERE id = ANY($1::uuid[]) FOR UPDATE),
                 upd AS (UPDATE leads SET owner_id = $2, assigned_at = now(), assigned_rule = NULL, updated_at = now()
-                        FROM old WHERE leads.id = old.id RETURNING leads.id, old.owner_id AS old_owner),
+                        FROM old WHERE leads.id = old.id AND old.owner_id IS DISTINCT FROM $2::uuid RETURNING leads.id, old.owner_id AS old_owner),
                 log AS (INSERT INTO lead_activities (tenant_id, lead_id, activity_type, old_value, new_value, user_id)
                         SELECT $3, id, 'owner_change', old_owner::text, $2::text, $4 FROM upd
                         WHERE old_owner IS DISTINCT FROM $2::uuid)
@@ -827,11 +849,7 @@ export class LeadsService {
           ));
         }, { tenantId });
         if (owner && result.rows.length) {
-          await this.notifications.notify({ tenantId, userId: actorId }, [owner], {
-            type: 'lead_assigned',
-            title: `${result.rows.length} lead${result.rows.length === 1 ? '' : 's'} given to you`,
-            link: '/leads',
-          });
+          await tell([owner], result.rows.length, { type: 'lead_assigned', one: '{n} lead given to you', many: '{n} leads given to you' });
         }
         break;
       }
@@ -847,7 +865,7 @@ export class LeadsService {
         const candidates = (
           await this.db.query(`SELECT ${[...new Set(cols)].join(', ')} FROM leads WHERE id = ANY($1::uuid[]) AND status <> 'converted' AND status <> $2`, [ids, stage.code], { tenantId })
         ).rows;
-        const skipped: { id: string; name: string; reason: string }[] = [];
+        const skipped: Skipped[] = [];
         const okIds: string[] = [];
         for (const l of candidates) {
           const missing = [...missingLeadFields(stage.required_fields, l), ...requiredLabels(customDefs, l.custom, stage.code, actorId)];
@@ -857,14 +875,14 @@ export class LeadsService {
         result = await this.db.query(
           `WITH old AS (SELECT id, status FROM leads WHERE id = ANY($1::uuid[]) FOR UPDATE),
                 upd AS (UPDATE leads SET status = $2, lost_reason = $5, status_updated_at = now(), updated_at = now()
-                        FROM old WHERE leads.id = old.id RETURNING leads.id, old.status AS old_status),
+                        FROM old WHERE leads.id = old.id AND old.status <> 'converted' RETURNING leads.id, old.status AS old_status),
                 log AS (INSERT INTO lead_activities (tenant_id, lead_id, activity_type, old_value, new_value, user_id, body)
                         SELECT $3, id, 'status_change', old_status, $2, $4, CASE WHEN $5::text IS NULL THEN NULL ELSE 'Reason: ' || $5 END FROM upd WHERE old_status <> $2)
            SELECT id FROM upd`,
           [okIds, stage.code, tenantId, actorId ?? null, stage.semantic === 'lost' ? reason : null],
           { tenantId }
         );
-        return { updated: result.rows.length, skipped };
+        return run ? reply(result.rows.map((r) => r.id), skipped) : { updated: result.rows.length, skipped };
       }
       case 'exclude':
       case 'include': {
@@ -923,12 +941,8 @@ export class LeadsService {
           [found, users, tenantId],
           { tenantId }
         );
-        await this.notifications.notify({ tenantId, userId: actorId }, users.filter((u) => u !== actorId), {
-          type: 'lead_watch',
-          title: `You are now watching ${found.length} lead${found.length === 1 ? '' : 's'}`,
-          link: '/leads',
-        });
-        return { updated: found.length };
+        await tell(users.filter((u) => u !== actorId), found.length, { type: 'lead_watch', one: 'You are now watching {n} lead', many: 'You are now watching {n} leads' });
+        return reply(found);
       }
       case 'delete':
         result = { rows: (await this.db.transaction((client) => moveToBin(client, 'leads', ids, actorId), { tenantId, userId: actorId })).map((id) => ({ id })) };
@@ -936,7 +950,48 @@ export class LeadsService {
       default:
         throw new BadRequestException('action must be assign, status, exclude, include, visibility, observers or delete');
     }
-    return { updated: result.rows.length };
+    return reply(result.rows.map((r) => r.id));
+  }
+
+  /** Why each of these leads was not changed by a group action, in words for the person who started it. */
+  private async leftAlone(ctx: Ctx, body: { action?: string; owner_id?: string | null; status?: string; visible_to_all?: boolean }, ids: string[], accounted: string[]): Promise<Skipped[]> {
+    const known = new Set(accounted);
+    const left = ids.filter((id) => !known.has(id));
+    if (!left.length) return [];
+    const rows = (
+      await this.tq(ctx.tenantId).query(
+        `SELECT l.id, l.name, l.status, l.owner_id, l.excluded_at, l.visible_to_all, ${canEditSql('leads', 'l')} AS can_edit FROM leads l WHERE l.id = ANY($1::uuid[])`,
+        [left]
+      )
+    ).rows;
+    const byId = new Map(rows.map((r) => [r.id as string, r]));
+    const why = (l: Record<string, any>): string => {
+      switch (body.action) {
+        case 'delete':
+          return 'Your role does not let you delete this lead';
+        case 'assign':
+          if ((l.owner_id ?? null) === (body.owner_id || null)) return body.owner_id ? 'Already belongs to this person' : 'Already has no owner';
+          break;
+        case 'status':
+          if (l.status === 'converted') return 'Already converted';
+          if (l.status === body.status) return 'Already at this stage';
+          break;
+        case 'exclude':
+          if (l.excluded_at) return 'Already marked do not contact';
+          break;
+        case 'include':
+          if (!l.excluded_at) return 'Was not marked do not contact';
+          break;
+        case 'visibility':
+          if (l.visible_to_all === body.visible_to_all) return l.visible_to_all ? 'Already visible to everyone' : 'Already hidden from others';
+          break;
+      }
+      return l.can_edit ? 'Changed by someone else at the same moment' : 'Your role does not let you change this lead';
+    };
+    return left.map((id) => {
+      const l = byId.get(id);
+      return l ? { id, name: l.name as string, reason: why(l) } : { id, ...GONE };
+    });
   }
 
   /**
@@ -956,7 +1011,7 @@ export class LeadsService {
 
     const errors: { row: number; message: string }[] = [];
     const importDefs = await this.cf.defs(tenantId, 'lead');
-    const clean: { custom: Record<string, unknown>; name: string; email: string | null; phone: string | null; pn: string | null; el: string | null; source: string | null; gstin: string | null; company: string | null; title: string | null; city: string | null; row: number }[] = [];
+    const clean: { custom: Record<string, unknown>; name: string; phones: Point[]; emails: Point[]; source: string | null; gstin: string | null; company: string | null; title: string | null; city: string | null; row: number }[] = [];
     for (const [i, r] of rows.entries()) {
       const name = String(r?.name ?? '').trim();
       if (!name) {
@@ -970,6 +1025,17 @@ export class LeadsService {
         errors.push({ row: i + 2, message: 'GSTIN is not valid' });
         continue;
       }
+      // Every number and email of the row (CRM-28): the first column, then "Phone 2" and "Other phones". The first is the main one.
+      let phones: Point[];
+      let emails: Point[];
+      try {
+        const cells = (one: unknown, more: unknown) => [one, ...(Array.isArray(more) ? more : [])].filter((v) => v !== undefined && v !== null && v !== '').map((v) => (typeof v === 'object' ? (v as Point) : String(v)));
+        phones = cleanPoints(cells(r.phone, r.phones), 'phone', false);
+        emails = cleanPoints(cells(r.email, r.emails), 'email', false);
+      } catch (err) {
+        errors.push({ row: i + 2, message: err instanceof Error ? err.message : 'A phone number or email is not valid' });
+        continue;
+      }
       // Custom field columns of the sheet: text as people write it is accepted (labels, rupees, day-first dates).
       let custom: Record<string, unknown> = {};
       try {
@@ -981,10 +1047,8 @@ export class LeadsService {
       clean.push({
         custom,
         name: name.slice(0, 200),
-        email: r.email ? String(r.email).trim() : null,
-        phone: r.phone ? String(r.phone).trim() : null,
-        pn: normalizePhone(r.phone ? String(r.phone) : undefined),
-        el: normalizeLowercase(r.email ? String(r.email).trim() : undefined),
+        phones,
+        emails,
         source: (r.source ? String(r.source).trim() : body.source?.trim()) || 'Excel import',
         gstin,
         company: cleanText(r.company_name),
@@ -1001,7 +1065,7 @@ export class LeadsService {
           WHERE (k.kind = 'phone' AND k.key = ANY($1::text[])) OR (k.kind = 'email' AND k.key = ANY($2::text[]))
          UNION ALL
          SELECT NULL, NULL, gstin FROM leads WHERE gstin = ANY($3::text[])`,
-        [clean.map((c) => c.pn).filter(Boolean), clean.map((c) => c.el).filter(Boolean), clean.map((c) => c.gstin).filter(Boolean)]
+        [clean.flatMap((c) => phoneNorms(c.phones)), clean.flatMap((c) => emailNorms(c.emails)), clean.map((c) => c.gstin).filter(Boolean)]
       );
       const seen = new Set<string>();
       for (const e of existing.rows) {
@@ -1012,7 +1076,8 @@ export class LeadsService {
       const toInsert: typeof clean = [];
       const duplicates: { row: number; name: string }[] = [];
       for (const c of clean) {
-        const keys = [c.pn && `p:${c.pn}`, c.el && `e:${c.el}`, c.gstin && `g:${c.gstin}`].filter(Boolean) as string[];
+        // Any of its numbers or emails can match any of another lead's.
+        const keys = [...phoneNorms(c.phones).map((p) => `p:${p}`), ...emailNorms(c.emails).map((e) => `e:${e}`), ...(c.gstin ? [`g:${c.gstin}`] : [])];
         if (!body.allowDuplicates && keys.some((k) => seen.has(k))) {
           duplicates.push({ row: c.row, name: c.name });
           continue;
@@ -1024,20 +1089,17 @@ export class LeadsService {
       let created = 0;
       if (toInsert.length > 0) {
         const r = await client.query(
-          `INSERT INTO leads (tenant_id, name, email, phone, phone_normalized, email_lower, source, gstin, status,
-                              company_name, title, city, state_code, custom)
-           SELECT $1, n, e, p, pn, el, s, g, 'new', co, ti, ci, left(g, 2), cu::jsonb
-           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[],
-                       $9::text[], $10::text[], $11::text[], $12::text[])
-                AS t(n, e, p, pn, el, s, g, co, ti, ci, cu)
+          // The database fills the single phone and email, and the match keys, from the lists.
+          `INSERT INTO leads (tenant_id, name, emails, phones, source, gstin, status, company_name, title, city, state_code, custom)
+           SELECT $1, n, e::jsonb, p::jsonb, s, g, 'new', co, ti, ci, left(g, 2), cu::jsonb
+           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[])
+                AS t(n, e, p, s, g, co, ti, ci, cu)
            RETURNING id, source`,
           [
             tenantId,
             toInsert.map((c) => c.name),
-            toInsert.map((c) => c.email),
-            toInsert.map((c) => c.phone),
-            toInsert.map((c) => c.pn),
-            toInsert.map((c) => c.el),
+            toInsert.map((c) => JSON.stringify(c.emails)),
+            toInsert.map((c) => JSON.stringify(c.phones)),
             toInsert.map((c) => c.source),
             toInsert.map((c) => c.gstin),
             toInsert.map((c) => c.company),

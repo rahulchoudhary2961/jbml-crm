@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, Skeleton, fieldBase } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { parseRupees, rupees } from '@/lib/deals';
+import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
+import { rupees } from '@/lib/deals';
+import { formatMoney, type MoneyCurrency } from '@/lib/format';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState } from '@/app/(workspace)/tasks/task-ui';
 
@@ -27,6 +29,8 @@ interface Products {
   totals: { gross: number; discount: number; subtotal: number; cgst: number; sgst: number; igst: number; tax: number; total: number };
   amount: number | null;
   amount_manual: boolean;
+  /** Prices and totals are in this currency's minor units (CRM-42). */
+  currency?: string;
   can_edit: boolean;
   allow_free_lines: boolean;
 }
@@ -44,9 +48,11 @@ const pct = (n: number) => `${new Intl.NumberFormat('en-IN', { maximumFractionDi
 /**
  * Product lines on a record (CRM-09 API): add from the catalogue or a free line, change quantity, price, discount and GST in place, and a
  * live total worked out by the server with the same rules as quotes. The record's amount follows the total until someone types one.
- * Used by items of the company's own record types (CRM-47); `kind` is the API's: "items", "deals" or "leads".
+ * Amounts are in the record's own currency (CRM-42).
+ * Used by deals and by items of the company's own record types (CRM-47). A new `version` reads the lines again; `kind` is the API's: "items", "deals" or "leads".
  */
-export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' | 'leads'; id: string; onChanged?: () => void }) {
+export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' | 'deals' | 'leads'; id: string; version?: string; onChanged?: () => void }) {
+  const currencies = useCurrencies();
   const [data, setData] = useState<Products | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [problem, setProblem] = useState('');
@@ -65,7 +71,7 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
   useEffect(() => {
     // Loading the lines when the record opens is what this effect is for.
     load();
-  }, [load]);
+  }, [load, version]);
 
   const run = (fn: () => Promise<Products>) =>
     void once(async () => {
@@ -85,6 +91,8 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
 
   if (error) return <ErrorState error={error} what="products" onRetry={load} />;
   if (!data) return <Skeleton className="h-24 w-full" />;
+  const cur = currencyOf(currencies, data.currency);
+  const show = (minor: number | null) => formatMoney(minor, cur);
   const atLimit = data.lines.length >= MAX_LINES;
 
   return (
@@ -121,9 +129,9 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
                   </td>
                   <td className="py-1 pr-2 text-right">
                     {data.can_edit ? (
-                      <input aria-label={`Price of ${l.name}`} inputMode="decimal" className={cn(fieldBase, 'h-8 w-28 text-right')} defaultValue={l.unit_price_in_paise / 100} onBlur={(e) => { const p = parseRupees(e.target.value); if (p !== null && p !== l.unit_price_in_paise) change(l, { unit_price_in_paise: p }); }} />
+                      <input aria-label={`Price of ${l.name}`} inputMode="decimal" className={cn(fieldBase, 'h-8 w-28 text-right')} key={`${l.id}-${l.unit_price_in_paise}-${cur.decimals}`} defaultValue={amountText(l.unit_price_in_paise, cur.decimals) || '0'} onBlur={(e) => { const p = e.target.value.includes('-') ? null : parseAmount(e.target.value, cur.decimals); if (p === null) return setProblem('Type a price of 0 or more'); if (p !== l.unit_price_in_paise) change(l, { unit_price_in_paise: p }); }} />
                     ) : (
-                      rupees(l.unit_price_in_paise)
+                      show(l.unit_price_in_paise)
                     )}
                   </td>
                   <td className="py-1 pr-2 text-right">
@@ -144,7 +152,7 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
                       pct(l.tax_rate)
                     )}
                   </td>
-                  <td className="py-1 pr-2 text-right font-medium">{rupees(l.total_in_paise)}</td>
+                  <td className="py-1 pr-2 text-right font-medium">{show(l.total_in_paise)}</td>
                   {data.can_edit && (
                     <td className="py-1 text-right">
                       <Button size="sm" variant="ghost" aria-label={`Remove ${l.name}`} disabled={busy} onClick={() => run(() => api<Products>(`/record-products/${kind}/${id}/lines/${l.id}`, { method: 'DELETE' }))}>
@@ -161,24 +169,24 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
 
       <dl className="ml-auto grid w-full max-w-xs grid-cols-2 gap-x-3 text-sm">
         <dt className="text-ink-500">Before GST</dt>
-        <dd className="text-right">{rupees(data.totals.subtotal)}</dd>
+        <dd className="text-right">{show(data.totals.subtotal)}</dd>
         {data.totals.igst > 0 ? (
           <>
             <dt className="text-ink-500">IGST</dt>
-            <dd className="text-right">{rupees(data.totals.igst)}</dd>
+            <dd className="text-right">{show(data.totals.igst)}</dd>
           </>
         ) : (
           <>
             <dt className="text-ink-500">CGST + SGST</dt>
-            <dd className="text-right">{rupees(data.totals.cgst + data.totals.sgst)}</dd>
+            <dd className="text-right">{show(data.totals.cgst + data.totals.sgst)}</dd>
           </>
         )}
         <dt className="font-semibold">Total</dt>
-        <dd className="text-right font-semibold">{rupees(data.totals.total)}</dd>
+        <dd className="text-right font-semibold">{show(data.totals.total)}</dd>
       </dl>
       {data.amount_manual && (
         <p className="text-sm text-ink-500">
-          The amount was typed by hand ({rupees(data.amount)}).{' '}
+          The amount was typed by hand ({show(data.amount)}).{' '}
           {data.can_edit && (
             <button type="button" className="text-primary hover:underline" onClick={() => run(() => api<Products>(`/record-products/${kind}/${id}/use-total`, { method: 'POST' }))}>
               Use the products total
@@ -198,6 +206,7 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
       )}
       {adding && (
         <AddLine
+          currency={cur}
           catalogue={catalogue}
           allowFree={data.allow_free_lines}
           busy={busy}
@@ -215,7 +224,7 @@ export function ProductLines({ kind, id, onChanged }: { kind: 'items' | 'deals' 
   );
 }
 
-function AddLine({ catalogue, allowFree, busy, onCancel, onAdd }: { catalogue: CatalogueItem[] | null; allowFree: boolean; busy: boolean; onCancel: () => void; onAdd: (body: Record<string, unknown>) => void }) {
+function AddLine({ currency, catalogue, allowFree, busy, onCancel, onAdd }: { currency: MoneyCurrency; catalogue: CatalogueItem[] | null; allowFree: boolean; busy: boolean; onCancel: () => void; onAdd: (body: Record<string, unknown>) => void }) {
   const [productId, setProductId] = useState('');
   const [name, setName] = useState('');
   const [qty, setQty] = useState('1');
@@ -226,7 +235,7 @@ function AddLine({ catalogue, allowFree, busy, onCancel, onAdd }: { catalogue: C
       className="flex flex-wrap items-end gap-2 rounded-md border border-line bg-surface-subtle p-2"
       onSubmit={(e) => {
         e.preventDefault();
-        onAdd(productId ? { product_id: productId, quantity: Number(qty) } : { name, quantity: Number(qty), unit_price_in_paise: parseRupees(price) ?? 0, tax_rate: Number(tax) });
+        onAdd(productId ? { product_id: productId, quantity: Number(qty) } : { name, quantity: Number(qty), unit_price_in_paise: parseAmount(price, currency.decimals) ?? 0, tax_rate: Number(tax) });
       }}
     >
       <label className="flex flex-col gap-1 text-sm">
@@ -247,7 +256,7 @@ function AddLine({ catalogue, allowFree, busy, onCancel, onAdd }: { catalogue: C
             <input required className={cn(fieldBase, 'w-48')} value={name} onChange={(e) => setName(e.target.value)} placeholder="Annual maintenance" />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            Price (₹)
+            Price ({currency.symbol})
             <input required inputMode="decimal" className={cn(fieldBase, 'w-28')} value={price} onChange={(e) => setPrice(e.target.value)} placeholder="25,000" />
           </label>
           <label className="flex flex-col gap-1 text-sm">
@@ -264,6 +273,7 @@ function AddLine({ catalogue, allowFree, busy, onCancel, onAdd }: { catalogue: C
         Qty
         <input required inputMode="decimal" className={cn(fieldBase, 'w-16')} value={qty} onChange={(e) => setQty(e.target.value)} />
       </label>
+      {productId && currency.code !== 'INR' && <p className="w-full text-xs text-ink-500">The catalogue price is changed to {currency.code} at today’s rate.</p>}
       <Button type="submit" size="sm" variant="primary" disabled={busy || (!productId && !allowFree)}>
         Add
       </Button>

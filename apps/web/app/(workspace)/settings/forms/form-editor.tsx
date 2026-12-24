@@ -42,10 +42,12 @@ export function FormEditor({ initial, meta, company, onClose, onSaved }: { initi
     const key = f.fields[i].key;
     patch({ fields: f.fields.filter((_, j) => j !== i).map((x) => (x.show?.field === key ? { ...x, show: null } : x)) });
   };
-  const add = (key: string) => {
+  /** Custom fields staff must fill on every save that this form does not ask for (CRM-01, ADM-13). */
+  const unasked = entities.flatMap((e) => (meta.required_custom?.[e] ?? []).filter((r) => !f.fields.some((x) => x.key === r.key)).map((r) => ({ ...r, entity: e })));
+  const add = (key: string, required = false) => {
     const c = byKey.get(key);
     if (!c) return;
-    patch({ fields: [...f.fields, { key, label: c.label, required: false, multiple: false, default: '', hint: '', show: null }] });
+    patch({ fields: [...f.fields, { key, label: c.label, required, multiple: false, default: '', hint: '', show: null }] });
   };
   const setTarget = (target: FormTarget) => {
     const ok = new Set(meta.entities_of[target]);
@@ -140,6 +142,26 @@ export function FormEditor({ initial, meta, company, onClose, onSaved }: { initi
           <section className={box} aria-label="Fields">
             <h2 className="text-md font-semibold">Fields</h2>
             <p className="text-sm text-ink-500">Fields staff keep private, and fields that link to people or other records, are not offered here.</p>
+            {unasked.length > 0 && (
+              <div role="status" className="flex flex-col gap-2 rounded-md border border-warning-line bg-warning-faint p-3 text-sm">
+                <p className="text-warning-strong">Your company requires {unasked.length === 1 ? 'a field' : 'fields'} this form does not ask for. New records from the form arrive with {unasked.length === 1 ? 'it' : 'them'} empty.</p>
+                <ul className="flex flex-col gap-1">
+                  {unasked.map((r) => (
+                    <li key={r.key} className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {ENTITY_LABEL[r.entity]}: <span className="font-medium">{r.label}</span>
+                        {!r.can_ask && <span className="text-ink-500"> (only staff can fill this in)</span>}
+                      </span>
+                      {r.can_ask && (
+                        <Button size="sm" aria-label={`Add ${r.label} to the form`} onClick={() => add(r.key, true)}>
+                          Add to the form
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <ol className="flex flex-col gap-3">
               {f.fields.map((x, i) => {
                 const c = byKey.get(x.key);

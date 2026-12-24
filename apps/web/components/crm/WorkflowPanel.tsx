@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, StatusChip, confirmAction, fieldClass } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { istTime } from '@/lib/automation';
-import { RUN_STATE, STEP_STATE, type RecordWorkflows, type RunStep, type WorkflowEntity, type WorkflowRun } from '@/lib/workflows';
+import { RUN_STATE, type RecordWorkflows, type WorkflowEntity, type WorkflowRun } from '@/lib/workflows';
+import { RunSteps, RunStory, visits } from './RunSteps';
 
 /**
  * The Workflows box on a record (CRM-46): what is running and what it waits for, starting one by hand, stopping one, and past runs.
@@ -88,7 +89,7 @@ export function WorkflowPanel({ type, id, refreshKey }: { type: WorkflowEntity; 
             <span className="text-base font-medium text-ink">{r.workflow_name}</span>
             {data.can_run && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void stop(r)}>Stop</Button>}
           </div>
-          {r.state_name ? <StateRun run={r} busy={busy} onPress={(b) => void press(r, b)} /> : <Steps steps={r.steps ?? []} />}
+          {r.state_name ? <StateRun run={r} busy={busy} onPress={(b) => void press(r, b)} /> : <RunSteps runId={r.id} steps={r.steps ?? []} />}
         </div>
       ))}
       {data.manual.length > 0 && (
@@ -109,16 +110,7 @@ export function WorkflowPanel({ type, id, refreshKey }: { type: WorkflowEntity; 
           <button type="button" className="self-start text-sm text-primary hover:underline" aria-expanded={past} onClick={() => setPast((v) => !v)}>
             {past ? 'Hide past runs' : `Past runs (${ended.length})`}
           </button>
-          {past && ended.map((r) => (
-            <div key={r.id} className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2 text-base">
-                <StatusChip tone={RUN_STATE[r.status].tone}>{RUN_STATE[r.status].label}</StatusChip>
-                <span>{r.workflow_name}{r.state_name ? `: ${r.state_name}` : ''}</span>
-                <span className="text-sm text-ink-500">{istTime(r.started_at)}</span>
-              </div>
-              {r.stop_reason && <p className={`text-sm ${r.status === 'failed' ? 'text-danger-text' : 'text-ink-500'}`}>{r.stop_reason}</p>}
-            </div>
-          ))}
+          {past && ended.map((r) => <PastRun key={r.id} run={r} />)}
         </div>
       )}
       {notice && <p role="status" className="text-sm text-ink-700">{notice}</p>}
@@ -126,17 +118,30 @@ export function WorkflowPanel({ type, id, refreshKey }: { type: WorkflowEntity; 
   );
 }
 
+/** A run that has ended: how, and on request what each of its blocks did. */
+function PastRun({ run: r }: { run: WorkflowRun }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2 text-base">
+        <StatusChip tone={RUN_STATE[r.status].tone}>{RUN_STATE[r.status].label}</StatusChip>
+        <span>{r.workflow_name}{r.state_name ? `: ${r.state_name}` : ''}</span>
+        <span className="text-sm text-ink-500">{istTime(r.started_at)}</span>
+      </div>
+      {r.stop_reason && <p className={`text-sm ${r.status === 'failed' ? 'text-danger-text' : 'text-ink-500'}`}>{r.stop_reason}</p>}
+      <button type="button" className="self-start text-sm text-primary hover:underline" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} what ${r.workflow_name} did, ${istTime(r.started_at)}`} onClick={() => setOpen(!open)}>
+        {open ? 'Hide what it did' : 'What it did'}
+      </button>
+      {open && <div className="rounded-md border border-line-subtle p-2"><RunStory runId={r.id} steps={r.steps ?? []} /></div>}
+    </div>
+  );
+}
+
 /** A state-based run: the state it is in, my buttons there, what this state is doing, and the states before it. */
 function StateRun({ run, busy, onPress }: { run: WorkflowRun; busy: boolean; onPress: (b: { id: string; label: string; to: string }) => void }) {
   const [earlier, setEarlier] = useState(false);
-  // One group for each visit to a state. Leaving a state always writes a step, so two visits never run together.
-  const visits: { state: string; steps: RunStep[] }[] = [];
-  for (const s of run.steps ?? []) {
-    const last = visits.at(-1);
-    if (last && last.state === s.state_name) last.steps.push(s);
-    else visits.push({ state: s.state_name ?? '', steps: [s] });
-  }
-  const now = visits.at(-1)?.state === run.state_name ? visits.pop() : undefined;
+  const past = visits(run.steps ?? []);
+  const now = past.at(-1)?.state === run.state_name ? past.pop() : undefined;
   return (
     <div className="flex flex-col gap-2">
       <p className="text-base text-ink-700">Now in <span className="font-semibold text-ink">{run.state_name}</span></p>
@@ -145,43 +150,20 @@ function StateRun({ run, busy, onPress }: { run: WorkflowRun; busy: boolean; onP
           {run.buttons.map((b) => <Button key={b.id} size="sm" variant="secondary" disabled={busy} title={`Moves it to ${b.to}`} onClick={() => onPress(b)}>{b.label}</Button>)}
         </div>
       )}
-      {now && <Steps steps={now.steps} />}
-      {visits.length > 0 && (
+      {now && <RunSteps runId={run.id} steps={now.steps} />}
+      {past.length > 0 && (
         <>
           <button type="button" className="self-start text-sm text-primary hover:underline" aria-expanded={earlier} onClick={() => setEarlier((v) => !v)}>
-            {earlier ? 'Hide earlier states' : `Earlier states (${visits.length})`}
+            {earlier ? 'Hide earlier states' : `Earlier states (${past.length})`}
           </button>
-          {earlier && visits.map((v, i) => (
+          {earlier && past.map((v, i) => (
             <div key={i} className="flex flex-col gap-1">
               <p className="text-sm font-medium text-ink-700">{v.state}</p>
-              <Steps steps={v.steps} />
+              <RunSteps runId={run.id} steps={v.steps} />
             </div>
           ))}
         </>
       )}
     </div>
-  );
-}
-
-function Steps({ steps }: { steps: RunStep[] }) {
-  return (
-    <ol className="flex flex-col gap-1.5">
-      {steps.map((s) => (
-        <li key={s.id} className="flex flex-col gap-0.5">
-          <div className="flex flex-wrap items-center gap-2 text-base">
-            <StatusChip tone={STEP_STATE[s.status]?.tone ?? 'neutral'}>{STEP_STATE[s.status]?.label ?? s.status}</StatusChip>
-            <span>{s.step_name}</span>
-            {s.status === 'waiting' && s.step_type === 'wait' && s.run_at && <span className="text-sm text-ink-500">until {istTime(s.run_at)}</span>}
-          </div>
-          {(s.step_type === 'button' || s.step_type === 'timeout') && s.message && <p className="text-sm text-ink-500">{s.message}</p>}
-          {s.approvals.length > 0 && (
-            <p className="text-sm text-ink-500">
-              {s.approvals.map((a) => `${a.name ?? 'Someone'}: ${a.status === 'pending' ? 'not decided' : a.status}${a.comment ? ` (${a.comment})` : ''}`).join(' · ')}
-            </p>
-          )}
-          {s.error && <p className="text-sm text-danger-text">{s.error}</p>}
-        </li>
-      ))}
-    </ol>
   );
 }

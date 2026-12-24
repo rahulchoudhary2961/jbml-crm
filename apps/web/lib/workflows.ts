@@ -32,7 +32,7 @@ export const STEP_HINTS: Record<StepType, string> = {
   task: 'Creates a task, with a responsible person and observers.',
   approval: 'Waits for one person, or several in turn, to decide.',
   wait: 'Pauses the workflow for a while.',
-  loop: 'Goes through every matching record, up to 100 of them.',
+  loop: 'Runs blocks of its own on every record that matches, up to 100 of them.',
   rule: 'Runs one of the rules from the Automation page.',
   goto: 'Moves the record to another state. Blocks after this one do not run.',
 };
@@ -58,7 +58,9 @@ export interface WorkflowState {
 
 export interface RuleDef { type: string; label: string; group: string; entities: WorkflowEntity[]; settings: { key: string; label: string; type: string }[] }
 export interface Catalogue {
-  step_types: { type: StepType; label: string }[];
+  /** `in_loop`: a loop can hold it. */
+  step_types: { type: StepType; label: string; in_loop: boolean }[];
+  loop_blocks_max: number;
   start_modes: ('create' | 'change' | 'manual')[];
   entities: WorkflowEntity[];
   fields: Record<WorkflowEntity, FieldDef[]>;
@@ -97,8 +99,19 @@ export interface RunStep {
   message: string | null;
   error: string | null;
   run_at: string | null;
+  /** How many records a loop went through; null for any other block. */
+  rounds: number | null;
   approvals: { status: 'pending' | 'approved' | 'rejected'; name: string | null; comment: string | null }[];
 }
+
+/** What a loop did with each record. One this person may not see has no id, name or words. */
+export interface LoopRounds {
+  entity: WorkflowEntity;
+  rounds: { id: string | null; name: string | null; blocks: { type: string; name: string; status: 'done' | 'failed' | 'skipped'; said: string }[] }[];
+}
+
+/** One run block by block. `seen` is false when this person may not see the record: what was said about it is left out. */
+export type RunDetail = WorkflowRun & { seen: boolean; steps: RunStep[] };
 
 /** The Workflows box on a record. */
 export interface RecordWorkflows { runs: WorkflowRun[]; manual: { id: string; name: string }[]; can_run: boolean }
@@ -145,6 +158,16 @@ export interface WorkflowRun {
 /** The page that opens a record. */
 export const recordHref = (entity: WorkflowEntity, id: string) =>
   ({ lead: `/leads?open=${id}`, deal: `/deals/${id}`, contact: `/contacts?open=${id}`, company: `/contacts?company=${id}`, quote: `/invoices?open=${id}`, invoice: `/invoices?open=${id}` })[entity];
+
+/**
+ * The {{record.…}} values a block uses that this kind of record does not have, as after choosing another kind: they would come out empty.
+ * A loop's own blocks read other records, so they are not looked at here.
+ */
+export function lostValues(step: Step, fields: { key: string }[]): string[] {
+  const text = JSON.stringify({ ...step.settings, steps: undefined });
+  const used = [...text.matchAll(/\{\{\s*record\.(custom\.[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)[^}]*\}\}/g)].map((m) => m[1]);
+  return [...new Set(used)].filter((k) => k !== 'id' && !fields.some((f) => f.key === k)).map((k) => (k.startsWith('custom.') ? 'a removed or private field' : `{{record.${k}}}`));
+}
 
 export const newKey = () => `s${Math.random().toString(36).slice(2, 10)}`;
 

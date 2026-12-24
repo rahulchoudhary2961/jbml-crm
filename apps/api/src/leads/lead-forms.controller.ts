@@ -18,20 +18,28 @@ import {
 import { randomBytes } from 'crypto';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { DatabaseService } from '../database/database.service.js';
+import { requireRight } from '../common/access.js';
 import { buildUpdate, normalizeLowercase, normalizePhone, pgToHttp } from '../common/db-helpers.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 
-/** Web forms that create leads (CRM-01), managed by signed-in people. */
+/** Web forms that create leads (CRM-01): everyone signed in may see their names (the list filters by them); changing them needs the CRM settings right. */
 @Controller('lead-forms')
 @UseGuards(AuthGuard)
 export class LeadFormsController {
   constructor(private db: DatabaseService) {}
 
+  private right(req: any) {
+    return requireRight(this.db, { tenantId: req.tenantId, userId: req.userId }, 'crm_settings', 'manage web forms');
+  }
+
   @Get()
   async list(@NestRequest() req: any) {
     const r = await this.db.query(
-      `SELECT id, key, name, thank_you, is_active, submissions, created_at FROM lead_forms ORDER BY created_at DESC`,
+      // for_leads: the form makes leads, or made some before it was changed, so it is a choice in the lead list's filter.
+      `SELECT f.id, f.key, f.name, f.thank_you, f.is_active, f.submissions, f.created_at,
+              (f.target = 'lead' OR EXISTS (SELECT 1 FROM form_submissions s WHERE s.record_type = 'lead' AND s.form_id = f.id)) AS for_leads
+         FROM lead_forms f ORDER BY f.created_at DESC`,
       [],
       { tenantId: req.tenantId }
     );
@@ -40,6 +48,7 @@ export class LeadFormsController {
 
   @Post()
   async create(@NestRequest() req: any, @Body() body: { name?: string; thank_you?: string }) {
+    await this.right(req);
     const name = body?.name?.trim();
     if (!name) throw new BadRequestException('Give the form a name, e.g. "Website enquiry"');
     const r = await this.db.query(
@@ -54,6 +63,7 @@ export class LeadFormsController {
 
   @Put(':id')
   async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    await this.right(req);
     const { fields, values } = buildUpdate(body, ['name', 'thank_you', 'is_active']);
     if (fields.length === 0) throw new BadRequestException('Nothing to change');
     const r = await this.db.query(
@@ -68,6 +78,7 @@ export class LeadFormsController {
 
   @Delete(':id')
   async remove(@NestRequest() req: any, @Param('id') id: string) {
+    await this.right(req);
     const r = await this.db.query(`DELETE FROM lead_forms WHERE id = $1 RETURNING id`, [id], { tenantId: req.tenantId });
     if (r.rows.length === 0) throw new NotFoundException('Form not found');
     return { deleted: true };
@@ -128,6 +139,7 @@ export class PublicFormsController {
         [key, name, email, phone, normalizePhone(phone), normalizeLowercase(email), String(body?.message ?? '')]
       );
       const { out_lead_id: leadId, out_tenant_id: tenantId, out_kind: kind, out_deal_id: dealId, out_owner_id: ownerId } = r.rows[0];
+      await this.keepSubmission(tenantId, key, kind, leadId, dealId, { name, phone, email, message: String(body?.message ?? '').trim().slice(0, 2000) }, body as Record<string, unknown>);
       // A known client's enquiry added to their open deal or lead (CRM-30, repeat sales off): its owner is told.
       if (kind === 'deal_enquiry' || kind === 'lead_enquiry') {
         await this.notifications
@@ -164,5 +176,25 @@ export class PublicFormsController {
     } catch (err) {
       throw pgToHttp(err);
     }
+  }
+
+  /**
+   * Records which form the enquiry came through, as the newer forms do: the lead list filters by it, and the "form submitted" trigger
+   * starts from it. The enquiry itself is saved by now, so a failure here is logged and never shown to the visitor.
+   */
+  private async keepSubmission(tenantId: string, key: string, kind: string, leadId: string | null, dealId: string | null, given: Record<string, string>, body: Record<string, unknown>) {
+    const labels: Record<string, [string, string]> = { name: ['lead.name', 'Name'], phone: ['lead.phones', 'Phone'], email: ['lead.emails', 'Email'], message: ['lead.notes', 'Message'] };
+    const answers = Object.entries(given).filter(([, v]) => v).map(([k, value]) => ({ key: labels[k][0], label: labels[k][1], value }));
+    const tags = Object.fromEntries(
+      ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].map((k) => [k, String(body?.[k] ?? '').trim().slice(0, 200)]).filter(([, v]) => v)
+    );
+    await this.db
+      .query(
+        `INSERT INTO form_submissions (tenant_id, form_id, form_name, record_type, record_id, outcome, answers, hidden)
+         SELECT $1, f.id, f.name, $3, $4, $5, $6, $7 FROM lead_forms f WHERE f.key = $2`,
+        [tenantId, key, leadId ? 'lead' : 'deal', leadId ?? dealId, kind, JSON.stringify(answers), JSON.stringify(tags)],
+        { tenantId, system: true }
+      )
+      .catch((err) => this.log.error(`Could not record a form submission: ${err instanceof Error ? err.message : err}`));
   }
 }

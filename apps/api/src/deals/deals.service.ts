@@ -6,10 +6,11 @@ import { NotificationsService } from '../collab/notifications.service.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, companyWide, hasRight, refuseEdit, requireCan, requirePipelineAdd, withCompanyWide } from '../common/access.js';
-import { UUID } from '../common/list-sql.js';
+import { CF_CODE, UUID } from '../common/list-sql.js';
 import { cleanDealQuery, dealCalendarDay, dealOrder, dealWhere, DEAL_COUNTER_SQL, DEAL_COUNTERS } from './deal-query.js';
 import { CustomFieldsService, canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { CurrenciesService } from '../currencies/currencies.service.js';
+import { copyLinesToDeal, dealLinesSql, linesTotal } from '../record-products/record-products.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -427,6 +428,10 @@ export class DealsService {
   /** Ids of every deal matching the filters, for "apply to all N matching". */
   async idsMatching(ctx: Ctx, filter: Record<string, unknown>): Promise<string[]> {
     const defs = await this.defsFor(ctx);
+    // A list skips a filter on a field that is gone (an old saved view still opens), but a change to many must never reach more than was asked for.
+    if (Object.entries(filter ?? {}).some(([k, v]) => CF_CODE.test(k) && v && !defs.some((d) => d.code === k))) {
+      throw new BadRequestException('One of the filters is on a field that no longer exists. Clear the filters and choose the records again');
+    }
     const q = cleanDealQuery(filter, defs);
     const params: unknown[] = [];
     const r = await this.db.query(`SELECT d.id FROM ${DealsService.FROM} WHERE ${dealWhere(q, params, defs)} LIMIT 5001`, params, ctx);
@@ -459,13 +464,33 @@ export class DealsService {
     if (missing.length) throw new BadRequestException(requiredMessage(missing, stage.rows[0].name));
   }
 
+  /** What a copy takes over from its original, read in one go so that its amount and its product lines agree. */
+  private async copySource(client: PoolClient, id: string) {
+    const d = (await client.query(`SELECT d.id, d.name, d.value, d.currency, d.value_manual, d.visible_to_all, ${dealLinesSql('d')} AS lines FROM deals d WHERE d.id = $1`, [id])).rows[0];
+    if (!d) throw new BadRequestException('The deal to copy does not exist');
+    const lines = d.lines as Record<string, unknown>[];
+    const total = linesTotal(lines);
+    // An amount with no products behind it was always set by hand.
+    const manual: boolean = d.value_manual || (lines.length === 0 && Number(d.value ?? 0) > 0);
+    return {
+      id: d.id as string, name: d.name as string, currency: d.currency as string, visible: d.visible_to_all as boolean, lines, total, manual,
+      value: (manual || !lines.length ? d.value : total) as number | null,
+    };
+  }
+
+  /**
+   * Adds a deal. With `copyOf` it is automation's copy of another deal (CRM-36, CRM-42): the amount, currency, product lines, "amount set by hand"
+   * flag and visibility come from that deal, and the timeline links back to it. All of it is part of the creation, so automation and workflows
+   * hear "created" and never "changed". Only the server passes `copyOf`; a request's body cannot.
+   */
   async createDeal(
     ctx: Ctx,
-    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown>; currency?: string }
+    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown>; currency?: string },
+    copyOf?: string
   ) {
     const name = cleanName(data?.name, 'Deal name');
     if (!data.pipeline_id) throw new BadRequestException('pipeline_id is required');
-    const value = cleanValue(data.value);
+    const typed = cleanValue(data.value);
     const close = cleanDate(data.expected_close_date);
     await requireCan(this.db, ctx, 'deal', 'add');
     await requirePipelineAdd(this.db, ctx, data.pipeline_id);
@@ -485,27 +510,42 @@ export class DealsService {
         if (data.stage_id && !stage) throw new BadRequestException('That stage is not in this pipeline');
         stage = stage ?? { id: null, win_probability: 0 };
         const owner = data.owner_id || ctx.userId || null;
-        // The deal's amount is in this currency's minor units (CRM-42); INR unless another of the company's currencies is chosen.
-        const currency = data.currency ? await CurrenciesService.assertUsable(client, data.currency) : 'INR';
+        const source = copyOf ? await this.copySource(client, copyOf) : null;
+        const value = source ? source.value : typed;
+        // The deal's amount is in this currency's minor units (CRM-42); INR unless another of the company's currencies is chosen. A copy
+        // keeps its original's currency, also one that is switched off for new deals by now.
+        const currency = source ? source.currency : data.currency ? await CurrenciesService.assertUsable(client, data.currency) : 'INR';
         // Custom fields: checked, and those required on every save or at this stage must be filled (ADM-13).
         const customClean = await this.cf.clean(ctx, 'deal', data.custom ?? undefined, { enforce: true, stageKey: stage.id, q: client });
         await this.checkRequired(client, stage.id, { value, expected_close_date: close, contact_id: data.contact_id ?? null, owner_id: owner, custom: customClean.custom }, ctx);
         // The person may give the deal to someone else, so the new row is written company-wide (the add right was checked above).
-        const r = await withCompanyWide(client, () => client.query(
-          `INSERT INTO deals (tenant_id, name, description, pipeline_id, stage_id, value, win_probability, owner_id,
-                              expected_close_date, contact_id, company_id, source, deal_type, status, custom, currency)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open', $14, $15) RETURNING id`,
-          [
-            ctx.tenantId, name, data.description?.trim() || null, data.pipeline_id, stage.id, value,
-            data.win_probability !== undefined ? cleanProbability(data.win_probability) : stage.win_probability ?? 0,
-            owner, close, data.contact_id || null, companyId, data.source?.trim().slice(0, 200) || null,
-            data.deal_type?.trim().slice(0, 50) || null,
-            JSON.stringify(customClean.custom),
-            currency,
-          ]
-        ));
-        await this.log(client, ctx, r.rows[0].id, 'created', null, name);
-        return r.rows[0].id as string;
+        const id = await withCompanyWide(client, async () => {
+          // A copy says itself whether its amount was set by hand; the setting keeps the database from deciding that by the amount.
+          if (source) await client.query(`SELECT set_config('app.products_sync', 'on', true)`);
+          const r = await client.query(
+            `INSERT INTO deals (tenant_id, name, description, pipeline_id, stage_id, value, win_probability, owner_id,
+                                expected_close_date, contact_id, company_id, source, deal_type, status, custom, currency,
+                                products_total_in_paise, products_count, value_manual, visible_to_all)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'open', $14, $15, $16, $17, $18, $19) RETURNING id`,
+            [
+              ctx.tenantId, name, data.description?.trim() || null, data.pipeline_id, stage.id, value,
+              data.win_probability !== undefined ? cleanProbability(data.win_probability) : stage.win_probability ?? 0,
+              owner, close, data.contact_id || null, companyId, data.source?.trim().slice(0, 200) || null,
+              data.deal_type?.trim().slice(0, 50) || null,
+              JSON.stringify(customClean.custom),
+              currency,
+              source?.total ?? 0, source?.lines.length ?? 0, source?.manual ?? false, source?.visible ?? true,
+            ]
+          );
+          if (source) {
+            await client.query(`SELECT set_config('app.products_sync', '', true)`);
+            await copyLinesToDeal(client, ctx, r.rows[0].id, source.lines);
+          }
+          return r.rows[0].id as string;
+        });
+        await this.log(client, ctx, id, 'created', null, name);
+        if (source) await this.log(client, ctx, id, 'copied', source.id, source.name, `Copied by automation from “${source.name.slice(0, 120)}”`);
+        return id;
       }, ctx)
       // What the person just created is shown back to them even if they gave it to someone else.
       .then((id) => asSystem(() => this.getDeal(ctx.tenantId, id)));
@@ -520,14 +560,14 @@ export class DealsService {
   async getTimeline(tenantId: string, dealId: string) {
     const deal = await this.getDeal(tenantId, dealId);
     if (!deal) throw new NotFoundException('Deal not found');
-    const [acts, tasks, invoices] = await Promise.all([
+    const [acts, tasks, invoices, original] = await Promise.all([
       this.db.query(
         `SELECT a.id, a.activity_type, a.old_value, a.new_value, a.body, a.user_id, a.created_at,
                 os.name AS old_stage, ns.name AS new_stage
          FROM deal_activities a
          LEFT JOIN pipeline_stages os ON a.activity_type = 'stage_change' AND os.id::text = a.old_value
          LEFT JOIN pipeline_stages ns ON a.activity_type = 'stage_change' AND ns.id::text = a.new_value
-         WHERE a.deal_id = $1 ORDER BY a.created_at DESC LIMIT 300`,
+         WHERE a.deal_id = $1 ORDER BY a.created_at DESC, a.activity_type = 'created' LIMIT 300`,
         [dealId],
         { tenantId }
       ),
@@ -543,8 +583,15 @@ export class DealsService {
         [dealId],
         { tenantId }
       ),
+      // The deal this one was copied from (CRM-36), for people who may see that one.
+      this.db.query(
+        `SELECT d.id, d.name FROM deal_activities a JOIN deals d ON d.id = CASE WHEN a.activity_type = 'copied' THEN a.old_value::uuid END
+          WHERE a.deal_id = $1 AND a.activity_type = 'copied' LIMIT 1`,
+        [dealId],
+        { tenantId }
+      ),
     ]);
-    return { deal, activities: acts.rows, tasks: tasks.rows, invoices: invoices.rows };
+    return { deal, activities: acts.rows, tasks: tasks.rows, invoices: invoices.rows, copied_from: original.rows[0] ?? null };
   }
 
   async updateDeal(

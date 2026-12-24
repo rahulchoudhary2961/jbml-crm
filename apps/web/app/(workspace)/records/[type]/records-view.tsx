@@ -12,7 +12,8 @@ import { ItemImport } from '@/components/crm/ItemImport';
 import { SavedViewsBar, type ColumnSpec, type SavedView, type ViewState } from '@/components/crm/SavedViews';
 import { stageTone } from '@/components/crm/StageColor';
 import { api, ApiError } from '@/lib/api';
-import { downloadText } from '@/lib/csv';
+import { downloadExport, type ExportFormat } from '@/lib/csv';
+import { ExportMenu } from '@/components/crm/ExportMenu';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { formatDay, rupees } from '@/lib/deals';
 import { refreshRecordTypes, typeEntity, type Item, type RecordType } from '@/lib/record-types';
@@ -182,17 +183,15 @@ export function RecordsView({ typeId }: { typeId: string }) {
         setProblem(err instanceof Error ? err.message : 'Could not change the items');
       }
     });
-  const exportFile = () =>
-    void once(async () => {
-      setProblem('');
-      try {
-        const r = await api<{ filename: string; csv: string; rows: number; matching: number; truncated: boolean }>(`/record-types/${typeId}/export?${qs(filters, custom)}`);
-        downloadText(r.filename, r.csv);
-        if (r.truncated) setNotice(`The file holds the first ${r.rows.toLocaleString('en-IN')} of ${r.matching.toLocaleString('en-IN')} matching items. Narrow the filters to export the rest.`);
-      } catch (err) {
-        setProblem(err instanceof Error ? err.message : 'Could not export');
-      }
-    });
+  const exportFile = async (format: ExportFormat) => {
+    setProblem('');
+    setNotice('');
+    try {
+      setNotice(await downloadExport(`/record-types/${typeId}/export`, qs(filters, custom), format));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Could not export');
+    }
+  };
   const more = (stageId: string) =>
     void once(async () => {
       const col = board?.find((c) => c.stage.id === stageId);
@@ -256,11 +255,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
           ))}
         </div>
         {canImport && <Button onClick={() => setImporting(true)}>Import</Button>}
-        {canExport && (
-          <Button onClick={exportFile} disabled={busy}>
-            Export
-          </Button>
-        )}
+        {canExport && <ExportMenu onExport={exportFile} disabled={list?.total === 0} />}
         {canManage && (
           <Link href="/settings/record-types" className="inline-flex h-9 items-center rounded-md border border-line px-3 text-base hover:bg-surface-subtle">
             Settings

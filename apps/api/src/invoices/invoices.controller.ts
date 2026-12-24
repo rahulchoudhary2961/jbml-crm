@@ -105,9 +105,10 @@ export class InvoicesController {
     return this.invoices.moveToStage({ tenantId: req.tenantId, userId: req.userId }, id, body?.stage_id);
   }
 
+  /** Set the status by name, under the same rules as choosing its stage (CRM-39). */
   @Put(':id/status')
   async updateStatus(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
-    return found(await this.invoices.updateInvoiceStatus(req.tenantId, id, body?.status), 'Invoice');
+    return found(await this.invoices.updateInvoiceStatus(req.tenantId, id, body?.status, req.userId), 'Quote or invoice');
   }
 
   @Post(':id/payments')

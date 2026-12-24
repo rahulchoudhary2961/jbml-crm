@@ -60,7 +60,7 @@ export class RecycleBinService implements OnModuleInit, OnModuleDestroy {
         UNION ALL
         SELECT 'contact', p.id, p.first_name || COALESCE(' ' || p.last_name, ''), COALESCE(p.email, p.phone), p.deleted_at, p.deleted_by FROM contacts p WHERE p.deleted_at IS NOT NULL
         UNION ALL
-        SELECT 'company', c.id, c.name, COALESCE(c.gstin, c.phone), c.deleted_at, c.deleted_by FROM companies c WHERE c.deleted_at IS NOT NULL
+        SELECT 'company', c.id, c.name, COALESCE(c.gstin, c.phone, c.email), c.deleted_at, c.deleted_by FROM companies c WHERE c.deleted_at IS NOT NULL
         UNION ALL
         SELECT 'deal', d.id, d.name, d.status, d.deleted_at, d.deleted_by FROM deals d WHERE d.deleted_at IS NOT NULL
         UNION ALL

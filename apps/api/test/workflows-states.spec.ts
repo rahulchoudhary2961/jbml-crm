@@ -184,6 +184,24 @@ describe('Workflows with states (CRM-46)', () => {
     await expect(svc.create(ctx(boss), { entity: 'deal', name: 'X', start_mode: 'manual', steps: [{ id: 'g', type: 'goto', name: 'On', settings: { state: 'z' } }] })).rejects.toThrow(/only works in a workflow with states/);
   });
 
+  it('a loop works inside a state, and its own blocks are checked and cleaned like any other', async () => {
+    const loop = (steps: unknown[]) => ({ id: 'l', type: 'loop', name: 'Each', settings: { source_entity: 'deal', field: 'source', value: 'fair', steps } });
+    const note = { id: 'n', type: 'set_field', name: 'Note', settings: { fields: { description: 'Seen in {{record.name}}' } } };
+    const ask = { id: 'k', type: 'task', name: 'Ask', settings: { title: 'Ask about {{record.name}}', responsible: [raj] } };
+    const states = (steps: unknown[]) => [state('a', 'Review', { steps: [loop(steps)], buttons: [button('Go', 'z')] }), end('z', 'End', [loop([note])])];
+    await expect(svc.create(ctx(boss), body(states([{ ...note, settings: { fields: { stage_id: 'x' } } }])))).rejects.toThrow('“Review”, “Each”: “Note”: “Stage” cannot be changed by this block');
+    const fair = await deal();
+    await q(`UPDATE deals SET source = 'fair', name = 'Fair' WHERE id = $1`, [fair]);
+    const w = await begin(states([note, ask]));
+    await sweep();
+    const [step] = (await look(w.deal)).steps;
+    expect(step).toMatchObject({ state_name: 'Review', status: 'done', message: 'Ran it on 1 record', rounds: 1 });
+    expect((await svc.rounds(ctx(boss), w.run, step.id)).rounds).toMatchObject([{ id: fair, name: 'Fair', blocks: [{ said: 'Changed Description' }, { said: 'Created the task “Ask about Fair”' }] }]);
+    expect((await q('SELECT description FROM deals WHERE id = $1', [fair]))[0].description).toBe('Seen in Fair');
+    const copy = await svc.import(ctx(boss), JSON.parse(JSON.stringify(await svc.export(ctx(boss), w.id))));
+    expect(copy.states[0].steps[0].settings.steps).toEqual([note, { ...ask, settings: { ...ask.settings, responsible: [] } }]);
+  });
+
   it('exports and imports with its states, and a button for unknown people does not open to everyone', async () => {
     const w = await begin([state('a', 'Review', { steps: [{ id: 'ap', type: 'approval', name: 'Sign', settings: { approvers: [raj] } }], buttons: [button('Go', 'z', [raj]), button('Any', 'z')] }), end('z', 'End')]);
     const copy = await svc.import(ctx(boss), JSON.parse(JSON.stringify(await svc.export(ctx(boss), w.id))));

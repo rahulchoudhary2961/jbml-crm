@@ -120,9 +120,8 @@ export class EmailTemplatesService {
   async fieldList(ctx: Ctx, type?: unknown): Promise<{ fields: MergeField[] }> {
     if (type === undefined || type === null || type === '' || type === 'any') return { fields: COMMON };
     const rt = recordType(type);
-    const common = COMMON.filter((f) => rt === 'company' ? f.key !== 'client_email' : true);
     const custom = (await this.fields.defs(ctx.tenantId, rt)).filter((d) => canSee(d, ctx.userId)).map((d) => ({ key: d.code, label: d.label, group: 'Custom fields' }));
-    return { fields: [...SPECIFIC[rt].filter((f) => f.group !== 'Dates'), ...common, ...SPECIFIC[rt].filter((f) => f.group === 'Dates'), ...custom] };
+    return { fields: [...SPECIFIC[rt].filter((f) => f.group !== 'Dates'), ...COMMON, ...SPECIFIC[rt].filter((f) => f.group === 'Dates'), ...custom] };
   }
 
   /** Up to 8 records of one kind to try a template on, as the person asking sees them (their own reach, not the whole company's). */
@@ -134,7 +133,7 @@ export class EmailTemplatesService {
       lead: `SELECT id, name, COALESCE(phone, email) AS detail FROM leads WHERE $1 = '' OR name ILIKE $2 OR phone ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       deal: `SELECT id, name, status AS detail FROM deals WHERE $1 = '' OR name ILIKE $2 ORDER BY updated_at DESC LIMIT 8`,
       contact: `SELECT id, concat_ws(' ', first_name, last_name) AS name, COALESCE(email, phone) AS detail FROM contacts WHERE $1 = '' OR concat_ws(' ', first_name, last_name) ILIKE $2 OR email ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
-      company: `SELECT id, name, gstin AS detail FROM companies WHERE $1 = '' OR name ILIKE $2 OR gstin ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
+      company: `SELECT id, name, COALESCE(gstin, phone, email) AS detail FROM companies WHERE $1 = '' OR name ILIKE $2 OR gstin ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       quote: `SELECT id, invoice_number AS name, status AS detail FROM invoices WHERE invoice_type = 'quote' AND ($1 = '' OR invoice_number ILIKE $2) ORDER BY created_at DESC LIMIT 8`,
       invoice: `SELECT id, invoice_number AS name, status AS detail FROM invoices WHERE invoice_type <> 'quote' AND ($1 = '' OR invoice_number ILIKE $2) ORDER BY created_at DESC LIMIT 8`,
     };
@@ -283,7 +282,7 @@ export class EmailTemplatesService {
           await client.query(
             `SELECT d.name, d.value, d.owner_id, d.custom, ${created('d')}, to_char(d.expected_close_date, 'YYYY-MM-DD') AS close_day,
                     (SELECT s.name FROM pipeline_stages s WHERE s.id = d.stage_id) AS stage,
-                    c.first_name, c.last_name, c.email AS c_email, COALESCE(c.phone, c.phone_normalized) AS c_phone, co.name AS company_name, co.phone AS co_phone
+                    c.first_name, c.last_name, c.email AS c_email, COALESCE(c.phone, c.phone_normalized) AS c_phone, co.name AS company_name, co.phone AS co_phone, co.email AS co_email
                FROM deals d LEFT JOIN contacts c ON c.id = d.contact_id LEFT JOIN companies co ON co.id = COALESCE(d.company_id, c.company_id)
               WHERE d.id = $1`,
             [id]
@@ -293,7 +292,7 @@ export class EmailTemplatesService {
         const person = fullName(r.first_name, r.last_name);
         Object.assign(v, {
           deal_title: S(r.name), deal_amount: rupeeText(r.value), deal_stage: S(r.stage), deal_close_date: dayText(r.close_day),
-          client_name: person || S(r.company_name), company_name: S(r.company_name), client_email: S(r.c_email), client_phone: S(r.c_phone) || S(r.co_phone),
+          client_name: person || S(r.company_name), company_name: S(r.company_name), client_email: S(r.c_email) || S(r.co_email), client_phone: S(r.c_phone) || S(r.co_phone),
         });
         break;
       }
@@ -310,9 +309,9 @@ export class EmailTemplatesService {
         break;
       }
       case 'company': {
-        r = (await client.query(`SELECT co.name, co.phone, co.website, co.owner_id, co.custom, ${created('co')} FROM companies co WHERE co.id = $1`, [id])).rows[0];
+        r = (await client.query(`SELECT co.name, co.phone, co.email, co.website, co.owner_id, co.custom, ${created('co')} FROM companies co WHERE co.id = $1`, [id])).rows[0];
         if (!r) break;
-        Object.assign(v, { client_name: S(r.name), company_name: S(r.name), client_phone: S(r.phone), company_website: S(r.website) });
+        Object.assign(v, { client_name: S(r.name), company_name: S(r.name), client_email: S(r.email), client_phone: S(r.phone), company_website: S(r.website) });
         break;
       }
       case 'quote':
@@ -320,7 +319,7 @@ export class EmailTemplatesService {
         r = (
           await client.query(
             `SELECT i.invoice_type, i.invoice_number, i.total_in_paise, to_char(i.invoice_date, 'YYYY-MM-DD') AS inv_day, to_char(i.due_date, 'YYYY-MM-DD') AS due_day,
-                    i.owner_id, i.custom, ${created('i')}, c.first_name, c.last_name, c.email AS c_email, COALESCE(c.phone, c.phone_normalized) AS c_phone, co.name AS company_name, co.phone AS co_phone
+                    i.owner_id, i.custom, ${created('i')}, c.first_name, c.last_name, c.email AS c_email, COALESCE(c.phone, c.phone_normalized) AS c_phone, co.name AS company_name, co.phone AS co_phone, co.email AS co_email
                FROM invoices i LEFT JOIN contacts c ON c.id = i.contact_id LEFT JOIN companies co ON co.id = c.company_id
               WHERE i.id = $1`,
             [id]
@@ -334,7 +333,7 @@ export class EmailTemplatesService {
         const person = fullName(r.first_name, r.last_name);
         Object.assign(v, {
           document_number: S(r.invoice_number), document_total: rupeeText(r.total_in_paise), document_date: dayText(r.inv_day), document_due_date: dayText(r.due_day),
-          client_name: person || S(r.company_name), company_name: S(r.company_name), client_email: S(r.c_email), client_phone: S(r.c_phone) || S(r.co_phone),
+          client_name: person || S(r.company_name), company_name: S(r.company_name), client_email: S(r.c_email) || S(r.co_email), client_phone: S(r.c_phone) || S(r.co_phone),
         });
         break;
       }

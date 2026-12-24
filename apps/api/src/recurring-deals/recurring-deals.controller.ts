@@ -45,6 +45,12 @@ export class RecurringDealsController {
     return this.recurring.setPaused(ctx(req), id, false);
   }
 
+  /** Take the products, amount and currency from the schedule's deal again. */
+  @Post(':id/refresh')
+  refresh(@NestRequest() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.recurring.refresh(ctx(req), id);
+  }
+
   @Delete(':id')
   remove(@NestRequest() req: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.recurring.remove(ctx(req), id);

@@ -112,6 +112,30 @@ export async function moveLinesToDeal(client: Q, leadId: string, dealId: string,
   return moved.rowCount;
 }
 
+/** What a product line is made of, apart from its own id, record, place and times: what a copy of a deal and a repeat schedule carry over. */
+export const LINE_COLUMNS = [
+  'product_id', 'name', 'description', 'unit', 'hsn_sac_code', 'quantity', 'unit_price_in_paise', 'discount_percent', 'tax_rate', 'discount_in_paise',
+  'line_total_in_paise', 'tax_in_paise', 'purchase_price_in_paise',
+] as const;
+
+/** A deal's product lines in their order, as one JSON value inside a query on deals: read together with the deal, so its amount and its lines agree. */
+export const dealLinesSql = (deal: string) =>
+  `(SELECT COALESCE(jsonb_agg(to_jsonb(rp) ORDER BY rp.position, rp.created_at, rp.id), '[]'::jsonb) FROM record_products rp WHERE rp.deal_id = ${deal}.id)`;
+
+/** The total with tax of lines read by dealLinesSql. */
+export const linesTotal = (lines: Record<string, unknown>[]) => lines.reduce((sum, l) => sum + Number(l.line_total_in_paise) + Number(l.tax_in_paise), 0);
+
+/** Puts lines read by dealLinesSql on a new deal, in the same order, inside the caller's transaction. The deal row already carries their total and count. */
+export async function copyLinesToDeal(client: Q, ctx: Ctx, dealId: string, lines: Record<string, unknown>[]): Promise<void> {
+  if (!lines.length) return;
+  const cols = LINE_COLUMNS.join(', ');
+  await client.query(
+    `INSERT INTO record_products (tenant_id, deal_id, ${cols}, position)
+     SELECT $1, $2, ${cols}, position FROM jsonb_populate_recordset(NULL::record_products, $3::jsonb)`,
+    [ctx.tenantId, dealId, JSON.stringify(lines.map((l, position) => ({ ...l, position })))]
+  );
+}
+
 /** Products on leads and deals (CRM-09): lines with quantity, discount and tax, a live total, and the table's columns per person. */
 @Injectable()
 export class RecordProductsService {

@@ -79,7 +79,7 @@ export const CATALOG: Record<FieldEntity, Record<string, StdField>> = {
 };
 
 /** A custom field of the company, as the form builder offers it. */
-export type CustomDef = { code: string; label: string; type: string; options: { code: string; label: string }[]; visible_to: string[] | null };
+export type CustomDef = { code: string; label: string; type: string; options: { code: string; label: string }[]; visible_to: string[] | null; required?: boolean };
 const CUSTOM_TYPE: Record<string, FType | null> = {
   text: 'text', address: 'longtext', url: 'url', number: 'number', money: 'money', date: 'date', datetime: 'datetime',
   boolean: 'boolean', list: 'list', multilist: 'multilist', person: null, record: null,

@@ -4,7 +4,8 @@ import { requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The company's CRM settings. Everyone reads them; people with the "CRM settings" right change them. */
-export const CRM_SETTING_DEFAULTS = { repeat_sales: true, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true };
+export const CRM_SETTING_DEFAULTS = { repeat_sales: true, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null };
+const COLUMNS = 'repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days';
 
 @Controller('crm-settings')
 @UseGuards(AuthGuard)
@@ -13,7 +14,7 @@ export class CrmSettingsController {
 
   @Get()
   async get(@NestRequest() req: any) {
-    const r = await this.db.query(`SELECT repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines FROM crm_settings`, [], { tenantId: req.tenantId });
+    const r = await this.db.query(`SELECT ${COLUMNS} FROM crm_settings`, [], { tenantId: req.tenantId });
     return { ...CRM_SETTING_DEFAULTS, ...(r.rows[0] ?? {}) };
   }
 
@@ -29,19 +30,27 @@ export class CrmSettingsController {
     // allow_free_product_lines (CRM-09): may a product line be typed in, or must every line be a catalogue product?
     const free = body?.allow_free_product_lines;
     if (free !== undefined && typeof free !== 'boolean') throw new BadRequestException('allow_free_product_lines must be true or false');
-    if (repeat === undefined && window === undefined && mode === undefined && free === undefined) throw new BadRequestException('Nothing to change');
+    // quote_valid_days (CRM-39): a new quote is valid until its date plus this many days. Null means no date.
+    const valid = body?.quote_valid_days;
+    if (repeat === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined) throw new BadRequestException('Nothing to change');
+    if (valid !== undefined && valid !== null && (!Number.isInteger(valid) || valid < 1 || valid > 365)) {
+      throw new BadRequestException('quote_valid_days must be a whole number of days from 1 to 365, or null for no date');
+    }
     if (mode !== undefined && mode !== 'classic' && mode !== 'simple') throw new BadRequestException('crm_mode must be classic or simple');
     if (repeat !== undefined && typeof repeat !== 'boolean') throw new BadRequestException('repeat_sales must be true or false');
     if (window !== undefined && (!Number.isInteger(window) || window < 1 || window > 1440)) {
       throw new BadRequestException('planned_window_minutes must be a whole number of minutes from 1 to 1440');
     }
     const r = await this.db.query(
-      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines) VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true))
+      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days)
+       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int)
        ON CONFLICT (tenant_id) DO UPDATE SET repeat_sales = COALESCE($2, crm_settings.repeat_sales),
          planned_window_minutes = COALESCE($3, crm_settings.planned_window_minutes), crm_mode = COALESCE($4, crm_settings.crm_mode),
-         allow_free_product_lines = COALESCE($5, crm_settings.allow_free_product_lines), updated_at = now()
-       RETURNING repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines`,
-      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null],
+         allow_free_product_lines = COALESCE($5, crm_settings.allow_free_product_lines),
+         quote_valid_days = CASE WHEN $7::boolean THEN $6::int ELSE crm_settings.quote_valid_days END, updated_at = now()
+       RETURNING ${COLUMNS}`,
+      // The last value says whether the validity was sent at all: sent as null, it is cleared.
+      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined],
       { tenantId: req.tenantId, userId: req.userId }
     );
     return { ...CRM_SETTING_DEFAULTS, ...r.rows[0] };

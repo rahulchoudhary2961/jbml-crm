@@ -112,6 +112,34 @@ describe('Form layouts', () => {
     expect((await layouts.get(A(ajay), 'deal', pipelineA)).layout!.sections[0].title).toBe('Every pipeline');
   });
 
+  it('arranges quotes and invoices, each on its own, and never hides the customer or the date', async () => {
+    const site = await cf.create(A(), { entity: 'quote', label: 'Site', type: 'text' });
+    for (const entity of ['quote', 'invoice'] as const) {
+      const start = await layouts.get(A(), entity);
+      expect(start).toMatchObject({ layout: null, source: 'default' });
+      expect(start.fields).toEqual({ keys: ['contact_id', 'place_of_supply', 'invoice_date', 'due_date', 'notes', 'terms_conditions'], locked: ['contact_id', 'invoice_date'] });
+      const bad = (sections: unknown[], hidden: string[] = []) => layouts.saveStandard(A(), { entity, layout: { sections, hidden } });
+      await expect(bad([sec('a', 'A', ['invoice_date'])], ['contact_id'])).rejects.toThrow(/customer field cannot be hidden: a quote or an invoice says who it is for/);
+      await expect(bad([sec('a', 'A', ['contact_id'])], ['invoice_date'])).rejects.toThrow(/date field cannot be hidden: a quote or an invoice needs its date/);
+      await expect(bad([sec('a', 'A', ['invoice_date'])])).rejects.toThrow(/customer field must be on the form/);
+      await expect(bad([sec('a', 'A', ['contact_id'])])).rejects.toThrow(/date field must be on the form/);
+      await expect(bad([sec('a', 'A', ['contact_id', 'invoice_date', 'first_name'])])).rejects.toThrow(/no longer exists/);
+      await expect(bad([sec('a', 'A', ['contact_id', 'invoice_date', 'line_items'])])).rejects.toThrow(/no longer exists/);
+    }
+    // A quote's own field is a quote's, not an invoice's.
+    const withSite = { sections: [sec('a', 'Who and when', ['invoice_date', 'contact_id']), sec('b', 'Words', [site.code, 'notes'])], hidden: ['terms_conditions', 'place_of_supply'] };
+    await expect(layouts.saveStandard(A(), { entity: 'invoice', layout: withSite })).rejects.toThrow(/no longer exists/);
+    expect((await layouts.saveStandard(A(), { entity: 'quote', layout: withSite })).layout).toMatchObject(withSite);
+    expect((await layouts.get(A(ajay), 'quote'))).toMatchObject({ source: 'standard' });
+    expect((await layouts.get(A(ajay), 'invoice')).source).toBe('default');
+    await layouts.savePersonal(A(ajay), { entity: 'quote', layout: { sections: [sec('a', 'Mine', ['contact_id', 'invoice_date'])], hidden: [] } });
+    expect((await layouts.get(A(ajay), 'quote')).layout!.sections[0].title).toBe('Mine');
+    expect((await layouts.get(A(), 'quote')).layout!.sections[0].title).toBe('Who and when');
+    expect((await layouts.get({ tenantId: tenantB, userId: bea }, 'quote')).source).toBe('default');
+    await expect(layouts.saveStandard(A(), { entity: 'quote', pipeline_id: pipelineA, layout: withSite })).rejects.toThrow(/Only deals/);
+    await cf.remove(A(), site.id);
+  });
+
   it('keeps one company’s layouts and a person’s own from everyone else', async () => {
     expect((await layouts.get({ tenantId: tenantB, userId: bea }, 'lead')).source).toBe('default');
     await expect(

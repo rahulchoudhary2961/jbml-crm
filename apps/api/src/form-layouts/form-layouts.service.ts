@@ -12,14 +12,29 @@ export const FORM_FIELDS = {
     locked: ['first_name'],
   },
   company: {
-    keys: ['name', 'gstin', 'pan', 'company_type', 'industry', 'company_size', 'phone', 'website', 'employee_count', 'billing_address', 'shipping_address'],
+    keys: ['name', 'gstin', 'pan', 'company_type', 'industry', 'company_size', 'phones', 'emails', 'website', 'employee_count', 'billing_address', 'shipping_address'],
     locked: ['name'],
   },
   deal: {
     keys: ['name', 'value', 'win_probability', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'owner', 'description'],
     locked: ['name'],
   },
+  // A quote's and an invoice's own details. Its items and totals are not fields: they stay where they are on the form.
+  quote: {
+    keys: ['contact_id', 'place_of_supply', 'invoice_date', 'due_date', 'notes', 'terms_conditions'],
+    locked: ['contact_id', 'invoice_date'],
+  },
+  invoice: {
+    keys: ['contact_id', 'place_of_supply', 'invoice_date', 'due_date', 'notes', 'terms_conditions'],
+    locked: ['contact_id', 'invoice_date'],
+  },
 } as const;
+/** How a field that always shows is named, and why it must; every other one is the record's name. */
+const LOCKED_TEXT: Record<string, { name: string; why: string }> = {
+  contact_id: { name: 'customer', why: 'a quote or an invoice says who it is for' },
+  invoice_date: { name: 'date', why: 'a quote or an invoice needs its date' },
+};
+const lockedText = (key: string) => LOCKED_TEXT[key] ?? { name: 'name', why: 'a record needs a name' };
 /** The standard fields of an item of a company's own record type (CRM-47); its custom fields are the type's. */
 export const ITEM_FORM_FIELDS = { keys: ['title', 'stage', 'owner', 'amount', 'visible_to_all'], locked: ['title'] } as const;
 export type LayoutEntity = keyof typeof FORM_FIELDS | `type:${string}`;
@@ -34,7 +49,7 @@ const MAX_SECTIONS = 12;
 type Who = { tenantId: string; userId: string };
 
 /**
- * Form layouts (ADM-13): sections, shown and hidden fields, and their order, for leads, deals, contacts and companies.
+ * Form layouts (ADM-13): sections, shown and hidden fields, and their order, for leads, deals, contacts, companies, quotes and invoices.
  * Which one applies: the person's own (when the company allows it), then the deal's pipeline, then the company's standard,
  * then the built-in arrangement.
  */
@@ -43,7 +58,7 @@ export class FormLayoutsService {
   constructor(private db: DatabaseService) {}
 
   private entity(v: unknown): LayoutEntity {
-    if (typeof v !== 'string' || !(v in FORM_FIELDS || TYPE_ENTITY.test(v))) throw new BadRequestException('Choose leads, deals, contacts, companies or a record type');
+    if (typeof v !== 'string' || !(v in FORM_FIELDS || TYPE_ENTITY.test(v))) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes, invoices or a record type');
     return v as LayoutEntity;
   }
   private pipeline(entity: LayoutEntity, v: unknown): string | null {
@@ -63,7 +78,7 @@ export class FormLayoutsService {
     const hiddenKeys = [...new Set(Array.isArray(hidden) ? (hidden as unknown[]) : [])] as string[];
     for (const k of hiddenKeys) {
       if (typeof k !== 'string' || !known.has(k)) throw new BadRequestException('One of the fields no longer exists. Reload and try again');
-      if ((fieldsOf(entity).locked as readonly string[]).includes(k)) throw new BadRequestException('The name field cannot be hidden: a record needs a name');
+      if ((fieldsOf(entity).locked as readonly string[]).includes(k)) throw new BadRequestException(`The ${lockedText(k).name} field cannot be hidden: ${lockedText(k).why}`);
     }
     const placed = new Set<string>();
     const ids = new Set<string>();
@@ -81,7 +96,7 @@ export class FormLayoutsService {
       return { id, title, fields: fields.filter((f) => !placed.has(f) && !hiddenKeys.includes(f) && !!placed.add(f)) };
     });
     // A required field must be somewhere on the form.
-    for (const k of fieldsOf(entity).locked) if (!placed.has(k)) throw new BadRequestException('The name field must be on the form');
+    for (const k of fieldsOf(entity).locked) if (!placed.has(k)) throw new BadRequestException(`The ${lockedText(k).name} field must be on the form`);
     return { sections: out, hidden: hiddenKeys };
   }
 

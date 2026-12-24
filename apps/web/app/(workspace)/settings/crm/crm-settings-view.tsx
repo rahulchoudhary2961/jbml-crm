@@ -16,6 +16,8 @@ interface CrmSettings {
   planned_window_minutes: number;
   /** CRM-38: work with leads (classic), or without them, where every enquiry is a deal with a contact (simple). */
   crm_mode: CrmMode;
+  /** CRM-39: how many days a new quote is valid; null gives it no date. */
+  quote_valid_days: number | null;
 }
 
 /**
@@ -34,6 +36,9 @@ export function CrmSettingsView() {
   const [modeError, setModeError] = useState('');
   const [windowSaved, setWindowSaved] = useState(false);
   const [windowError, setWindowError] = useState('');
+  const [validText, setValidText] = useState('');
+  const [validSaved, setValidSaved] = useState(false);
+  const [validError, setValidError] = useState('');
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [busy, once] = useOnce();
@@ -44,6 +49,7 @@ export function CrmSettingsView() {
         setData(d);
         setRepeat(d.repeat_sales);
         setWindowText(String(d.planned_window_minutes));
+        setValidText(d.quote_valid_days ? String(d.quote_valid_days) : '');
         setMode(d.crm_mode === 'simple' ? 'simple' : 'classic');
         setError(null);
       })
@@ -94,6 +100,21 @@ export function CrmSettingsView() {
     }
   };
 
+  const saveValid = async () => {
+    setValidError('');
+    setValidSaved(false);
+    const days = validText === '' ? null : Number(validText);
+    if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) return setValidError('Enter a whole number of days from 1 to 365, or leave it empty.');
+    try {
+      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { quote_valid_days: days } });
+      setData(d);
+      setValidText(d.quote_valid_days ? String(d.quote_valid_days) : '');
+      setValidSaved(true);
+    } catch (err) {
+      setValidError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div>
@@ -101,7 +122,7 @@ export function CrmSettingsView() {
           ← Settings
         </Link>
         <h1 className="text-3xl font-semibold">CRM settings</h1>
-        <p className="text-base text-ink-500">How the CRM treats clients who come back, and what its counters count.</p>
+        <p className="text-base text-ink-500">How the CRM treats clients who come back, what its counters count, and how long new quotes are valid.</p>
         <Link href="/automation?entity=hours" className="text-sm text-primary hover:underline">
           Working hours and days off
         </Link>
@@ -241,6 +262,48 @@ export function CrmSettingsView() {
           {canEdit && (
             <div>
               <Button variant="primary" disabled={busy || Number(windowText) === data.planned_window_minutes} onClick={() => void once(saveWindow)}>
+                {busy ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+      {data && !error && (
+        <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="valid-title">
+          <h2 id="valid-title" className="text-lg font-semibold">
+            Quotes
+          </h2>
+          <p className="text-base text-ink-500">
+            Every new quote gets a “Valid until” date this many days after its own date. You can still change or clear it on the quote. Leave this empty for no date.
+          </p>
+          <label className="flex max-w-xs flex-col gap-1">
+            <span className="text-sm font-medium text-ink-700">New quotes are valid for (days)</span>
+            <input
+              inputMode="numeric"
+              className="h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle"
+              placeholder="No date"
+              value={validText}
+              disabled={!canEdit}
+              onChange={(e) => {
+                setValidText(e.target.value.replace(/[^0-9]/g, ''));
+                setValidSaved(false);
+              }}
+            />
+          </label>
+          {!canEdit && <p className="text-sm text-ink-500">Only people whose role can change CRM settings can change this. Ask the owner or an admin.</p>}
+          {validError && (
+            <p role="alert" className="text-sm text-danger-text">
+              {validError}
+            </p>
+          )}
+          {validSaved && (
+            <p role="status" className="text-sm text-success-strong">
+              Saved. New quotes follow this from now on. Quotes you already have keep their date.
+            </p>
+          )}
+          {canEdit && (
+            <div>
+              <Button variant="primary" disabled={busy || validText === (data.quote_valid_days ? String(data.quote_valid_days) : '')} onClick={() => void once(saveValid)}>
                 {busy ? 'Saving…' : 'Save'}
               </Button>
             </div>

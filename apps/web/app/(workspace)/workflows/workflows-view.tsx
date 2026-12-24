@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass, confirmAction } from '@/components/ui';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
 import { recordTokens, withChoices } from '@/components/crm/RuleSettings';
+import { RunStory } from '@/components/crm/RunSteps';
 import { api, ApiError } from '@/lib/api';
 import { istTime, type Catalogue as RuleCatalogue, type Condition, type FieldDef } from '@/lib/automation';
-import { ENTITIES, RUN_STATE, recordHref, type Catalogue, type Step, type Workflow, type WorkflowEntity, type WorkflowRun, type WorkflowState } from '@/lib/workflows';
+import { ENTITIES, RUN_STATE, recordHref, type Catalogue, type RunDetail, type Step, type Workflow, type WorkflowEntity, type WorkflowRun, type WorkflowState } from '@/lib/workflows';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { BlockList } from './block-list';
 import { StatesEditor, exampleStates, statesToSave } from './states-editor';
@@ -229,29 +230,80 @@ function RunsPanel({ runs, error, onRetry }: { runs: WorkflowRun[] | null; error
             <th scope="col" className="py-2 pr-4">Workflow</th>
             <th scope="col" className="py-2 pr-4">Record</th>
             <th scope="col" className="py-2 pr-4">Status</th>
-            <th scope="col" className="py-2">Started</th>
+            <th scope="col" className="py-2 pr-4">Started</th>
+            <th scope="col" className="py-2"><span className="sr-only">Details</span></th>
           </tr>
         </thead>
         <tbody>
-          {runs.map((r) => (
-            <tr key={r.id} className="border-b border-line">
-              <td className="py-2 pr-4">{r.workflow_name}</td>
-              <td className="py-2 pr-4">
-                {/* No name: the record was deleted, or is one this person cannot open. */}
-                {r.entity && r.record_id && r.record_name ? <Link href={recordHref(r.entity, r.record_id)} className="text-primary hover:underline">{r.record_name}</Link> : <span className="text-ink-500">Deleted or private</span>}
-                <span className="ml-2 text-sm capitalize text-ink-500">{r.entity}</span>
-              </td>
-              <td className="py-2 pr-4">
-                <StatusChip tone={RUN_STATE[r.status].tone}>{RUN_STATE[r.status].label}</StatusChip>
-                {r.state_name && <span className="ml-2 text-sm text-ink-700">{r.state_name}</span>}
-                {r.stop_reason && <span className="ml-2 text-sm text-ink-500">{r.stop_reason}</span>}
-              </td>
-              <td className="whitespace-nowrap py-2 text-sm text-ink-500">{istTime(r.started_at)}</td>
-            </tr>
-          ))}
+          {runs.map((r) => <RunRow key={r.id} run={r} />)}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** One run, and on request what each of its blocks did. */
+function RunRow({ run: r }: { run: WorkflowRun }) {
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<RunDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = async () => {
+    setError(null);
+    try {
+      setDetail(await api<RunDetail>(`/workflows/runs/${r.id}`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '');
+    }
+  };
+  const toggle = () => {
+    setOpen(!open);
+    // Read again each time: a run under way has moved on since.
+    if (!open) void load();
+  };
+  return (
+    <>
+      <tr className={open ? undefined : 'border-b border-line'}>
+        <td className="py-2 pr-4">{r.workflow_name}</td>
+        <td className="py-2 pr-4">
+          {/* No name: the record was deleted, or is one this person cannot open. */}
+          {r.entity && r.record_id && r.record_name ? <Link href={recordHref(r.entity, r.record_id)} className="text-primary hover:underline">{r.record_name}</Link> : <span className="text-ink-500">Deleted or private</span>}
+          <span className="ml-2 text-sm capitalize text-ink-500">{r.entity}</span>
+        </td>
+        <td className="py-2 pr-4">
+          <StatusChip tone={RUN_STATE[r.status].tone}>{RUN_STATE[r.status].label}</StatusChip>
+          {r.state_name && <span className="ml-2 text-sm text-ink-700">{r.state_name}</span>}
+          {r.waiting_on && <span className="ml-2 text-sm text-ink-700">Waiting on “{r.waiting_on}”</span>}
+          {r.stop_reason && <span className="ml-2 text-sm text-ink-500">{r.stop_reason}</span>}
+        </td>
+        <td className="whitespace-nowrap py-2 pr-4 text-sm text-ink-500">{istTime(r.started_at)}</td>
+        <td className="py-2 text-right">
+          <button type="button" className="whitespace-nowrap text-sm text-primary hover:underline" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} what ${r.workflow_name} did${r.record_name ? ` on ${r.record_name}` : ''}, ${istTime(r.started_at)}`} onClick={toggle}>
+            {open ? 'Hide' : 'What it did'}
+          </button>
+        </td>
+      </tr>
+      {open && (
+        <tr className="border-b border-line">
+          <td colSpan={5} className="pb-3">
+            <div className="rounded-md border border-line bg-surface-subtle p-3">
+              {error !== null ? (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger-text">
+                  We couldn&apos;t load this run. {error}
+                  <Button size="sm" onClick={() => void load()}>Try again</Button>
+                </div>
+              ) : !detail ? (
+                <p role="status" className="text-sm text-ink-500">Loading what it did…</p>
+              ) : (
+                <>
+                  {!detail.seen && <p className="mb-2 text-sm text-ink-500">The record was deleted, or your role does not let you see it, so what the blocks said about it is left out.</p>}
+                  <RunStory runId={r.id} steps={detail.steps} />
+                </>
+              )}
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 
@@ -296,7 +348,9 @@ function WorkflowEditor({
   const variables = [...new Set((kind === 'states' ? states.flatMap((s) => s.steps) : steps).filter((s) => s.type === 'set_variable' && s.settings.key).map((s) => String(s.settings.key)))];
   const tokens = [...recordTokens(fields), { value: '{{actor.name}}', label: 'Who started it: name' }, ...variables.map((k) => ({ value: `{{var.${k}}}`, label: `Variable: ${k}` }))];
 
-  const context = { entity, fieldsOf, tokens, operators: catalogue.operators, people: catalogue.people, rules: catalogue.rules.filter((r) => r.entities.includes(entity)), ruleCatalogue };
+  const context = { entity, fieldsOf, tokens, operators: catalogue.operators, people: catalogue.people, rules: catalogue.rules.filter((r) => r.entities.includes(entity)), ruleCatalogue, loopMax: catalogue.loop_blocks_max };
+  // A field that starts it and is gone (removed, private to someone else, or another company's) stays in the list, to be unticked.
+  const lostStarts = startFields.filter((k) => !fields.some((f) => f.key === k)).map((key) => ({ key, label: 'A removed or private field' }));
   const lacks = !name.trim() ? 'Give the workflow a name to save it.' : kind === 'states' ? (states.length ? '' : 'Add at least one state to save it.') : steps.length ? '' : 'Add at least one block to save it.';
 
   const save = async () => {
@@ -375,7 +429,7 @@ function WorkflowEditor({
         <fieldset className="flex flex-col gap-1">
           <legend className="mb-1 text-sm font-medium text-ink-700">Only when one of these changes (none ticked: any field)</legend>
           <div className="flex max-h-40 flex-wrap gap-x-4 gap-y-2 overflow-y-auto rounded-md border border-line p-2">
-            {fields.map((f) => (
+            {[...lostStarts, ...fields].map((f) => (
               <label key={f.key} className="flex items-center gap-1 text-sm">
                 <input
                   type="checkbox"

@@ -337,6 +337,7 @@ export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', Fiel
     { key: 'website', label: 'Website', type: 'text', editable: true },
     { key: 'industry', label: 'Industry', type: 'text', editable: true },
     { key: 'phone', label: 'Phone', type: 'text', editable: true },
+    { key: 'email', label: 'Email', type: 'text', editable: true },
     { key: 'employee_count', label: 'Employees', type: 'number', editable: true },
   ],
   details: [

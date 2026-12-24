@@ -215,6 +215,104 @@ describe('Reports', () => {
     });
   });
 
+  describe('leads that were added already won or lost, or merged', () => {
+    let eve: string;
+    const M = { from: '2027-03-01', to: '2027-03-31' };
+    const on = (md: string) => `2027-${md}`;
+    const get = (mode: string, q: Record<string, string> = {}) => funnels.funnel(who(ann), { kind: 'leads', mode, ...M, owner_id: eve, ...q });
+    /** Never above 100 %, never NaN: no row can hold more records than the funnel has. */
+    const sound = (f: Funnel) => {
+      for (const n of [...f.stages.map((s) => s.count), f.won.count, f.lost.count, f.direct]) expect(n).toBeLessThanOrEqual(f.total);
+    };
+    const closedAt = (id: string, status: string | null, converted: string | null = null) =>
+      admin.query(`UPDATE leads SET status_updated_at = $2, converted_at = $3 WHERE id = $1`, [id, status, converted]);
+
+    beforeAll(async () => {
+      eve = (await admin.query(`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, [`eve.rep${stamp}@example.com`])).rows[0].id;
+      await admin.query(`INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, 'member')`, [eve, tenant]);
+    });
+    // A lead still in a stage counts in every later period, so each test starts with none of the others' leads.
+    afterEach(async () => {
+      await admin.query(`DELETE FROM leads WHERE owner_id = $1`, [eve]);
+    });
+    afterAll(async () => {
+      await admin.query(`DELETE FROM leads WHERE owner_id = $1`, [eve]);
+      await admin.query('DELETE FROM users WHERE id = $1', [eve]);
+    });
+
+    it('shows nothing, and no share, when there are no leads', async () => {
+      for (const mode of ['classic', 'conversion']) expect(await get(mode)).toMatchObject({ total: 0, direct: 0, won: { count: 0 }, lost: { count: 0 } });
+    });
+
+    it('counts them where they closed, in no open stage, and agrees with the leads list and the report per person', async () => {
+      await lead('Direct won', eve, on('03-02'), 'converted');
+      await lead('Direct lost', eve, on('03-03'), 'unqualified');
+      await lead('Usual', eve, on('03-04'), 'converted', [[on('03-05'), 'new', 'contacted'], [on('03-06'), 'contacted', 'converted']]);
+      for (const mode of ['classic', 'conversion']) {
+        const f = await get(mode);
+        expect(counts(f)).toEqual({ stages: [1, 1, 0], won: 2, lost: 1 });
+        expect(f).toMatchObject({ total: 3, direct: 2 });
+        sound(f);
+        const listed = async (status: string) => (await leads.list({ tenantId: tenant, userId: ann }, { status, owner: eve, ...M } as any)).total;
+        expect([await listed('converted'), await listed('unqualified')]).toEqual([f.won.count, f.lost.count]);
+      }
+      expect((await reports.people(who(ann), { ...M, owner_id: eve })).rows[0]).toMatchObject({ leads_new: 3, leads_converted: 2, leads_lost: 1 });
+    });
+
+    it('a lead added won and later lost counts as won, and one added lost and later won does not count', async () => {
+      await lead('Won then lost', eve, on('03-10'), 'unqualified', [[on('03-12'), 'converted', 'unqualified']]);
+      let f = await get('conversion', { from: on('03-10'), to: on('03-13') });
+      expect(counts(f)).toEqual({ stages: [0, 0, 0], won: 1, lost: 0 });
+      expect(f).toMatchObject({ total: 1, direct: 1 });
+      await lead('Lost then won', eve, on('03-10'), 'converted', [[on('03-12'), 'unqualified', 'converted']]);
+      f = await get('conversion', { from: on('03-10'), to: on('03-13') });
+      expect(counts(f)).toEqual({ stages: [0, 0, 0], won: 1, lost: 0 });
+      // The classic funnel says what happened in the period: both were won and both were lost.
+      const c = await get('classic', { from: on('03-10'), to: on('03-13') });
+      expect([c.won.count, c.lost.count, c.total]).toEqual([2, 2, 2]);
+      sound(c);
+    });
+
+    it('uses the day it was closed, by the day in India', async () => {
+      const id = await lead('Old data', eve, '2026-11-01', 'converted');
+      await closedAt(id, '2027-03-25T12:00:00Z', '2027-03-20T18:40:00Z'); // 00:10 on the 21st in India
+      const won = async (day: string) => (await get('conversion', { from: on(day), to: on(day) })).won.count;
+      expect([await won('03-20'), await won('03-21'), await won('03-25')]).toEqual([0, 1, 0]);
+      await closedAt(id, '2027-03-20T18:20:00Z'); // no conversion time: the last change of status, 23:50 on the 20th
+      expect([await won('03-20'), await won('03-21')]).toEqual([1, 0]);
+      await closedAt(id, null);
+      expect((await get('conversion', { from: '2026-11-01', to: '2026-11-01' })).won.count).toBe(1);
+      // Still open: not counted as closed.
+      await admin.query(`UPDATE leads SET status = 'contacted' WHERE id = $1`, [id]);
+      expect((await get('conversion', { from: '2026-11-01', to: '2026-11-01' })).total).toBe(0);
+    });
+
+    it('a merge does not make the kept lead’s funnel tell the other lead’s story', async () => {
+      const keep = await lead('Keep', eve, '2027-04-02', 'contacted', [['2027-04-03', 'new', 'contacted']]);
+      const gone = await lead('Gone', eve, '2027-04-01', 'unqualified', [['2027-04-02', 'new', 'qualified'], ['2027-04-05', 'qualified', 'unqualified']]);
+      const A = { from: '2027-04-01', to: '2027-04-30' };
+      expect((await get('classic', A)).lost.count).toBe(1);
+      await as(ann, () => leads.merge({ tenantId: tenant, userId: ann }, { keep_id: keep, merge_ids: [gone] }));
+      const f = await get('classic', A);
+      expect(counts(f)).toEqual({ stages: [1, 1, 0], won: 0, lost: 0 });
+      expect((await get('conversion', A)).total).toBe(0);
+      expect((await reports.people(who(ann), { ...A, owner_id: eve })).rows[0]).toMatchObject({ leads_new: 1, leads_lost: 0 });
+      const { rows } = await admin.query(`SELECT DISTINCT merged_from FROM lead_activities WHERE lead_id = $1 AND merged_from IS NOT NULL`, [keep]);
+      expect(rows).toEqual([{ merged_from: gone }]);
+    });
+
+    it('a stage reached with no line in the history still counts', async () => {
+      // Contacted, then Qualified without a line (a merge raised it), then lost.
+      await lead('Raised', eve, '2027-05-02', 'unqualified', [['2027-05-03', 'new', 'contacted'], ['2027-05-06', 'qualified', 'unqualified']]);
+      const A = { from: '2027-05-01', to: '2027-05-31' };
+      for (const mode of ['classic', 'conversion']) expect(counts(await get(mode, A))).toEqual({ stages: [1, 1, 1], won: 0, lost: 1 });
+      // The last change has no line: it is counted when the status last changed.
+      const id = await lead('Quiet', eve, '2027-06-02', 'converted', [['2027-06-03', 'new', 'contacted']]);
+      await closedAt(id, '2027-06-10T06:00:00Z');
+      expect(counts(await get('conversion', { from: '2027-06-10', to: '2027-06-10' }))).toEqual({ stages: [1, 1, 0], won: 1, lost: 0 });
+    });
+  });
+
   describe('funnels built by the real services match the timelines', () => {
     /** Reads one record's timeline (oldest first) and works out, independently of the SQL, which stages it was ever in and how it ended. */
     const replay = (acts: { activity_type: string; old_value: string | null; new_value: string | null; created_at: Date }[], first: string, order: string[], isWon: (c: string) => boolean, isLost: (c: string) => boolean, kind: 'lead' | 'deal') => {

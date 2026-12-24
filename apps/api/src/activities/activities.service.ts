@@ -22,8 +22,8 @@ export const COLORS = ['none', 'red', 'orange', 'green', 'blue'] as const;
 export const MAX_OPEN = 200;
 const MAX_REMINDERS = 5;
 const MAX_REMINDER_MINUTES = 30 * 24 * 60;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const KIND_NAME: Record<string, string> = { call: 'call', meeting: 'meeting', todo: 'to-do', email: 'email' };
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const KIND_NAME: Record<string, string> = { call: 'call', meeting: 'meeting', todo: 'to-do', email: 'email' };
 
 /** A date as people in India read it: 21 Dec 2026, 10:00 (IST). */
 export function istText(d: Date | string): string {
@@ -112,7 +112,7 @@ export class ActivitiesService {
   }
 
   /** Writes a line on the record's own timeline. */
-  private async history(client: PoolClient, ctx: Ctx, type: ParentType, id: string, body: string) {
+  async history(client: PoolClient, ctx: Ctx, type: ParentType, id: string, body: string) {
     if (type !== 'lead' && type !== 'deal') {
       await client.query(`INSERT INTO crm_history (tenant_id, ${PARENTS[type].col}, kind, body, user_id) VALUES ($1, $2, 'activity', $3, $4)`, [ctx.tenantId, id, body.slice(0, 1000), ctx.userId]);
       return;
@@ -140,7 +140,9 @@ export class ActivitiesService {
       a.deadline, a.responsible_id, a.created_by, a.completed_at, a.completed_by, a.color, a.add_to_calendar, a.location, a.video_link,
       a.auto_complete, a.customer_ids, a.invitee_ids, a.postponed_count, a.created_at, a.updated_at,
       COALESCE(u.full_name, u.email) AS responsible_name,
-      COALESCE((SELECT jsonb_agg(r.offset_minutes ORDER BY r.offset_minutes) FROM crm_activity_reminders r WHERE r.activity_id = a.id), '[]'::jsonb) AS reminders
+      COALESCE((SELECT jsonb_agg(r.offset_minutes ORDER BY r.offset_minutes) FROM crm_activity_reminders r WHERE r.activity_id = a.id), '[]'::jsonb) AS reminders,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'size', f.size_bytes, 'type', f.content_type, 'added_by', f.created_by, 'added_at', f.created_at) ORDER BY f.created_at, f.id)
+                  FROM crm_activity_files f WHERE f.activity_id = a.id), '[]'::jsonb) AS files
     FROM crm_activities a LEFT JOIN tenant_members() u ON u.id = a.responsible_id`;
 
   /** One record's activities: open first (incoming, then soonest deadline), then done, newest first. */
@@ -210,8 +212,8 @@ export class ActivitiesService {
     }, ctx);
   }
 
-  /** The activity, its record's type, and a lock on the record under the person's own edit scope. */
-  private async open(client: PoolClient, activityId: unknown) {
+  /** The activity, its record's type, and a lock on both, under the person's own edit scope: only who may change the record gets this far. */
+  async open(client: PoolClient, activityId: unknown) {
     if (typeof activityId !== 'string' || !UUID.test(activityId)) throw new NotFoundException('Activity not found');
     const r = await client.query(`SELECT * FROM crm_activities WHERE id = $1 FOR UPDATE`, [activityId]);
     const a = r.rows[0];

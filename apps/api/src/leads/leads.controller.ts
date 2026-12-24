@@ -85,6 +85,13 @@ export class LeadsController {
     return this.leads.bulk(req.tenantId, body, req.userId);
   }
 
+  /** The leads a long group action will work through, fixed before it starts (CRM-25): the page then sends them in batches and can stop. */
+  @Post('bulk-ids')
+  async bulkIds(@NestRequest() req: any, @Body() body: any) {
+    const ids = await this.leads.resolveIds({ tenantId: req.tenantId, userId: req.userId }, body);
+    return { ids, total: ids.length };
+  }
+
   /** Convert many leads with the same choices; leads that cannot convert are skipped and named. */
   @Post('bulk-convert')
   async bulkConvert(@NestRequest() req: any, @Body() body: any) {

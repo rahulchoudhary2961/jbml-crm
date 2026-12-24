@@ -10,8 +10,8 @@ const TYPE_ENTITY = /^type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 /** What each list may store in a view. Anything else is dropped, so a view can never smuggle data. */
 const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly string[] }> = {
   leads: {
-    filters: ['tab', 'search', 'status', 'source', 'owner', 'from', 'to', 'counter', 'excluded', 'repeat', 'value_min', 'value_max', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'sort', 'dir'],
-    columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign'],
+    filters: ['tab', 'search', 'status', 'source', 'owner', 'from', 'to', 'counter', 'excluded', 'repeat', 'value_min', 'value_max', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'web_form', 'sort', 'dir'],
+    columns: ['phone', 'email', 'company', 'source', 'status', 'owner', 'city', 'value', 'created', 'activity', 'created_by', 'updated_by', 'utm_source', 'utm_medium', 'utm_campaign'],
   },
   deals: {
     filters: ['pipeline_id', 'status', 'search', 'owner', 'stage', 'close_from', 'close_to', 'counter', 'repeat', 'sort', 'dir'],
@@ -23,15 +23,15 @@ const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly s
   },
   companies: {
     filters: ['search', 'owner', 'industry', 'company_type', 'company_size', 'state_code', 'from', 'to', 'sort', 'dir'],
-    columns: ['gstin', 'industry', 'type', 'size', 'state', 'phone', 'people', 'owner', 'created'],
+    columns: ['gstin', 'industry', 'type', 'size', 'state', 'phone', 'email', 'people', 'owner', 'created'],
   },
   quotes: {
     filters: ['search', 'status', 'owner', 'from', 'to', 'sort', 'dir'],
-    columns: ['client', 'total', 'status', 'owner', 'created', 'valid_until'],
+    columns: ['client', 'date', 'valid_until', 'total', 'status', 'owner', 'created'],
   },
   invoices: {
     filters: ['search', 'status', 'payment', 'owner', 'from', 'to', 'sort', 'dir'],
-    columns: ['client', 'total', 'status', 'payment', 'owner', 'created', 'due'],
+    columns: ['client', 'date', 'due', 'total', 'status', 'payment', 'owner', 'created'],
   },
 };
 /** The list of a company's own record type (CRM-47): one spec for every type. */

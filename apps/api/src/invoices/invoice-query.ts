@@ -32,6 +32,7 @@ export const INVOICE_SORTS: Record<string, string> = {
   due: 'i.due_date',
   total: 'i.total_in_paise',
   status: 'i.status',
+  payment: 'i.payment_status',
   created: 'i.created_at',
   owner: 'om.owner_sort',
 };

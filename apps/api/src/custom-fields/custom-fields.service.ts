@@ -56,10 +56,14 @@ export const canSee = (def: Pick<FieldDef, 'visible_to'>, userId?: string) => !d
 
 /** The labels of fields that must be filled at this stage (or on every save) and are not. Fields the person cannot see are not asked for. */
 export function requiredLabels(defs: FieldDef[], custom: Record<string, unknown> | null | undefined, stageKey: string | null | undefined, userId?: string): string[] {
+  return requiredFields(defs, custom, stageKey, userId).map((d) => d.label);
+}
+
+/** The same, as the fields themselves. */
+export function requiredFields(defs: FieldDef[], custom: Record<string, unknown> | null | undefined, stageKey: string | null | undefined, userId?: string): FieldDef[] {
   return defs
     .filter((d) => canSee(d, userId) && (d.required_stages.includes('*') || (!!stageKey && d.required_stages.includes(stageKey))))
-    .filter((d) => isEmpty(custom?.[d.code]) || (d.type === 'boolean' && custom?.[d.code] === undefined))
-    .map((d) => d.label);
+    .filter((d) => isEmpty(custom?.[d.code]) || (d.type === 'boolean' && custom?.[d.code] === undefined));
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -318,12 +322,14 @@ export class CustomFieldsService {
    * Checks what a form or the API sends for the custom fields and returns the record's whole `custom`: the old values with
    * these changes applied. An empty value removes the field. `lenient` also takes the text an Excel import has (labels for
    * choices, 12-Dec-2026 style dates, rupees for money). With `enforce`, fields required on every save (and at `stageKey`) must be filled.
+   * Fields required on every save are asked of people only: an enquiry from a web form, a call or a message (no signed-in person) is never
+   * lost because staff require a field its sender was not asked for. Automation that moves a record to a stage (systemStages) still needs that stage's own required fields. The next person who edits the record's custom fields is asked for it.
    */
   async clean(
     ctx: Who,
     entity: AnyEntity,
     input: unknown,
-    opts: { existing?: Record<string, unknown> | null; lenient?: boolean; enforce?: boolean; stageKey?: string | null; q?: Q; defs?: FieldDef[] } = {}
+    opts: { existing?: Record<string, unknown> | null; lenient?: boolean; enforce?: boolean; stageKey?: string | null; q?: Q; defs?: FieldDef[]; systemStages?: boolean } = {}
   ): Promise<{ custom: Record<string, unknown>; changed: string[] }> {
     const existing = { ...opts.existing };
     const defs = opts.defs ?? (await this.defs(ctx.tenantId, entity, opts.q));
@@ -336,7 +342,7 @@ export class CustomFieldsService {
       for (const [code, raw] of Object.entries(input as Record<string, unknown>)) {
         const def = byCode.get(code);
         if (!def) throw new BadRequestException(`Unknown custom field “${code}”`);
-        if (!canSee(def, ctx.userId)) throw new ForbiddenException(`You cannot change “${def.label}”`);
+        if (!canSee(def, ctx.userId)) throw new ForbiddenException('You cannot change a field that is kept from you');
         const value = await this.coerce(def, raw, !!opts.lenient, q);
         const before = JSON.stringify(existing[code] ?? null);
         if (value === undefined) delete out[code];
@@ -344,8 +350,11 @@ export class CustomFieldsService {
         if (before !== JSON.stringify(out[code] ?? null)) changed.push(def.label);
       }
     }
-    if (opts.enforce) {
-      const missing = requiredLabels(defs, out, opts.stageKey, ctx.userId);
+    if (opts.enforce && (ctx.userId || opts.systemStages)) {
+      // With no person, only the stage's own required fields are checked (automation moving a record); the rest is asked of people only.
+      const missing = requiredFields(defs, out, opts.stageKey, ctx.userId)
+        .filter((d) => ctx.userId || (!!opts.stageKey && d.required_stages.includes(opts.stageKey)))
+        .map((d) => d.label);
       if (missing.length) throw new BadRequestException(`Fill in the ${missing.join(' and ')} first.`);
     }
     return { custom: out, changed };

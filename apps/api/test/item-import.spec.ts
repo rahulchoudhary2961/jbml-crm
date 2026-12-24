@@ -91,7 +91,7 @@ describe('Import of record type items', () => {
   });
 
   it('brings an exported file back in with the same values', async () => {
-    const csv = (await as(ann, () => items.exportCsv(ctx(ann), type.id, { search: 'Plot 7' }))).csv;
+    const csv = (await as(ann, () => items.exportFile(ctx(ann), type.id, { search: 'Plot 7' }))).csv!;
     const [head, line] = csv.replace('\uFEFF', '').trim().split('\r\n').map((l) => [...l.matchAll(/("(?:[^"]|"")*"|[^,]*)(?:,|$)/g)].map((m) => m[1].replace(/^"|"$/g, '')));
     const at_ = (h: string) => line[head.indexOf(h)];
     const custom = Object.fromEntries([tier, tags, fee, on, at, guide, ref].map((f) => [f.code, at_(f.label)]));

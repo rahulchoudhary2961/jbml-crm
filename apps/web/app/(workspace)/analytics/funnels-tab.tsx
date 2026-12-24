@@ -44,7 +44,6 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
 
   const rows = data ? [...data.stages.map((s) => ({ key: s.id, name: s.name, count: s.count, value: s.value_in_paise, tone: 'stage' as const })), { key: 'won', name: 'Closed won', count: data.won.count, value: data.won.value_in_paise, tone: 'won' as const }, { key: 'lost', name: 'Closed lost', count: data.lost.count, value: data.lost.value_in_paise, tone: 'lost' as const }] : [];
   const top = Math.max(1, ...rows.map((r) => r.count));
-  const first = data?.stages[0]?.count ?? 0;
   const empty = data && rows.every((r) => r.count === 0);
   const noun = kind === 'leads' ? 'leads' : 'deals';
 
@@ -98,7 +97,7 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
                 <th scope="col" className="w-40 p-1 text-left font-medium">Stage</th>
                 <th scope="col" className="p-1 text-left font-medium"><span className="sr-only">Bar</span></th>
                 <th scope="col" className="w-20 p-1 text-right font-medium">{noun[0].toUpperCase()}{noun.slice(1)}</th>
-                <th scope="col" className="w-20 p-1 text-right font-medium">{mode === 'conversion' ? 'Of first' : 'Of first'}</th>
+                <th scope="col" className="w-20 p-1 text-right font-medium">Share</th>
                 {kind === 'deals' && <th scope="col" className="w-32 p-1 text-right font-medium">Value</th>}
               </tr>
             </thead>
@@ -112,7 +111,7 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
                     </span>
                   </td>
                   <td className="p-1 text-right font-semibold">{r.count}</td>
-                  <td className="p-1 text-right text-ink-500">{r.tone === 'stage' ? pct(r.count, first) : '–'}</td>
+                  <td className="p-1 text-right text-ink-500">{pct(r.count, data.total)}</td>
                   {kind === 'deals' && <td className="p-1 text-right">{rupees(r.value)}</td>}
                 </tr>
               ))}
@@ -120,8 +119,15 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
           </table>
           <p className="mt-3 text-sm text-ink-500">
             {mode === 'conversion' && data.won.count + data.lost.count > 0 && `Win rate ${pct(data.won.count, data.won.count + data.lost.count)} · `}
-            Closed won and closed lost count records, not stages.
+            {mode === 'conversion'
+              ? `Share is of the ${data.total} ${data.total === 1 ? noun.slice(0, -1) : noun} won or lost in this period.`
+              : `Share is of the ${data.total} ${data.total === 1 ? noun.slice(0, -1) : noun} in this funnel. One can be in several stages, so the shares can add up to more than 100%.`}
           </p>
+          {kind === 'leads' && data.direct > 0 && (
+            <p className="mt-1 text-sm text-ink-500">
+              {data.direct === 1 ? '1 lead was added already won or lost, so it is' : `${data.direct} leads were added already won or lost, so they are`} counted there and in no open stage.
+            </p>
+          )}
         </section>
       )}
     </div>

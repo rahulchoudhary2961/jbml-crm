@@ -61,6 +61,10 @@ export function rowsToObjects<K extends string>(rows: string[][], aliases: Recor
   return { objects, missing };
 }
 
+/** The further phone numbers or emails of an import row: a second column, and the export's "Other …" column, which holds several. */
+export const otherPoints = (...cells: (string | null | undefined)[]): string[] =>
+  cells.flatMap((c) => (c ?? '').split(/[;,\n]/)).map((s) => s.trim()).filter(Boolean);
+
 /** Builds CSV text; Excel opens it with Indian characters intact thanks to the BOM. */
 export function toCsv(header: string[], rows: (string | number | null | undefined)[][]): string {
   const cell = (v: string | number | null | undefined) => {

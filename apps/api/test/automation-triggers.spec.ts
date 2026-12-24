@@ -139,6 +139,16 @@ describe('Automation triggers on real records', () => {
     await docs.publicPdf(link.link_token!);
     await sweep();
     expect(await dealStage(d)).toBe(s3);
+    // The same from the document's own page, where the PDF shown on it is not a second view.
+    const e = await deal();
+    const other = await as(() => docs.save({ tenantId: tenant, userId: mia }, { record_type: 'deal', record_id: e, template_key: 'builtin:proposal' }));
+    const token = (await as(() => docs.setLink({ tenantId: tenant, userId: mia }, other.id, true))).link_token!;
+    await docs.publicPdf(token, true);
+    await sweep();
+    expect(await dealStage(e)).toBe(s1);
+    await docs.publicPage(token);
+    await sweep();
+    expect(await dealStage(e)).toBe(s3);
   });
 
   it('Track feedback form submit (a chosen form)', async () => {

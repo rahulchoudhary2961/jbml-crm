@@ -7,26 +7,31 @@ import { LinkedItems } from '@/components/crm/LinkedItems';
 import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
 import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
-import { formatPhone, plural } from '@/lib/format';
+import { formatPhone } from '@/lib/format';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { downloadExport, downloadText, parseCsv, rowsToObjects, toCsv, waNumber } from '@/lib/csv';
+import { downloadExport, waNumber, type ExportFormat } from '@/lib/csv';
+import { useListNames } from '@/lib/crm-lists';
+import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { activePeople, formatDate, personById, type Person } from '@/lib/tasks';
-import { SavedViewsBar, type SavedView } from '@/components/crm/SavedViews';
+import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView } from '@/components/crm/SavedViews';
+import { CustomFilters } from '@/components/crm/CustomFilters';
+import { ExportMenu } from '@/components/crm/ExportMenu';
 import { CompanySelect } from '@/components/crm/CompanySelect';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
-import { InlineCell } from '@/components/crm/InlineCell';
+import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
+import { ImportContacts } from './import-contacts';
 
 export interface Contact {
   id: string;
@@ -69,7 +74,11 @@ export interface Company {
   website: string | null;
   industry: string | null;
   employee_count: number | null;
+  /** The primary phone and email: the first entry of phones and emails (CRM-28). */
   phone: string | null;
+  email?: string | null;
+  phones?: Point[];
+  emails?: Point[];
   billing_address: string | null;
   shipping_address: string | null;
   contact_count: number;
@@ -86,8 +95,35 @@ const fullName = (c: Contact) => [c.first_name, c.last_name].filter(Boolean).joi
 const initials = (c: Contact) => `${c.first_name[0] ?? ''}${c.last_name?.[0] ?? c.first_name[1] ?? ''}`.toUpperCase();
 
 const PAGE = 50;
-/** The most records one export takes: a page at a time, up to here. */
 type Tab = 'people' | 'companies';
+/** The columns a list can show after the name, in the usual order; custom fields follow (CRM-34). Each one's id is also its sort. */
+const COLUMNS: Record<Tab, ColumnSpec[]> = {
+  people: [
+    { id: 'company', label: 'Company' },
+    { id: 'phone', label: 'Phone' },
+    { id: 'email', label: 'Email' },
+    { id: 'title', label: 'Title' },
+    { id: 'source', label: 'Source' },
+    { id: 'owner', label: 'Owner' },
+    { id: 'created', label: 'Created' },
+  ],
+  companies: [
+    { id: 'gstin', label: 'GSTIN' },
+    { id: 'industry', label: 'Industry' },
+    { id: 'type', label: 'Type' },
+    { id: 'size', label: 'Size' },
+    { id: 'state', label: 'State code' },
+    { id: 'phone', label: 'Phone' },
+    { id: 'email', label: 'Email' },
+    { id: 'people', label: 'People' },
+    { id: 'owner', label: 'Owner' },
+    { id: 'created', label: 'Created' },
+  ],
+};
+const USUAL: Record<Tab, string[]> = { people: ['company', 'phone', 'email', 'title', 'owner'], companies: ['gstin', 'industry', 'phone', 'people', 'owner'] };
+/** Columns the server does not sort by. */
+const UNSORTED = ['gstin'];
+const CUSTOM_CODE = /^cf_[0-9a-f]{10}$/;
 interface PeoplePage {
   contacts: Contact[];
   total: number;
@@ -101,9 +137,9 @@ interface CompanyPage {
 }
 
 /** A column heading that sorts the list by it; click again to reverse. */
-function SortHead({ id, label, sort, dir, onSort }: { id: string; label: string; sort: string; dir: 'asc' | 'desc'; onSort: (id: string) => void }) {
+function SortHead({ id, label, sort, dir, onSort, right }: { id: string; label: string; sort: string; dir: 'asc' | 'desc'; onSort: (id: string) => void; right?: boolean }) {
   return (
-    <th className="p-3 text-left" aria-sort={sort === id ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+    <th className={cn('p-3', right ? 'text-right' : 'text-left')} aria-sort={sort === id ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button type="button" className="font-medium hover:text-ink" onClick={() => onSort(id)}>
         {label}
         {sort === id && <span aria-hidden> {dir === 'asc' ? '▲' : '▼'}</span>}
@@ -126,6 +162,9 @@ export function ContactsView() {
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [query, setQuery] = useState('');
   const [owner, setOwner] = useState('any');
+  const [custom, setCustom] = useState<Record<string, string>>({});
+  const [columnsOf, setColumnsOf] = useState(USUAL);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [sort, setSort] = useState('name');
   const [dir, setDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(0);
@@ -147,6 +186,12 @@ export function ContactsView() {
   const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<{ type: 'person' | 'company'; id?: string; companyId?: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const peopleFields = useCustomFields('contact');
+  const companyFields = useCustomFields('company');
+  const fields = tab === 'people' ? peopleFields : companyFields;
+  const sourceNames = useListNames('source');
+  const typeNames = useListNames('company_type');
+  const sizeNames = useListNames('company_size');
   const openPerson = params.get('open');
   const openCompany = params.get('company');
   useEffect(() => {
@@ -164,27 +209,34 @@ export function ContactsView() {
     const qs = new URLSearchParams();
     if (query.trim()) qs.set('search', query.trim());
     if (owner !== 'any') qs.set('owner', owner);
-    if (!(sort === 'name' && dir === 'asc')) {
+    // A saved view may name a custom field that was deleted since: it neither filters nor sorts.
+    for (const [code, v] of Object.entries(custom)) if (!fields || fields.some((f) => f.code === code)) qs.set(code, v);
+    const sortGone = CUSTOM_CODE.test(sort) && !!fields && !fields.some((f) => f.code === sort && SORTABLE_TYPES.includes(f.type));
+    if (!sortGone && !(sort === 'name' && dir === 'asc')) {
       qs.set('sort', sort);
       qs.set('dir', dir);
     }
     return qs.toString();
-  }, [query, owner, sort, dir]);
+  }, [query, owner, custom, fields, sort, dir]);
 
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    // Only the newest question's answer counts: a slow older one must not replace it.
+    const mine = ++asked.current;
     try {
       // The open tab gets a page; the other only reports how many exist, for the tab's count.
       const [p, o] = await Promise.all([
         api<PeoplePage>(`/contacts/list?${tab === 'people' ? filterQs : ''}&take=${tab === 'people' ? PAGE : 1}&skip=${tab === 'people' ? page * PAGE : 0}`),
         api<CompanyPage>(`/companies/list?${tab === 'companies' ? filterQs : ''}&take=${tab === 'companies' ? PAGE : 1}&skip=${tab === 'companies' ? page * PAGE : 0}`),
       ]);
+      if (mine !== asked.current) return;
       setPdata(p);
       setOdata(o);
       setError(null);
     } catch (err) {
-      setError(err);
+      if (mine === asked.current) setError(err);
     } finally {
-      setLoading(false);
+      if (mine === asked.current) setLoading(false);
     }
   }, [tab, filterQs, page]);
   // Other open tabs say when a contact or company changed (crm-modules.md §3.6).
@@ -221,7 +273,8 @@ export function ContactsView() {
         let person: Contact | null = null;
         if (selected.type === 'person') {
           person = await api<Contact>(`/contacts/${selected.id}`);
-          if (person.company_id) company = await api<Company>(`/companies/${person.company_id}`);
+          // A person can be open to someone whose role does not show their company: then the panel shows the person alone.
+          if (person.company_id) company = await api<Company>(`/companies/${person.company_id}`).catch(() => null);
         } else {
           company = await api<Company>(`/companies/${selected.id}`);
         }
@@ -239,12 +292,25 @@ export function ContactsView() {
     };
   }, [selected, version]);
 
-  const rows = tab === 'people' ? (pdata?.contacts ?? []) : (odata?.companies ?? []);
+  const rows = useMemo<(Contact | Company)[]>(() => (tab === 'people' ? (pdata?.contacts ?? []) : (odata?.companies ?? [])), [tab, pdata, odata]);
   const total = tab === 'people' ? (pdata?.total ?? 0) : (odata?.total ?? 0);
   const allCount = tab === 'people' ? (pdata?.all_count ?? 0) : (odata?.all_count ?? 0);
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const safePage = Math.min(page, pages - 1);
-  const filtersOn = !!query.trim() || owner !== 'any';
+  const filtersOn = !!query.trim() || owner !== 'any' || Object.keys(custom).length > 0;
+  const allColumns: ColumnSpec[] = [...COLUMNS[tab], ...(fields ?? []).map((f) => ({ id: f.code, label: f.label }))];
+  const columns = columnsOf[tab];
+  const shown = shownColumns(columns, allColumns);
+  const linkedKey = (fields ?? []).filter((f) => f.type === 'record' && columns.includes(f.code)).map((f) => f.code).join();
+  useEffect(() => {
+    // The names behind the links to records that the list shows.
+    if (!linkedKey || !fields) return;
+    let live = true;
+    void recordNamesFor(fields.filter((f) => linkedKey.split(',').includes(f.code)), rows).then((n) => live && setNames(n));
+    return () => {
+      live = false;
+    };
+  }, [linkedKey, fields, rows]);
   const ids = rows.map((r) => r.id);
   const pageTicked = ids.filter((id) => ticked.has(id));
   const bulkCount = allMatching ? total : pageTicked.length;
@@ -263,6 +329,7 @@ export function ContactsView() {
     setTicked(new Set());
     setOwner('any');
     setQuery('');
+    setCustom({});
   };
   const sortBy = (key: string) => {
     if (sort === key) setDir(dir === 'asc' ? 'desc' : 'asc');
@@ -275,12 +342,16 @@ export function ContactsView() {
   const resetFilters = () => {
     setQuery('');
     setOwner('any');
+    setCustom({});
     setPage(0);
   };
   const applyView = (v: SavedView | null) => {
     const f = v?.filters ?? {};
     setQuery(f.search ?? '');
     setOwner(f.owner ?? 'any');
+    setCustom(Object.fromEntries(Object.entries(f).filter(([k, val]) => CUSTOM_CODE.test(k) && val)));
+    // A view saved before these lists had columns to choose holds none: it opens with the usual ones.
+    setColumnsOf((c) => ({ ...c, [tab]: v?.columns.length ? v.columns : USUAL[tab] }));
     setSort(f.sort || 'name');
     setDir(f.dir === 'desc' ? 'desc' : 'asc');
     setPage(0);
@@ -339,10 +410,10 @@ export function ContactsView() {
     }
   };
 
-  const exportCsv = async () => {
+  const exportList = async (format: ExportFormat) => {
     // The server makes the file: this list's filters, only what you may see, records marked "do not include in export" left out.
     try {
-      const note = await downloadExport(tab === 'people' ? 'contacts' : 'companies', filterQs);
+      const note = await downloadExport(tab === 'people' ? 'contacts' : 'companies', filterQs, format);
       if (note) setNotice({ ok: true, text: note });
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not export' });
@@ -383,6 +454,117 @@ export function ContactsView() {
     else setOdata((d) => (d ? { ...d, companies: d.companies.map((c) => (c.id === id ? { ...c, owner_id: (owner as string) ?? null } : c)) } : d));
   };
 
+  /** A dropdown's names, with the value a record has now even when the list no longer holds it. */
+  const choices = (list: string[], now: string | null | undefined) => [...(now && !list.includes(now) ? [now] : []), ...list].map((n) => ({ value: n, label: n }));
+  /** Amounts and numbers stand on the right, heading and cell alike. */
+  const onRight = (id: string) => ['money', 'number'].includes(fields?.find((f) => f.code === id)?.type ?? '');
+  const heading = (c: ColumnSpec) => {
+    const f = fields?.find((x) => x.code === c.id);
+    if (UNSORTED.includes(c.id) || (f && !SORTABLE_TYPES.includes(f.type))) return <th key={c.id} className="p-3 text-left">{c.label}</th>;
+    return <SortHead key={c.id} id={c.id} label={c.label} sort={sort} dir={dir} onSort={sortBy} right={onRight(c.id)} />;
+  };
+  const customCell = (id: string, r: Contact | Company, who: string, editable: boolean, save: (id: string, body: Record<string, unknown>) => Promise<void>) => {
+    const f = fields?.find((x) => x.code === id);
+    if (!f) return <td key={id} className="p-3" />;
+    const text = formatCustomValue(f, r.custom?.[id], { people: team, names }) || '—';
+    const inline = customInline(f, r.custom?.[id]);
+    return (
+      <td key={id} className={cn('max-w-64 p-3 text-ink-700', onRight(id) && 'text-right')}>
+        {inline ? <InlineCell display={text} raw={inline.raw} kind={inline.kind} options={inline.options} canEdit={editable} label={`${f.label} of ${who}`} onSave={(v) => save(r.id, { custom: { [id]: inline.send(v) } })} /> : text}
+      </td>
+    );
+  };
+  /** One cell of the people list, by its column. */
+  const personCell = (id: string, p: Contact): ReactNode => {
+    const editable = !!p.can_edit && canEditPeople;
+    switch (id) {
+      case 'company':
+        return <td key={id} className="p-3 text-ink-700">{p.company_name ?? '—'}</td>;
+      case 'phone':
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ? <a href={`tel:${p.phone_normalized}`} className="hover:underline">{formatPhone(p.phone_normalized)}</a> : '—'}</td>;
+      case 'email':
+        return <td key={id} className="p-3 text-ink-700">{p.email ? <a href={`mailto:${p.email}`} className="hover:underline">{p.email}</a> : '—'}</td>;
+      case 'title':
+        return (
+          <td key={id} className="p-3 text-ink-700">
+            <InlineCell label="Title" display={p.title ?? '—'} raw={p.title} canEdit={editable} onSave={(v) => savePerson(p.id, { title: v })} />
+          </td>
+        );
+      case 'source':
+        return (
+          <td key={id} className="p-3 text-ink-700">
+            <InlineCell label="Source" kind="select" options={choices(sourceNames, p.source)} display={p.source ?? '—'} raw={p.source} canEdit={editable} onSave={(v) => savePerson(p.id, { source: v })} />
+          </td>
+        );
+      case 'owner':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-ink-700">
+            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerCell(p.owner_id)} raw={p.owner_id} canEdit={editable} onSave={(v) => handOver('contacts', p.id, v)} />
+          </td>
+        );
+      case 'created':
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{formatDate(p.created_at)}</td>;
+      default:
+        return customCell(id, p, fullName(p), editable, savePerson);
+    }
+  };
+  /** One cell of the company list, by its column. */
+  const companyCell = (id: string, c: Company): ReactNode => {
+    const editable = !!c.can_edit && canEditCompanies;
+    switch (id) {
+      case 'gstin':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 font-mono text-xs text-ink-700">
+            <InlineCell label="GSTIN" display={c.gstin ?? '—'} raw={c.gstin} canEdit={editable} onSave={(v) => saveCompany(c.id, { gstin: v })} />
+          </td>
+        );
+      case 'industry':
+        return (
+          <td key={id} className="p-3 text-ink-700">
+            <InlineCell label="Industry" display={c.industry ?? '—'} raw={c.industry} canEdit={editable} onSave={(v) => saveCompany(c.id, { industry: v })} />
+          </td>
+        );
+      case 'type':
+        return (
+          <td key={id} className="p-3 text-ink-700">
+            <InlineCell label="Type" kind="select" options={choices(typeNames, c.company_type)} display={c.company_type ?? '—'} raw={c.company_type} canEdit={editable} onSave={(v) => saveCompany(c.id, { company_type: v })} />
+          </td>
+        );
+      case 'size':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-ink-700">
+            <InlineCell label="Size" kind="select" options={choices(sizeNames, c.company_size)} display={c.company_size ?? '—'} raw={c.company_size} canEdit={editable} onSave={(v) => saveCompany(c.id, { company_size: v })} />
+          </td>
+        );
+      case 'state':
+        return <td key={id} className="p-3 text-ink-700">{c.state_code ?? '—'}</td>;
+      case 'phone':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-ink-700">
+            <InlineCell label="Phone" kind="tel" display={c.phone ? formatPhone(c.phone) : '—'} raw={c.phone} canEdit={editable} onSave={(v) => saveCompany(c.id, { phone: v })} />
+          </td>
+        );
+      case 'email':
+        return (
+          <td key={id} className="p-3 text-ink-700">
+            <InlineCell label="Email" kind="email" display={c.email ? <a href={`mailto:${c.email}`} className="hover:underline">{c.email}</a> : '—'} raw={c.email} canEdit={editable} onSave={(v) => saveCompany(c.id, { email: v })} />
+          </td>
+        );
+      case 'people':
+        return <td key={id} className="p-3 text-ink-700">{c.contact_count}</td>;
+      case 'owner':
+        return (
+          <td key={id} className="whitespace-nowrap p-3 text-ink-700">
+            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerCell(c.owner_id)} raw={c.owner_id} canEdit={editable} onSave={(v) => handOver('companies', c.id, v)} />
+          </td>
+        );
+      case 'created':
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{formatDate(c.created_at)}</td>;
+      default:
+        return customCell(id, c, c.name, editable, saveCompany);
+    }
+  };
+
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -394,11 +576,7 @@ export function ContactsView() {
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
-          {can(access, tab === 'people' ? 'contact' : 'company', 'export') && (
-            <Button onClick={() => void exportCsv()} disabled={total === 0}>
-              Export
-            </Button>
-          )}
+          {can(access, tab === 'people' ? 'contact' : 'company', 'export') && <ExportMenu onExport={exportList} disabled={total === 0} />}
           {can(access, 'company', 'add') && <Button onClick={() => setEditing({ type: 'company' })}>New company</Button>}
           {can(access, 'contact', 'add') && (
             <Button variant="primary" onClick={() => setEditing({ type: 'person' })}>
@@ -432,13 +610,13 @@ export function ContactsView() {
         <SavedViewsBar
           key={tab}
           entity={tab === 'people' ? 'contacts' : 'companies'}
-          current={{ filters: { search: query, owner, sort: sort === 'name' && dir === 'asc' ? '' : sort, dir: sort === 'name' && dir === 'asc' ? '' : dir }, columns: [], layout: 'list' }}
-          columns={[]}
-          noColumns
+          current={{ filters: { search: query, owner, sort: sort === 'name' && dir === 'asc' ? '' : sort, dir: sort === 'name' && dir === 'asc' ? '' : dir, ...custom }, columns, layout: 'list' }}
+          columns={allColumns}
+          defaultColumns={USUAL[tab]}
           onApply={applyView}
-          onColumns={() => undefined}
+          onColumns={(c) => setColumnsOf((all) => ({ ...all, [tab]: c }))}
         />
-        <input type="search" aria-label="Search" placeholder={tab === 'people' ? 'Search name, phone, email, company' : 'Search company, GSTIN, industry'} value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} className={cn(fieldBase, 'w-80')} />
+        <input type="search" aria-label="Search" placeholder={tab === 'people' ? 'Search name, phone, email, company' : 'Search name, GSTIN, phone, email'} value={query} onChange={(e) => { setQuery(e.target.value); setPage(0); }} className={cn(fieldBase, 'w-80')} />
         <select aria-label="Owner" className={cn(fieldBase, 'w-48')} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(0); }}>
           <option value="any">Owner: anyone</option>
           <option value="none">No owner</option>
@@ -448,6 +626,7 @@ export function ContactsView() {
             </option>
           ))}
         </select>
+        <CustomFilters key={`custom-${tab}`} fields={fields ?? []} value={custom} onChange={(v) => { setCustom(v); setPage(0); }} />
         {filtersOn && <Button onClick={resetFilters}>Clear filters</Button>}
       </div>
 
@@ -510,10 +689,12 @@ export function ContactsView() {
           title={tab === 'people' ? 'No contacts yet' : 'No companies yet'}
           action={
             <span className="flex gap-2">
-              <Button variant="primary" onClick={() => setEditing({ type: tab === 'people' ? 'person' : 'company' })}>
-                {tab === 'people' ? 'New contact' : 'New company'}
-              </Button>
-              <Button onClick={() => setImportOpen(true)}>Import a sheet</Button>
+              {can(access, tab === 'people' ? 'contact' : 'company', 'add') && (
+                <Button variant="primary" onClick={() => setEditing({ type: tab === 'people' ? 'person' : 'company' })}>
+                  {tab === 'people' ? 'New contact' : 'New company'}
+                </Button>
+              )}
+              {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import a sheet</Button>}
             </span>
           }
         >
@@ -521,7 +702,7 @@ export function ContactsView() {
         </StateBox>
       ) : total === 0 ? (
         <StateBox title="Nothing matches" action={<Button onClick={resetFilters}>Clear filters</Button>}>
-          Try a different search.
+          Try a different search or fewer filters.
         </StateBox>
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
@@ -538,25 +719,8 @@ export function ContactsView() {
                         onChange={(e) => setTicked(e.target.checked ? new Set(ids) : new Set())}
                       />
                     </th>
-                    {tab === 'people' ? (
-                      <>
-                        <SortHead id="name" label="Name" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="company" label="Company" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="phone" label="Phone" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="email" label="Email" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="title" label="Title" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
-                      </>
-                    ) : (
-                      <>
-                        <SortHead id="name" label="Company" sort={sort} dir={dir} onSort={sortBy} />
-                        <th className="p-3 text-left">GSTIN</th>
-                        <SortHead id="industry" label="Industry" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="phone" label="Phone" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="people" label="People" sort={sort} dir={dir} onSort={sortBy} />
-                        <SortHead id="owner" label="Owner" sort={sort} dir={dir} onSort={sortBy} />
-                      </>
-                    )}
+                    <SortHead id="name" label={tab === 'people' ? 'Name' : 'Company'} sort={sort} dir={dir} onSort={sortBy} />
+                    {shown.map(heading)}
                     <th scope="col" className="w-10 p-3">
                       <span className="sr-only">Actions</span>
                     </th>
@@ -575,15 +739,7 @@ export function ContactsView() {
                               <span className="font-medium text-ink hover:underline">{fullName(p)}</span>
                             </button>
                           </td>
-                          <td className="p-3 text-ink-700">{p.company_name ?? '—'}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">{p.phone_normalized ? <a href={`tel:${p.phone_normalized}`} className="hover:underline">{formatPhone(p.phone_normalized)}</a> : '—'}</td>
-                          <td className="p-3 text-ink-700">{p.email ? <a href={`mailto:${p.email}`} className="hover:underline">{p.email}</a> : '—'}</td>
-                          <td className="p-3 text-ink-700">
-                            <InlineCell label="Title" display={p.title ?? '—'} raw={p.title} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => savePerson(p.id, { title: v })} />
-                          </td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">
-                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerCell(p.owner_id)} raw={p.owner_id} canEdit={!!p.can_edit && canEditPeople} onSave={(v) => handOver('contacts', p.id, v)} />
-                          </td>
+                          {shown.map((c) => personCell(c.id, p))}
                           <td className="p-1">
                             <RowMenu
                               name={fullName(p)}
@@ -605,19 +761,7 @@ export function ContactsView() {
                               {c.name}
                             </button>
                           </td>
-                          <td className="whitespace-nowrap p-3 font-mono text-xs text-ink-700">
-                            <InlineCell label="GSTIN" display={c.gstin ?? '—'} raw={c.gstin} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { gstin: v })} />
-                          </td>
-                          <td className="p-3 text-ink-700">
-                            <InlineCell label="Industry" display={c.industry ?? '—'} raw={c.industry} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { industry: v })} />
-                          </td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">
-                            <InlineCell label="Phone" kind="tel" display={c.phone ? formatPhone(c.phone) : '—'} raw={c.phone} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => saveCompany(c.id, { phone: v })} />
-                          </td>
-                          <td className="p-3 text-ink-700">{c.contact_count}</td>
-                          <td className="whitespace-nowrap p-3 text-ink-700">
-                            <InlineCell label="Owner" kind="select" options={ownerOptions} display={ownerCell(c.owner_id)} raw={c.owner_id} canEdit={!!c.can_edit && canEditCompanies} onSave={(v) => handOver('companies', c.id, v)} />
-                          </td>
+                          {shown.map((col) => companyCell(col.id, c))}
                           <td className="p-1">
                             <RowMenu
                               name={c.name}
@@ -707,13 +851,7 @@ export function ContactsView() {
         />
       )}
       {importOpen && (
-        <ImportContacts
-          onClose={() => setImportOpen(false)}
-          onDone={(msg) => {
-            setImportOpen(false);
-            changed(msg);
-          }}
-        />
+        <ImportContacts onClose={() => setImportOpen(false)} onAdded={changed} />
       )}
     </div>
   );
@@ -743,6 +881,8 @@ function DetailPanel({
   const router = useRouter();
   const access = useAccess();
   const [busy, setBusy] = useState(false);
+  const mayEdit = can(access, person ? 'contact' : 'company', 'edit');
+  const email = person ? person.email : company?.email;
   const wa = waNumber(person?.phone ?? person?.phone_normalized ?? company?.phone);
 
   const creatingDeal = useRef(false);
@@ -798,21 +938,22 @@ function DetailPanel({
             </a>
           </>
         )}
-        {person?.email && (
-          <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm font-medium hover:bg-surface-subtle" href={`mailto:${person.email}`}>
+        {email && (
+          <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm font-medium hover:bg-surface-subtle" href={`mailto:${email}`}>
             Email
           </a>
         )}
-        <Button size="sm" onClick={() => onEdit(person ? 'person' : 'company', (person ?? company)!.id)}>
-          Edit
-        </Button>
+        {mayEdit && (
+          <Button size="sm" onClick={() => onEdit(person ? 'person' : 'company', (person ?? company)!.id)}>
+            Edit
+          </Button>
+        )}
       </div>
       <dl className="flex flex-col gap-2 text-sm">
-        {person?.email && <Item label="Email" value={person.email} />}
-        {(person?.phone || person?.phone_normalized) && <Item label="Phone" value={formatPhone((person.phone || person.phone_normalized)!)} />}
+        <Points kind="email" list={person ? pointsOf(person.emails, person.email) : pointsOf(company?.emails, company?.email)} />
+        <Points kind="phone" list={person ? pointsOf(person.phones, person.phone || person.phone_normalized) : pointsOf(company?.phones, company?.phone)} />
         {company?.gstin && <Item label="GSTIN" value={company.gstin} mono />}
         {company?.pan && <Item label="PAN" value={company.pan} mono />}
-        {company?.phone && !person && <Item label="Phone" value={formatPhone(company.phone)} />}
         {company?.website && <Item label="Website" value={company.website} />}
         {(person?.billing_address || company?.billing_address) && <Item label="Billing address" value={(person?.billing_address || company?.billing_address)!} />}
         {(person?.shipping_address || company?.shipping_address) && <Item label="Shipping address" value={(person?.shipping_address || company?.shipping_address)!} />}
@@ -834,9 +975,11 @@ function DetailPanel({
               ))}
             </ul>
           )}
-          <Button size="sm" className="mt-2" onClick={() => onAddPerson(company.id)}>
-            + Add person
-          </Button>
+          {can(access, 'contact', 'add') && (
+            <Button size="sm" className="mt-2" onClick={() => onAddPerson(company.id)}>
+              + Add person
+            </Button>
+          )}
           {person && (
             <button type="button" className="mt-2 block text-sm text-primary hover:underline" onClick={() => onSelect('company', company.id)}>
               Open {company.name}
@@ -878,10 +1021,32 @@ function DetailPanel({
           </Link>
         </div>
       )}
-      <button type="button" onClick={() => void del()} className="self-start text-sm text-danger-text hover:underline">
-        Delete {person ? 'contact' : 'company'}
-      </button>
+      {can(access, person ? 'contact' : 'company', 'delete') && (
+        <button type="button" onClick={() => void del()} className="self-start text-sm text-danger-text hover:underline">
+          Delete {person ? 'contact' : 'company'}
+        </button>
+      )}
     </aside>
+  );
+}
+
+const POINT_KIND: Record<Point['type'], string> = { work: 'Work', mobile: 'Mobile', home: 'Home', other: 'Other' };
+
+/** Every phone or email of a record with what kind it is, the primary one first (CRM-28). */
+function Points({ kind, list }: { kind: 'phone' | 'email'; list: Point[] }) {
+  if (!list.length) return null;
+  return (
+    <div>
+      <dt className="text-xs text-ink-500">{kind === 'phone' ? 'Phone' : 'Email'}</dt>
+      {list.map((p, i) => (
+        <dd key={i} className="break-words text-ink">
+          <a className="hover:underline" href={kind === 'phone' ? `tel:${p.value.replace(/[^\d+]/g, '')}` : `mailto:${p.value}`}>
+            {kind === 'phone' ? formatPhone(p.value) : p.value}
+          </a>
+          <span className="text-xs text-ink-500"> {POINT_KIND[p.type] ?? 'Other'}</span>
+        </dd>
+      ))}
+    </div>
   );
 }
 
@@ -932,18 +1097,22 @@ function ContactForm({
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   // One save at a time: a double click must not create two records.
   const [, once] = useOnce();
-  const [dups, setDups] = useState<Contact[] | null>(null);
+  // What was found for the numbers and emails last checked; changing them checks again.
+  const [dups, setDups] = useState<{ for: string; seen: Contact[]; hidden: HiddenMatch[] } | null>(null);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       // New people: show who already has this phone or email before adding another.
       const phones = cleanPointList(f.phones).map((p) => p.value);
       const emails = cleanPointList(f.emails).map((p) => p.value);
-      if (!contact && dups === null && (phones.length || emails.length)) {
-        // Every phone and email counts, not only the first (CRM-28).
-        const q = new URLSearchParams({ phones: phones.join(','), emails: emails.join(',') });
-        const found = (await api<{ duplicates: Contact[] }>(`/contacts/check-duplicates?${q}`)).duplicates;
-        if (found.length) return setDups(found);
+      // Every phone and email counts, not only the first (CRM-28).
+      const q = new URLSearchParams({ phones: phones.join(','), emails: emails.join(',') }).toString();
+      if (!contact && dups?.for !== q && (phones.length || emails.length)) {
+        const found = await api<{ duplicates: Contact[]; hidden?: HiddenMatch[] }>(`/contacts/check-duplicates?${q}`);
+        const next = { for: q, seen: found.duplicates, hidden: found.hidden ?? [] };
+        setDups(next);
+        setError('');
+        if (next.seen.length || next.hidden.length) return;
       }
       const body = { ...f, phones: cleanPointList(f.phones), emails: cleanPointList(f.emails), custom: f.custom, company_id: f.company_id || null };
       const saved = contact
@@ -1000,13 +1169,13 @@ function ContactForm({
           <input type="checkbox" checked={f.include_in_export} onChange={(e) => setF({ ...f, include_in_export: e.target.checked })} />
           Include in exports
         </label>
-        {dups && dups.length > 0 && (
-          <DuplicateWarning what="person" items={dups.map((d) => ({ id: d.id, label: fullName(d), detail: [d.phone ?? d.phone_normalized, d.email, d.company_name].filter(Boolean).join(' · '), href: `/contacts?open=${d.id}` }))} />
+        {dups && (
+          <DuplicateWarning what="person" by="phone or email" hidden={dups.hidden} items={dups.seen.map((d) => ({ id: d.id, label: fullName(d), detail: [d.phone ?? d.phone_normalized, d.email, d.company_name].filter(Boolean).join(' · '), href: `/contacts?open=${d.id}` }))} />
         )}
         {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
         <div className="flex justify-end md:col-span-2">
           <Button type="submit" variant="primary">
-            {dups?.length ? 'Save anyway' : 'Save'}
+            {dups && dups.seen.length + dups.hidden.length > 0 ? 'Save anyway' : 'Save'}
           </Button>
         </div>
       </form>
@@ -1022,7 +1191,8 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
     industry: company?.industry ?? '',
     company_type: company?.company_type ?? '',
     company_size: company?.company_size ?? '',
-    phone: company?.phone ?? '',
+    phones: pointsOf(company?.phones, company?.phone) as Point[],
+    emails: pointsOf(company?.emails, company?.email) as Point[],
     website: company?.website ?? '',
     employee_count: company?.employee_count?.toString() ?? '',
     billing_address: company?.billing_address ?? '',
@@ -1034,17 +1204,23 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   // One save at a time: a double click must not create two records.
   const [, once] = useOnce();
-  const [dups, setDups] = useState<Company[] | null>(null);
+  // What was found for the details last checked; changing them checks again.
+  const [dups, setDups] = useState<{ for: string; seen: Company[]; hidden: HiddenMatch[] } | null>(null);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      // New companies: the same GSTIN or name is probably the same business.
-      if (!company && dups === null) {
-        const q = new URLSearchParams({ name: f.name.trim(), gstin: f.gstin.trim() });
-        const found = (await api<{ duplicates: Company[] }>(`/companies/check-duplicates?${q}`)).duplicates;
-        if (found.length) return setDups(found);
+      const phones = cleanPointList(f.phones);
+      const emails = cleanPointList(f.emails);
+      // New companies: the same GSTIN, name, phone or email is probably the same business.
+      const q = new URLSearchParams({ name: f.name.trim(), gstin: f.gstin.trim(), phones: phones.map((p) => p.value).join(','), emails: emails.map((p) => p.value).join(',') }).toString();
+      if (!company && dups?.for !== q) {
+        const found = await api<{ duplicates: Company[]; hidden?: HiddenMatch[] }>(`/companies/check-duplicates?${q}`);
+        const next = { for: q, seen: found.duplicates, hidden: found.hidden ?? [] };
+        setDups(next);
+        setError('');
+        if (next.seen.length || next.hidden.length) return;
       }
-      const body = { ...f, employee_count: f.employee_count ? Number(f.employee_count) : null, pan: f.gstin ? undefined : f.pan, custom: f.custom };
+      const body = { ...f, phones, emails, employee_count: f.employee_count ? Number(f.employee_count) : null, pan: f.gstin ? undefined : f.pan, custom: f.custom };
       const saved = company
         ? await api<Company>(`/companies/${company.id}`, { method: 'PUT', body })
         : await api<Company>('/companies', { method: 'POST', body });
@@ -1069,7 +1245,8 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
               company_type: { node: <Labeled label="Company type"><ListSelect list="company_type" value={f.company_type} onChange={(v) => setF({ ...f, company_type: v })} empty="Not set" className="w-full" /></Labeled> },
               industry: { node: <Labeled label="Industry"><ListSelect list="industry" value={f.industry} onChange={(v) => setF({ ...f, industry: v })} empty="Not set" className="w-full" /></Labeled> },
               company_size: { node: <Labeled label="Company size"><ListSelect list="company_size" value={f.company_size} onChange={(v) => setF({ ...f, company_size: v })} empty="Not set" className="w-full" /></Labeled> },
-              phone: { node: <Labeled label="Phone"><input className={fieldClass} value={f.phone} onChange={set('phone')} /></Labeled> },
+              phones: { node: <PointsField kind="phone" value={f.phones} onChange={(phones) => setF({ ...f, phones })} /> },
+              emails: { node: <PointsField kind="email" value={f.emails} onChange={(emails) => setF({ ...f, emails })} /> },
               website: { node: <Labeled label="Website"><input className={fieldClass} value={f.website} onChange={set('website')} /></Labeled> },
               employee_count: { node: <Labeled label="Employees"><input inputMode="numeric" className={fieldClass} value={f.employee_count} onChange={set('employee_count')} /></Labeled> },
               billing_address: { wide: true, node: <Labeled label="Billing address"><textarea className="min-h-16 rounded-md border border-line bg-surface px-3 py-2 text-base" value={f.billing_address} onChange={set('billing_address')} /></Labeled> },
@@ -1081,13 +1258,13 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
           <input type="checkbox" checked={f.include_in_export} onChange={(e) => setF({ ...f, include_in_export: e.target.checked })} />
           Include in exports
         </label>
-        {dups && dups.length > 0 && (
-          <DuplicateWarning what="company" items={dups.map((d) => ({ id: d.id, label: d.name, detail: d.gstin ?? '', href: `/contacts?company=${d.id}` }))} />
+        {dups && (
+          <DuplicateWarning what="company" by="name, GSTIN, phone or email" hidden={dups.hidden} items={dups.seen.map((d) => ({ id: d.id, label: d.name, detail: [d.gstin, d.phone, d.email].filter(Boolean).join(' · '), href: `/contacts?company=${d.id}` }))} />
         )}
         {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
         <div className="flex justify-end md:col-span-2">
           <Button type="submit" variant="primary">
-            {dups?.length ? 'Save anyway' : 'Save'}
+            {dups && dups.seen.length + dups.hidden.length > 0 ? 'Save anyway' : 'Save'}
           </Button>
         </div>
       </form>
@@ -1095,8 +1272,15 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
   );
 }
 
+/** A record outside the person's role that matches: they learn that it exists and who has it, and nothing on it. */
+interface HiddenMatch {
+  id: string;
+  owner_name: string | null;
+}
+
 /** Shown before saving a new record that looks like one already in the CRM. */
-function DuplicateWarning({ what, items }: { what: string; items: { id: string; label: string; detail: string; href: string }[] }) {
+function DuplicateWarning({ what, by, items, hidden }: { what: string; by: string; items: { id: string; label: string; detail: string; href: string }[]; hidden: HiddenMatch[] }) {
+  if (!items.length && !hidden.length) return null;
   return (
     <div role="alert" className="rounded-md border border-warning-line bg-warning-faint p-3 text-sm md:col-span-2">
       <p className="font-medium text-warning-strong">This {what} may already be in your CRM:</p>
@@ -1109,8 +1293,13 @@ function DuplicateWarning({ what, items }: { what: string; items: { id: string; 
             {i.detail && <span className="text-ink-500"> · {i.detail}</span>}
           </li>
         ))}
+        {hidden.map((h) => (
+          <li key={h.id}>
+            A {what} with this {by} exists, {h.owner_name ? `owned by ${h.owner_name}` : 'without an owner'}. Your role does not show it.
+          </li>
+        ))}
       </ul>
-      <p className="text-ink-500">Open the existing one, or save to add a new {what} anyway.</p>
+      <p className="text-ink-500">{items.length ? 'Open the existing one' : hidden.some((h) => h.owner_name) ? 'Ask the owner first' : 'Ask an admin first'}, or save to add a new {what} anyway.</p>
     </div>
   );
 }
@@ -1227,59 +1416,5 @@ function Related({ kind, id }: { kind: 'contacts' | 'companies'; id: string }) {
         </Link>
       )}
     </div>
-  );
-}
-
-function ImportContacts({ onClose, onDone }: { onClose: () => void; onDone: (msg: string) => void }) {
-  const [rows, setRows] = useState<Record<string, string>[] | null>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const read = async (file: File) => {
-    setError('');
-    // Whatever goes wrong below, the file chosen before this one must not stay ready to import.
-    setRows(null);
-    if (/\.xlsx?$/i.test(file.name)) return setError('Please save the sheet as CSV first: in Excel choose File → Save As → CSV UTF-8.');
-    const { objects, missing } = rowsToObjects(parseCsv(await file.text()), {
-      name: ['name', 'full name', 'contact name'],
-      first_name: ['first name', 'firstname'],
-      last_name: ['last name', 'lastname', 'surname'],
-      company: ['company', 'company name', 'organisation', 'organization', 'firm'],
-      title: ['title', 'job title', 'designation'],
-      phone: ['phone', 'mobile', 'phone number', 'mobile number', 'whatsapp'],
-      email: ['email', 'email address', 'e-mail'],
-    });
-    if (missing.includes('name') && missing.includes('first_name')) return setError('The first row needs a "Name" or "First name" column.');
-    if (!objects.length) return setError('The file has headings but no rows under them.');
-    setRows(objects);
-  };
-  const upload = async () => {
-    setBusy(true);
-    try {
-      const r = await api<{ created: number; companies_created: number; errors: { row: number; message: string }[] }>('/contacts/import', { method: 'POST', body: { rows } });
-      onDone(
-        `${plural(r.created, 'contact')} imported${r.companies_created ? `, ${r.companies_created === 1 ? '1 new company' : `${r.companies_created} new companies`}` : ''}.${r.errors.length ? ` ${plural(r.errors.length, 'row')} skipped: ${r.errors.slice(0, 3).map((e) => `row ${e.row} ${e.message}`).join('; ')}.` : ''}`,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Import failed');
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal title="Import contacts" onClose={onClose}>
-      <p className="text-base text-ink-700">Columns: Name (or First name and Last name), Company, Title, Phone, Email. Save the sheet as CSV. Companies are matched by name or created.</p>
-      <div>
-        <Button size="sm" onClick={() => downloadText('contacts-template.csv', toCsv(['First name', 'Last name', 'Company', 'Title', 'Phone', 'Email'], [['Ravi', 'Gupta', 'Gupta Traders', 'Owner', '98765 01234', 'ravi@gupta.in']]))}>
-          Download template
-        </Button>
-      </div>
-      <input type="file" accept=".csv,text/csv,.xlsx,.xls" aria-label="Choose a CSV file" onClick={(e) => { e.currentTarget.value = ''; }} onChange={(e) => e.target.files?.[0] && void read(e.target.files[0])} />
-      {rows && <p className="text-base">{plural(rows.length, 'row')} ready.</p>}
-      {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
-      <div className="flex justify-end">
-        <Button variant="primary" disabled={!rows || busy} onClick={() => void upload()}>
-          {busy ? 'Importing…' : rows ? `Import ${plural(rows.length, 'contact')}` : 'Import contacts'}
-        </Button>
-      </div>
-    </Modal>
   );
 }

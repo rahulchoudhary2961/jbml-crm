@@ -33,6 +33,8 @@ export type LeadQuery = {
   utm_campaign?: string;
   utm_content?: string;
   utm_term?: string;
+  /** A web form the lead came from, or that added an enquiry to it: a form's id, or yes for any form (CRM-01, CRM-03). */
+  web_form?: string;
   sort?: string;
   /** A column of the Activities view (CRM-33): overdue, today, this_week, next_week, later or none. */
   bucket?: string;
@@ -71,6 +73,11 @@ const SORTS: Record<string, string> = {
   value: VALUE_INR,
   created: 'l.created_at',
   updated: 'l.updated_at',
+  // The newest thing that happened on the lead (migration 128 says what counts).
+  activity: 'l.last_activity_at',
+  utm_source: 'lower(l.utm_source)',
+  utm_medium: 'lower(l.utm_medium)',
+  utm_campaign: 'lower(l.utm_campaign)',
   // The Activities view lists each column by the earliest deadline first.
   next: 'l.todo_deadlines[1]',
 };
@@ -134,7 +141,7 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   const sort = sortGiven ?? 'created';
   const sortField = CF_CODE.test(sort) ? defs.find((d) => d.code === sort) : undefined;
   if (!SORTS[sort] && !(sortField && CF_SORTABLE.includes(sortField.type))) throw new BadRequestException(`sort must be one of: ${Object.keys(SORTS).join(', ')}`);
-  const dir = text(q?.dir, 'dir') ?? (sort === 'created' || sort === 'updated' || sort === 'value' ? 'desc' : 'asc');
+  const dir = text(q?.dir, 'dir') ?? (sort === 'created' || sort === 'updated' || sort === 'activity' || sort === 'value' ? 'desc' : 'asc');
   if (dir !== 'asc' && dir !== 'desc') throw new BadRequestException('dir must be asc or desc');
   const from = text(q?.from, 'from');
   const to = text(q?.to, 'to');
@@ -152,6 +159,8 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
   if (excluded && excluded !== 'only' && excluded !== 'hide') throw new BadRequestException('excluded must be only or hide');
   const repeat = text(q?.repeat, 'repeat');
   if (repeat && repeat !== 'yes' && repeat !== 'no') throw new BadRequestException('repeat must be yes or no');
+  const webForm = text(q?.web_form, 'web_form', 40);
+  if (webForm && webForm !== 'yes' && !UUID.test(webForm)) throw new BadRequestException('web_form must be a form, or yes for any form');
   const paise = (v: unknown, name: string) => {
     const t = text(v, name);
     if (t && !/^[0-9]{1,15}$/.test(t)) throw new BadRequestException(`${name} must be an amount in paise`);
@@ -177,6 +186,7 @@ export function cleanQuery(q: Record<string, unknown> | undefined, defs: FieldDe
     utm_campaign: text(q?.utm_campaign, 'utm_campaign', 200),
     utm_content: text(q?.utm_content, 'utm_content', 200),
     utm_term: text(q?.utm_term, 'utm_term', 200),
+    web_form: webForm,
     bucket,
     cal_field: calField,
     cal_from: calFrom,
@@ -240,6 +250,10 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
   }
   for (const col of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const) {
     if (q[col]) parts.push(`lower(l.${col}) = lower(${p(q[col])})`);
+  }
+  // Every submission counts, not only the one that made the lead. A deleted form's leads are still found under "any form".
+  if (q.web_form) {
+    parts.push(`EXISTS (SELECT 1 FROM form_submissions fs WHERE fs.record_type = 'lead' AND fs.record_id = l.id${q.web_form === 'yes' ? '' : ` AND fs.form_id = ${p(q.web_form)}`})`);
   }
   if (q.status && q.status !== 'any') parts.push(`l.status = ${p(q.status)}`);
   if (q.source && q.source !== 'any') parts.push(`l.source = ${p(q.source)}`);

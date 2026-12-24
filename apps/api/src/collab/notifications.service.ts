@@ -26,6 +26,16 @@ export class NotificationsService {
     else await this.db.query(sql, params, ctx);
   }
 
+  /**
+   * Tells people about one part of a group action that is sent in batches: `run` names the action, and all its parts make one
+   * message whose number grows. In `one` and `many`, {n} stands for the number.
+   */
+  async notifyRun(ctx: Ctx, userIds: (string | null | undefined)[], run: string, n: { type: string; count: number; one: string; many: string; link?: string }) {
+    const to = [...new Set(userIds.filter((u): u is string => !!u && u !== ctx.userId))];
+    if (to.length === 0 || n.count < 1) return;
+    await this.db.query('SELECT crm_notify_run($1::uuid[], $2, $3, $4, $5, $6, $7)', [to, run, n.type, n.count, n.one, n.many, n.link ?? null], ctx);
+  }
+
   async list(ctx: Ctx, take = 30) {
     const [items, unread] = await Promise.all([
       this.db.query(

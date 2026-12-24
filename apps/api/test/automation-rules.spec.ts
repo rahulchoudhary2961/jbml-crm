@@ -6,6 +6,9 @@ import { PgJobQueue } from '../src/automation/queue.js';
 import { RULES } from '../src/automation/catalogue.js';
 import { CurrenciesService } from '../src/currencies/currencies.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
+import { RecordProductsService } from '../src/record-products/record-products.service.js';
+import { DocumentsService } from '../src/documents/documents.service.js';
+import { PostgresFileStorage } from '../src/documents/storage.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /**
@@ -148,6 +151,72 @@ describe('Automation rules on real records', () => {
     expect((await q(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'note'`, [s[0].result.deal_id])).map((r) => r.body)).toContain('Old note');
   });
 
+  it('A copied deal has the products, currency, amount and visibility of its original, a link back to it, and was "created", never "changed"', async () => {
+    const asPerson = <T>(userId: string, fn: () => Promise<T>) => requestWho.run({ tenantId: tenant, userId }, fn);
+    const rp = new RecordProductsService(db);
+    const lines = (id: string) => q(
+      `SELECT product_id, name, description, unit, hsn_sac_code, quantity, unit_price_in_paise, discount_percent, tax_rate, discount_in_paise, line_total_in_paise, tax_in_paise, purchase_price_in_paise
+         FROM record_products WHERE deal_id = $1 ORDER BY position, created_at, id`, [id]);
+    const money = (id: string) => one(`SELECT value, currency, value_manual, products_count, products_total_in_paise, visible_to_all, owner_id FROM deals WHERE id = $1`, [id]);
+    await asPerson(ann, () => new CurrenciesService(db).create({ tenantId: tenant, userId: ann }, { code: 'AED', rate: '25', rate_date: '2026-01-01' }));
+    await q('UPDATE products SET purchase_price_in_paise = 27000 WHERE id = $1', [product]);
+    /** A deal of Mia's in dirhams with two products, and either their total as its amount or an amount typed over it. */
+    const source = async (name: string, stage: string, typed?: number) => {
+      const id = (await one(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, currency, visible_to_all) VALUES ($1, $2, $3, $4, $5, 'AED', false) RETURNING id`, [tenant, name, p1, stage, mia])).id as string;
+      await asPerson(mia, () => rp.addLine({ tenantId: tenant, userId: mia }, 'deals', id, { product_id: product, quantity: 2, discount_percent: 5 }));
+      const r = await asPerson(mia, () => rp.addLine({ tenantId: tenant, userId: mia }, 'deals', id, { name: 'Courier', unit_price_in_paise: 1999, tax_rate: 18 }));
+      await asPerson(mia, () => rp.reorder({ tenantId: tenant, userId: mia }, 'deals', id, r.lines.map((l: { id: string }) => l.id).reverse()));
+      if (typed !== undefined) await q('UPDATE deals SET value = $2 WHERE id = $1', [id, typed]);
+      return { id, total: r.totals.total };
+    };
+    // A workflow and a trigger wait for changes of deals: the copies must not set them off.
+    await q(`INSERT INTO workflow_definitions (tenant_id, entity, name, start_mode) VALUES ($1, 'deal', 'On change', 'change')`, [tenant]);
+    await q(`INSERT INTO automation_rules (tenant_id, entity, pipeline_id, stage, kind, type, name) VALUES ($1, 'deal', $2, $3, 'trigger', 'field_changed', 'T')`, [tenant, p2, t2]);
+    const said = async (id: string) => (await q(`SELECT DISTINCT payload->>'event' AS event FROM crm_jobs WHERE payload->>'record_id' = $1 ORDER BY 1`, [id])).map((r) => r.event);
+    const link = (id: string) => q(`SELECT old_value, new_value, body, user_id FROM deal_activities WHERE deal_id = $1 AND activity_type = 'copied'`, [id]);
+
+    // The rule, giving the copy to a colleague: Mia, who sees only her own deals, still gives it all its products.
+    await rule('deal', 'copy_deal', { pipeline_id: p2, owner: raj, copy_timeline: true });
+    const a = await source('Export order', s1);
+    await q(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, body, user_id) VALUES ($1, $2, 'note', 'Call them back', $3)`, [tenant, a.id, ann]);
+    const c1 = (await ran(a.id))[0].result.deal_id as string;
+    expect(await money(c1)).toEqual({ value: a.total, currency: 'AED', value_manual: false, products_count: 2, products_total_in_paise: a.total, visible_to_all: false, owner_id: raj });
+    expect(await lines(c1)).toEqual(await lines(a.id));
+    expect((await lines(c1)).map((l) => [l.name, l.quantity])).toEqual([['Courier', '1.00'], ['Saree box', '2.00']]);
+    expect(await said(c1)).toEqual(['entered']);
+    expect(await link(c1)).toEqual([{ old_value: a.id, new_value: 'Export order', body: 'Copied by automation from “Export order”', user_id: mia }]);
+    // The old note came along; it does not make the copy ask for attention.
+    expect((await one('SELECT attention_at FROM deals WHERE id = $1', [c1])).attention_at).toBeNull();
+    // The link back is for those who may open the original. Raj sees his copy, not Mia's deal.
+    const timeline = (userId: string, id: string) => asPerson(userId, () => engine.exec.deals.getTimeline(tenant, id));
+    expect((await timeline(raj, c1)).copied_from).toBeNull();
+    expect((await timeline(ann, c1)).copied_from).toEqual({ id: a.id, name: 'Export order' });
+    expect((await timeline(ann, c1)).activities.map((x: { activity_type: string }) => x.activity_type).slice(0, 2)).toEqual(['copied', 'created']);
+    expect((await timeline(ann, a.id)).copied_from).toBeNull();
+    // A copy of the copy, with its timeline, links to the deal it was made from and to nothing else.
+    await q('UPDATE deals SET pipeline_id = $2, stage_id = $3 WHERE id = $1', [c1, p1, s1]);
+    const c2 = (await ran(c1)).find((x) => x.rule_type === 'copy_deal')!.result.deal_id as string;
+    expect((await link(c2)).map((x) => x.old_value)).toEqual([c1]);
+    expect(await lines(c2)).toEqual(await lines(a.id));
+
+    // The tunnel, with an amount typed by hand, in a currency that is switched off for new deals by now.
+    await q('DELETE FROM automation_rules WHERE tenant_id = $1 AND kind = $2', [tenant, 'rule']);
+    await q('UPDATE crm_currencies SET is_active = false WHERE tenant_id = $1 AND code = $2', [tenant, 'AED']);
+    await rule('deal', 'tunnel', { pipeline_id: p2, mode: 'copy' }, { stage: s2 });
+    const b = await source('Hand priced', s2, 77700);
+    const c3 = (await ran(b.id))[0].result.deal_id as string;
+    expect(await money(c3)).toEqual({ value: 77700, currency: 'AED', value_manual: true, products_count: 2, products_total_in_paise: b.total, visible_to_all: false, owner_id: mia });
+    expect(await lines(c3)).toEqual(await lines(b.id));
+    expect(await said(c3)).toEqual(['entered']);
+    expect((await timeline(mia, c3)).copied_from).toEqual({ id: b.id, name: 'Hand priced' });
+
+    // A deal with neither products nor an amount stays that way.
+    const bare = (await one(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id) VALUES ($1, 'Bare', $2, $3, $4) RETURNING id`, [tenant, p1, s2, mia])).id as string;
+    const c4 = (await ran(bare))[0].result.deal_id as string;
+    expect(await money(c4)).toEqual({ value: null, currency: 'INR', value_manual: false, products_count: 0, products_total_in_paise: 0, visible_to_all: true, owner_id: mia });
+    await q('DELETE FROM workflow_definitions WHERE tenant_id = $1', [tenant]);
+  });
+
   it('Plan activity, Schedule a call, Schedule a meeting', async () => {
     await rule('deal', 'plan_activity', { kind: 'todo', subject: 'Send samples', due_in: { amount: 2, unit: 'days' } });
     await rule('lead', 'schedule_call', { subject: 'First call' });
@@ -182,6 +251,21 @@ describe('Automation rules on real records', () => {
     expect(await one(`SELECT value, source FROM deals WHERE id = $1`, [d])).toEqual({ value: 250000, source: 'Referral' });
     expect((await one(`SELECT notes FROM invoices WHERE id = $1`, [inv])).notes).toBe('Thank you');
     expect((await one(`SELECT user_id FROM deal_activities WHERE deal_id = $1 AND activity_type = 'value_change'`, [d])).user_id).toBe(mia);
+  });
+
+  it('Create using source: a lead that lacks what a new contact must have is not converted, and its Automation tab says why (CRM-05)', async () => {
+    await q(`INSERT INTO custom_fields (tenant_id, entity, code, label, type, options, required_stages) VALUES ($1, 'contact', 'cf_00000000c1', 'Birthday month', 'text', '[]', '{*}')`, [tenant]);
+    try {
+      await rule('lead', 'create_from_source', { make: 'convert', pipeline_id: p1 });
+      const l = await lead({ name: 'Lacks Field' });
+      const before = (await one(`SELECT count(*)::int n FROM contacts WHERE tenant_id = $1`, [tenant])).n;
+      await sweep();
+      expect((await steps(l))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('Birthday month') });
+      expect((await one(`SELECT status FROM leads WHERE id = $1`, [l])).status).toBe('new');
+      expect((await one(`SELECT count(*)::int n FROM contacts WHERE tenant_id = $1`, [tenant])).n).toBe(before);
+    } finally {
+      await q(`DELETE FROM custom_fields WHERE tenant_id = $1 AND code = 'cf_00000000c1'`, [tenant]);
+    }
   });
 
   it('Change observers', async () => {
@@ -355,7 +439,9 @@ describe('Automation rules on real records', () => {
     const d = await one(`SELECT template_key, created_by, pdf_file_id, public_token FROM documents WHERE id = $1`, [s[0].result.document_id]);
     expect(d).toMatchObject({ template_key: 'builtin:quotation', created_by: mia });
     expect(d.pdf_file_id).toBeTruthy();
-    expect(s[0].result.public_link).toContain(d.public_token);
+    // The link goes into messages to the client, so it is the page's whole address, and the page opens.
+    expect(s[0].result.public_link).toMatch(new RegExp(`^https?://[^/]+/d/${d.public_token}$`));
+    expect(await new DocumentsService(db, new PostgresFileStorage(db)).publicPage(d.public_token)).toMatchObject({ has_logo: false });
   });
 
   // ---- Custom record types (CRM-47) ----
