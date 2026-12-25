@@ -93,7 +93,7 @@ Built 16 Dec 2026, with tests on the real database and a browser check of each p
 **Not built in phase 1, and where it goes**
 - Custom fields in the public web form: phase 5 (the form editor picks any field).
 - Custom field columns, filters and import for contacts, companies, quotes and invoices, and filters on deals: phase 3 (CRM-34), when those lists become server-side.
-- Layouts on the new-deal dialog and on the quote and invoice editor, and hiding or reordering tabs: the new-deal dialog and the editor are not field grids, and the lead and deal pages have no tabs yet. Fields are moved with buttons, not by dragging.
+- Layouts on the new-deal dialog and the quote and invoice editor, and hiding or reordering tabs and boxes on record pages, were added later (ADM-13; the last on 26 Dec 2026, migration 139). Fields and boxes are moved with buttons, not by dragging.
 - Several phones and emails on companies, and import of extra phone numbers: the company has one phone, and the CSV import has one phone and one email column.
 - Invoices (not quotes) are cancelled, not binned, so numbering stays consecutive. Pipelines, products and tasks are not binned. A merged lead is destroyed on purpose: its history moves to the kept lead.
 - A custom field required on every save is not enforced for leads that arrive through the public web form, because that form cannot show the field yet. The lead must have it the next time someone edits it.
@@ -136,8 +136,8 @@ Built 16 Dec 2026, with tests on the real database, a check over real HTTP reque
 
 **Not built in phase 2, and where it goes**
 - **Department level:** there are no departments yet (ADM-07). When they exist, a level between own and all is added.
-- **Permissions per deal pipeline, and per stage overrides** for leads, deals, quotes and invoices: roles apply to a kind of record everywhere. Planned with CRM-36 (pipelines, more).
-- **Edit as observer, move to stage, own form layout and manage-automation per record:** the role has no switch for these yet. Observers still follow the edit level; the personal layout follows the company setting from phase 1.
+- **Permissions per deal pipeline and per stage** for leads, deals, quotes and invoices: built (pipelines 21 Dec 2026; stages 26 Dec 2026, migrations 137 and 138).
+- **Edit as observer, move to stage, own form layout and manage-automation per kind of record:** built 26 Dec 2026, enforced in the database (migrations 137 and 138). A change history page for people with that right was added with them (ADM-10).
 - **Rights with no feature behind them yet:** see stage totals, sales plan, exceptions and full history are stored on a role but nothing checks them until the stage totals (CRM-32), sales plan and activity log (ADM-10) exist.
 - **Export:** lists are limited to what the person may view, and since CRM-34 the file is made by the server, which refuses it without the export right.
 - **Who owns contacts and companies:** the owner is the person who created the record (existing ones belong to the company owner). There is no screen to change it yet, and "visible to everyone" has no toggle on deals, companies and quotes (it defaults to yes).

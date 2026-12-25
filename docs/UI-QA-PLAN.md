@@ -60,5 +60,15 @@ Design rules: PRD first, then `designs/screens/`, only the tokens in `apps/web/t
 
 - "New invoice" creates a numbered draft at once, so an accidental click uses a number (it stays as cancelled). Decide whether to ask first.
 - "Outstanding" and "Total billed" include draft invoices. The PRD does not define either; decide.
-- In the workflow designer a loop can only hold a notification; other loop bodies work through import.
 - WhatsApp, email, SMS and telephony need provider accounts.
+
+## Pass of 26 Dec 2026
+
+Every workspace and settings screen opened at 1440 px and 390 px in Edge, on a test copy of the database.
+
+| Found | Fix |
+|---|---|
+| Every screen scrolled sideways on a phone | "Ask AI" hidden on phones, search box can shrink, tab rows scroll, company logo upload wraps |
+| Billing failed to hydrate when the signed-in person was already loaded | `useMe` renders as signed out on the first pass, as the server does |
+
+What else was checked, and what was not, is in [PENDING.md](PENDING.md).

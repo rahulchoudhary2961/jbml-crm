@@ -1,6 +1,6 @@
 # CRM coverage: Bitrix24 lead list (`crm-modules.md`) against our CRM
 
-Updated 16 Dec 2026. One row per part of `crm-modules.md`, with where we stand. **Built** means it works in the app and is tested. **Next** is queued, in the order below. **Provider** means it needs an outside service (phone, email, WhatsApp) and is built only up to that boundary. **Roles** waits on roles and permissions (ADM-05). **Skip** is Bitrix plumbing (its page cache, marketplace, old editors) that has no meaning in our stack.
+Updated 16 Dec 2026; role switches, stage permissions, change history and record-page boxes (26 Dec 2026) are tracked in [PENDING.md](PENDING.md) and [CRM-PLAN.md](CRM-PLAN.md). One row per part of `crm-modules.md`, with where we stand. **Built** means it works in the app and is tested. **Next** is queued, in the order below. **Provider** means it needs an outside service (phone, email, WhatsApp) and is built only up to that boundary. **Roles** waits on roles and permissions (ADM-05). **Skip** is Bitrix plumbing (its page cache, marketplace, old editors) that has no meaning in our stack.
 
 The file describes only the Leads page. For Deals, Contacts and Invoices we apply the same list features (server-side lists, sorting, timeline, bulk actions, stages) and do not invent Bitrix behaviour the file does not describe.
 
