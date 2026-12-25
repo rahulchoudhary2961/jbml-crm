@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
 import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
+import { Boxes } from '@/components/crm/Boxes';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Activities } from '@/components/crm/Activities';
 import { ProductLines } from '@/components/crm/ProductLines';
@@ -253,13 +254,19 @@ export function DealPage({ id }: { id: string }) {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="flex flex-col gap-4 lg:col-span-2">
+          <Boxes entity="deal" pipelineId={deal.pipeline_id} boxes={{
+          activities: (
           <section className="rounded-lg border border-line bg-surface p-4">
             <Activities type="deal" id={id} people={people} canEdit={can(access, 'deal', 'edit')} onChanged={() => void load()} />
           </section>
+          ),
+          products: (
           <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4">
             <h2 className="text-md font-semibold">Products</h2>
             <ProductLines key={deal.currency} kind="deals" id={id} version={deal.updated_at} onChanged={() => void load()} />
           </section>
+          ),
+          log: (
           <section className="rounded-lg border border-line bg-surface p-4" aria-label="Log activity">
             <div className="mb-2 flex flex-wrap gap-1">
               {LOG_TYPES.map(([t, label]) => (
@@ -295,7 +302,8 @@ export function DealPage({ id }: { id: string }) {
               </div>
             </form>
           </section>
-
+          ),
+          timeline: (
           <section className="rounded-lg border border-line bg-surface p-4" aria-labelledby="tl-h">
             <h2 id="tl-h" className="mb-2 text-md font-semibold">Timeline</h2>
             <ul className="flex flex-col gap-3">
@@ -311,6 +319,8 @@ export function DealPage({ id }: { id: string }) {
               ))}
             </ul>
           </section>
+          ),
+          }} />
         </div>
 
         <aside className="flex flex-col gap-4">
@@ -417,7 +427,8 @@ export function DealPage({ id }: { id: string }) {
             />
             <Button type="submit" variant="primary">Save</Button>
           </form>
-          {(deal.contact_name || deal.company_name) && (
+          <Boxes entity="deal" pipelineId={deal.pipeline_id} boxes={{
+          contact: (deal.contact_name || deal.company_name) && (
             <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4" aria-label="Contact">
               {deal.contact_id && deal.contact_name && (
                 <Link className="font-medium hover:underline" href={`/contacts?open=${deal.contact_id}`}>{deal.contact_name}</Link>
@@ -433,13 +444,14 @@ export function DealPage({ id }: { id: string }) {
                 {deal.contact_email && <a className="inline-flex h-8 items-center rounded-md border border-line px-2 text-sm hover:bg-surface-subtle" href={`mailto:${deal.contact_email}`}>Email</a>}
               </div>
             </section>
-          )}
-          <CallLog type="deal" id={id} people={people} canCall={deal.status === 'open'} onChanged={() => void load()} />
-          <DocumentsPanel type="deal" id={id} onChanged={() => void load()} />
-          <LinkedItems kind="deal" id={id} />
-          <AutomationPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />
-          <WorkflowPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />
-          <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} refreshKey={deal.updated_at} onChanged={() => void load()} />
+          ),
+          calls: <CallLog type="deal" id={id} people={people} canCall={deal.status === 'open'} onChanged={() => void load()} />,
+          documents: <DocumentsPanel type="deal" id={id} onChanged={() => void load()} />,
+          linked: <LinkedItems kind="deal" id={id} />,
+          automation: <AutomationPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />,
+          workflows: <WorkflowPanel type="deal" id={id} refreshKey={`${deal.stage_id}-${deal.status}-${deal.updated_at}`} />,
+          recurring: <RecurringPanel dealId={id} people={people} canChange={can(access, 'deal', 'add') && can(access, 'deal', 'edit')} refreshKey={deal.updated_at} onChanged={() => void load()} />,
+          }} />
           {data.copied_from && (
             <Link className="self-start text-sm text-primary hover:underline" href={`/deals/${data.copied_from.id}`}>
               Copied from {data.copied_from.name}

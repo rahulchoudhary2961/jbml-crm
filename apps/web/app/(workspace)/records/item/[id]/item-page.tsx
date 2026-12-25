@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { orderBoxes, useFormLayout } from '@/lib/form-layouts';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Modal, Skeleton, Tabs, fieldBase } from '@/components/ui';
@@ -47,6 +48,8 @@ export function ItemPage({ id }: { id: string }) {
   const [dirty, setDirty] = useState(false);
   const [people, setPeople] = useState<Person[]>([]);
   const [tab, setTab] = useState('timeline');
+  // The company's or the person's order of the tabs, without the hidden ones (ADM-13).
+  const boxes = useFormLayout(`boxes:type:${item?.type.id ?? ''}`);
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
   const [deleting, setDeleting] = useState(false);
@@ -140,13 +143,15 @@ export function ItemPage({ id }: { id: string }) {
   }
   const type = item.type;
   const stageIndex = type.stages.findIndex((s) => s.id === item.stage_id);
-  const tabs = [
+  const allTabs = [
     { id: 'timeline', label: 'Timeline' },
     { id: 'activities', label: 'Activities' },
     ...(type.has_products ? [{ id: 'products', label: 'Products', count: item.products_count || undefined }] : []),
     { id: 'automation', label: 'Automation' },
     { id: 'links', label: 'Links', count: item.links.length || undefined },
   ];
+  const tabs = orderBoxes(boxes?.layout, allTabs.map((t) => t.id)).map((id) => allTabs.find((t) => t.id === id)!);
+  const open = tabs.some((t) => t.id === tab) ? tab : tabs[0]?.id;
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
@@ -228,13 +233,13 @@ export function ItemPage({ id }: { id: string }) {
           )}
       </section>
 
-      <Tabs tabs={tabs} value={tab} onChange={setTab} label="Item" idPrefix="item-tab" />
-      <div role="tabpanel" aria-labelledby={`item-tab-${tab}`}>
-        {tab === 'timeline' && <RecordTimeline type="item" id={item.id} canEdit={item.can_edit} refreshKey={String(refreshKey)} />}
-        {tab === 'activities' && <Activities type="item" id={item.id} people={people} canEdit={item.can_edit} onChanged={() => setRefreshKey((k) => k + 1)} />}
-        {tab === 'products' && type.has_products && <ProductLines kind="items" id={item.id} onChanged={() => void load()} />}
-        {tab === 'automation' && <AutomationPanel type="item" id={item.id} groupId={type.id} refreshKey={refreshKey} />}
-        {tab === 'links' && (
+      {open && <Tabs tabs={tabs} value={open} onChange={setTab} label="Item" idPrefix="item-tab" />}
+      <div role="tabpanel" aria-labelledby={`item-tab-${open}`}>
+        {open === 'timeline' && <RecordTimeline type="item" id={item.id} canEdit={item.can_edit} refreshKey={String(refreshKey)} />}
+        {open === 'activities' && <Activities type="item" id={item.id} people={people} canEdit={item.can_edit} onChanged={() => setRefreshKey((k) => k + 1)} />}
+        {open === 'products' && type.has_products && <ProductLines kind="items" id={item.id} onChanged={() => void load()} />}
+        {open === 'automation' && <AutomationPanel type="item" id={item.id} groupId={type.id} refreshKey={refreshKey} />}
+        {open === 'links' && (
           <div className="flex flex-col gap-4">
             <Links item={item} type={type} onChanged={after} />
             <LinkedItems kind="item" id={item.id} title="Linked items of other record types" key={`li-${refreshKey}`} />

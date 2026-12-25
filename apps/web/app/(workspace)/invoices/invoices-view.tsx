@@ -4,6 +4,7 @@ import { can, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Boxes } from '@/components/crm/Boxes';
 import { CustomFieldInputs, useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { ExportMenu } from '@/components/crm/ExportMenu';
@@ -999,11 +1000,13 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
 
       {!hasLayout && fieldsAround('bottom')}
 
-      <DocumentsPanel type={inv.invoice_type} id={inv.id} onChanged={() => setDocTick((n) => n + 1)} />
-      <AutomationPanel type={inv.invoice_type} id={inv.id} refreshKey={`${inv.stage_id}-${inv.status}-${docTick}`} />
-      <WorkflowPanel type={inv.invoice_type} id={inv.id} refreshKey={`${inv.stage_id}-${inv.status}-${docTick}`} />
-      <Activities type="invoice" id={inv.id} canEdit={!locked && mayEdit} />
-      <RecordTimeline type="invoice" id={inv.id} canEdit={mayEdit} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}-${docTick}`} />
+      <Boxes entity={inv.invoice_type} boxes={{
+        documents: <DocumentsPanel type={inv.invoice_type} id={inv.id} onChanged={() => setDocTick((n) => n + 1)} />,
+        automation: <AutomationPanel type={inv.invoice_type} id={inv.id} refreshKey={`${inv.stage_id}-${inv.status}-${docTick}`} />,
+        workflows: <WorkflowPanel type={inv.invoice_type} id={inv.id} refreshKey={`${inv.stage_id}-${inv.status}-${docTick}`} />,
+        activities: <Activities type="invoice" id={inv.id} canEdit={!locked && mayEdit} />,
+        history: <RecordTimeline type="invoice" id={inv.id} canEdit={mayEdit} refreshKey={`${inv.status}-${inv.payment_status}-${inv.paid_amount_in_paise}-${inv.contact_id}-${docTick}`} />,
+      }} />
 
       {error && <p role="alert" className="sticky bottom-0 z-10 rounded-md border border-danger-line bg-danger-faint p-2 text-sm text-danger-strong">{error}</p>}
       <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3">

@@ -8,13 +8,14 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import type { CustomField } from '@/lib/custom-fields';
 import { typeEntity, useRecordTypes } from '@/lib/record-types';
-import { fieldLabels, FORM_ENTITY_LABEL, refreshFormLayouts, type FormEntity, type Layout, type LayoutAnswer, type LayoutSection } from '@/lib/form-layouts';
+import { fieldLabels, FORM_ENTITY_LABEL, refreshFormLayouts, type FormEntity, type RecordKind, type Layout, type LayoutAnswer, type LayoutSection } from '@/lib/form-layouts';
 import { isAdmin, useMe } from '@/lib/session';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
+import { BoxesEditor } from './boxes-editor';
 
 const control = 'h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring';
-const ENTITIES = Object.keys(FORM_ENTITY_LABEL) as FormEntity[];
+const ENTITIES = Object.keys(FORM_ENTITY_LABEL) as RecordKind[];
 const MAX_SECTIONS = 12;
 
 /** What the editor changes: sections of fields, and the hidden ones. Same shape the server saves. */
@@ -36,9 +37,10 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
   const admin = isAdmin(me);
   // The company's own record types (CRM-47) have forms too.
   const recordTypes = useRecordTypes();
-  const kinds: FormEntity[] = [...ENTITIES, ...(recordTypes ?? []).map((t) => typeEntity(t.id))];
-  const kindLabel = (e: FormEntity) => FORM_ENTITY_LABEL[e as keyof typeof FORM_ENTITY_LABEL] ?? recordTypes?.find((t) => typeEntity(t.id) === e)?.name ?? 'Record type';
-  const [entity, setEntity] = useState<FormEntity>((initialEntity as FormEntity | undefined) ?? 'lead');
+  const kinds: RecordKind[] = [...ENTITIES, ...(recordTypes ?? []).map((t) => typeEntity(t.id))];
+  const kindLabel = (e: RecordKind) => FORM_ENTITY_LABEL[e as keyof typeof FORM_ENTITY_LABEL] ?? recordTypes?.find((t) => typeEntity(t.id) === e)?.name ?? 'Record type';
+  const [entity, setEntity] = useState<RecordKind>((initialEntity as RecordKind | undefined) ?? 'lead');
+  const [boxesDirty, setBoxesDirty] = useState(false);
   const [pipelines, setPipelines] = useState<{ id: string; name: string }[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [scope, setScope] = useState<'standard' | 'me'>('standard');
@@ -209,7 +211,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                 type="button"
                 aria-current={e === entity}
                 onClick={async () => {
-                  if (dirty && !(await confirmAction('Discard the changes to this layout?'))) return;
+                  if ((dirty || boxesDirty) && !(await confirmAction('Discard the changes to this layout?'))) return;
                   setEntity(e);
                   setPipelineId('');
                 }}
@@ -229,7 +231,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                     type="button"
                     aria-pressed={scope === s}
                     onClick={async () => {
-                      if (dirty && !(await confirmAction('Discard the changes to this layout?'))) return;
+                      if ((dirty || boxesDirty) && !(await confirmAction('Discard the changes to this layout?'))) return;
                       setScope(s);
                     }}
                     className={cn('h-8 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : '-ml-px rounded-r', scope === s ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
@@ -364,6 +366,8 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
               Save layout
             </Button>
           </div>
+
+          <BoxesEditor key={`${entity}:${pipelineId}:${effectiveScope}`} entity={entity} pipelineId={entity === 'deal' ? pipelineId : ''} scope={effectiveScope} onDirty={setBoxesDirty} />
         </>
       )}
     </div>

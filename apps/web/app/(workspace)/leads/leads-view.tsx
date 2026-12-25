@@ -4,6 +4,7 @@ import { can, hasRight, useAccess } from '@/lib/access';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Boxes } from '@/components/crm/Boxes';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Button, Labeled, Modal, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
@@ -2325,11 +2326,13 @@ function LeadPanel({
         </div>
       </form>
 
-      <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => { setTimelineKey((k) => k + 1); onChanged(); }} />
-      <AutomationPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />
-      <WorkflowPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />
-      <CallLog type="lead" id={lead.id} people={people} canCall={!converted} onChanged={() => setTimelineKey((k) => k + 1)} />
-      <LeadTimeline key={timelineKey} lead={lead} />
+      <Boxes entity="lead" boxes={{
+        activities: <Activities type="lead" id={lead.id} people={people} canEdit={!converted && can(access, 'lead', 'edit')} onChanged={() => { setTimelineKey((k) => k + 1); onChanged(); }} />,
+        automation: <AutomationPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />,
+        workflows: <WorkflowPanel type="lead" id={lead.id} refreshKey={`${lead.status}-${timelineKey}`} />,
+        calls: <CallLog type="lead" id={lead.id} people={people} canCall={!converted} onChanged={() => setTimelineKey((k) => k + 1)} />,
+        history: <LeadTimeline key={timelineKey} lead={lead} />,
+      }} />
 
       {taskOpen && (
         <LeadTaskDialog lead={lead} people={people} me={me} onClose={() => setTaskOpen(false)} onCreated={() => onChanged('Task added. Find it in My tasks.')} />

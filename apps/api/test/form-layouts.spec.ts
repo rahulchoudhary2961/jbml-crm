@@ -150,4 +150,28 @@ describe('Form layouts', () => {
       db.query(`INSERT INTO form_layouts (tenant_id, entity, user_id, layout) VALUES ($1, 'lead', $2, '{}')`, [tenantA, ann], { tenantId: tenantA, userId: ajay })
     ).rejects.toThrow(/row-level security/);
   });
+
+  it('keeps the order and hiding of a record page’s boxes, per pipeline and per person, apart from the fields (ADM-13)', async () => {
+    const boxes = (fields: string[], hidden: string[] = []) => ({ sections: [{ id: 'boxes', title: 'Boxes', fields }], hidden });
+    await layouts.saveStandard(A(), { entity: 'boxes:deal', layout: boxes(['timeline', 'activities'], ['calls']) });
+    const seen = await layouts.get({ tenantId: tenantA, userId: ajay }, 'boxes:deal', pipelineA);
+    expect(seen).toMatchObject({ source: 'standard', layout: { hidden: ['calls'] } });
+    expect(seen.fields.keys).toContain('recurring');
+    await layouts.saveStandard(A(), { entity: 'boxes:deal', pipeline_id: pipelineA, layout: boxes(['activities', 'timeline']) });
+    expect((await layouts.get(A(), 'boxes:deal', pipelineA)).source).toBe('pipeline');
+    // The fields of the deal form are untouched by it.
+    expect((await layouts.get(A(), 'boxes:deal')).layout?.sections[0].fields[0]).toBe('timeline');
+    // Switching personal layouts off for deals switches them off for the deal's boxes too.
+    await layouts.setAllowPersonal(A(), 'deal', false);
+    await expect(layouts.savePersonal({ tenantId: tenantA, userId: ajay }, { entity: 'boxes:deal', layout: boxes(['timeline']) })).rejects.toThrow(/switched off/);
+    await layouts.setAllowPersonal(A(), 'deal', true);
+    await layouts.savePersonal({ tenantId: tenantA, userId: ajay }, { entity: 'boxes:deal', layout: boxes(['products']) });
+    expect((await layouts.get({ tenantId: tenantA, userId: ajay }, 'boxes:deal')).source).toBe('personal');
+    expect((await layouts.get(A(), 'boxes:deal')).source).toBe('standard');
+    // Another company sees none of it, and only known boxes and kinds are taken.
+    expect((await layouts.get({ tenantId: tenantB, userId: bea }, 'boxes:deal')).source).toBe('default');
+    await expect(layouts.saveStandard(A(), { entity: 'boxes:lead', layout: boxes(['recurring']) })).rejects.toThrow(/no longer exists/);
+    await expect(layouts.saveStandard(A(), { entity: 'boxes:nothing', layout: boxes([]) })).rejects.toThrow(/Choose/);
+    await expect(layouts.saveStandard(A(), { entity: 'boxes:constructor', layout: boxes([]) })).rejects.toThrow(/Choose/);
+  });
 });

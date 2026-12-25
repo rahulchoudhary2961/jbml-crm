@@ -37,11 +37,28 @@ const LOCKED_TEXT: Record<string, { name: string; why: string }> = {
 const lockedText = (key: string) => LOCKED_TEXT[key] ?? { name: 'name', why: 'a record needs a name' };
 /** The standard fields of an item of a company's own record type (CRM-47); its custom fields are the type's. */
 export const ITEM_FORM_FIELDS = { keys: ['title', 'stage', 'owner', 'amount', 'visible_to_all'], locked: ['title'] } as const;
-export type LayoutEntity = keyof typeof FORM_FIELDS | `type:${string}`;
+/** The boxes and tabs of each record page that can be hidden and reordered. The record's own details are not one: they always show. */
+export const RECORD_BOXES = {
+  lead: ['activities', 'automation', 'workflows', 'calls', 'history'],
+  deal: ['activities', 'products', 'log', 'timeline', 'contact', 'calls', 'documents', 'linked', 'automation', 'workflows', 'recurring'],
+  contact: ['people', 'activities', 'history', 'related', 'linked', 'workflows'],
+  company: ['people', 'activities', 'history', 'related', 'linked', 'workflows'],
+  quote: ['documents', 'automation', 'workflows', 'activities', 'history'],
+  invoice: ['documents', 'automation', 'workflows', 'activities', 'history'],
+} as const;
+export const ITEM_BOXES = ['timeline', 'activities', 'products', 'automation', 'links'] as const;
+type RecordKind = keyof typeof FORM_FIELDS | `type:${string}`;
+export type LayoutEntity = RecordKind | `boxes:${string}`;
+const BOXES = 'boxes:';
+/** The kind of record a layout is about: 'boxes:deal' is about deals. */
+const kindOf = (entity: LayoutEntity) => (entity.startsWith(BOXES) ? entity.slice(BOXES.length) : entity) as RecordKind;
 const TYPE_ENTITY = /^type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The standard fields a layout of this kind of record can place. */
-export const fieldsOf = (entity: LayoutEntity): { keys: readonly string[]; locked: readonly string[] } =>
-  TYPE_ENTITY.test(entity) ? ITEM_FORM_FIELDS : FORM_FIELDS[entity as keyof typeof FORM_FIELDS];
+export const fieldsOf = (entity: LayoutEntity): { keys: readonly string[]; locked: readonly string[] } => {
+  const kind = kindOf(entity);
+  if (entity !== kind) return { keys: TYPE_ENTITY.test(kind) ? ITEM_BOXES : RECORD_BOXES[kind as keyof typeof RECORD_BOXES], locked: [] };
+  return TYPE_ENTITY.test(kind) ? ITEM_FORM_FIELDS : FORM_FIELDS[kind as keyof typeof FORM_FIELDS];
+};
 export type Layout = { sections: { id: string; title: string; fields: string[] }[]; hidden: string[] };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SECTIONS = 12;
@@ -58,12 +75,13 @@ export class FormLayoutsService {
   constructor(private db: DatabaseService) {}
 
   private entity(v: unknown): LayoutEntity {
-    if (typeof v !== 'string' || !(v in FORM_FIELDS || TYPE_ENTITY.test(v))) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes, invoices or a record type');
+    const kind = typeof v === 'string' ? kindOf(v as LayoutEntity) : '';
+    if (!kind || !(Object.hasOwn(FORM_FIELDS, kind) || TYPE_ENTITY.test(kind))) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes, invoices or a record type');
     return v as LayoutEntity;
   }
   private pipeline(entity: LayoutEntity, v: unknown): string | null {
     if (v === undefined || v === null || v === '') return null;
-    if (entity !== 'deal') throw new BadRequestException('Only deals have a layout per pipeline');
+    if (kindOf(entity) !== 'deal') throw new BadRequestException('Only deals have a layout per pipeline');
     if (typeof v !== 'string' || !UUID.test(v)) throw new BadRequestException('That pipeline does not exist');
     return v;
   }
@@ -112,7 +130,11 @@ export class FormLayoutsService {
       )
     ).rows as { pipeline_id: string | null; user_id: string | null; layout: Layout | null; allow_personal: boolean }[];
     const company = rows.find((r) => !r.user_id && !r.pipeline_id);
-    const allow = company?.allow_personal ?? true;
+    // Whether people arrange their own is one choice for a kind of record: its fields and its boxes alike.
+    const allow =
+      kindOf(entity) === entity
+        ? (company?.allow_personal ?? true)
+        : ((await this.db.query(`SELECT allow_personal FROM form_layouts WHERE entity = $1 AND user_id IS NULL AND pipeline_id IS NULL`, [kindOf(entity)], ctx)).rows[0]?.allow_personal ?? true);
     const mine = (pid: string | null) => rows.find((r) => r.user_id === ctx.userId && r.pipeline_id === pid && r.layout);
     const standard = (pid: string | null) => rows.find((r) => !r.user_id && r.pipeline_id === pid && r.layout);
     // The person's own first (this pipeline's, else any), then the pipeline's, then the company's, then the built-in arrangement.

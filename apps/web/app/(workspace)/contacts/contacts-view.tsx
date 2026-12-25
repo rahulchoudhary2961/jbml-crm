@@ -1,6 +1,7 @@
 'use client';
 
 import { can, useAccess } from '@/lib/access';
+import { Boxes } from '@/components/crm/Boxes';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { Activities } from '@/components/crm/Activities';
 import { LinkedItems } from '@/components/crm/LinkedItems';
@@ -958,7 +959,8 @@ function DetailPanel({
         {(person?.billing_address || company?.billing_address) && <Item label="Billing address" value={(person?.billing_address || company?.billing_address)!} />}
         {(person?.shipping_address || company?.shipping_address) && <Item label="Shipping address" value={(person?.shipping_address || company?.shipping_address)!} />}
       </dl>
-      {company && (
+      <Boxes key={(person ?? company)!.id} entity={person ? 'contact' : 'company'} boxes={{
+      people: company && (
         <div>
           <p className="mb-1 text-sm font-semibold">{person ? `Others at ${company.name}` : 'People'}</p>
           {colleagues.length === 0 ? (
@@ -986,12 +988,13 @@ function DetailPanel({
             </button>
           )}
         </div>
-      )}
-      <Activities key={`a-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} />
-      <RecordTimeline key={`t-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} refreshKey={JSON.stringify(person ?? company)} />
-      <Related key={person ? `p-${person.id}` : `c-${company?.id}`} kind={person ? 'contacts' : 'companies'} id={(person ?? company)!.id} />
-      <LinkedItems key={`li-${(person ?? company)!.id}`} kind={person ? 'contact' : 'company'} id={(person ?? company)!.id} />
-      <WorkflowPanel key={`w-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} refreshKey={JSON.stringify(person ?? company)} />
+      ),
+      activities: <Activities key={`a-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} />,
+      history: <RecordTimeline key={`t-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={can(access, person ? 'contact' : 'company', 'edit')} refreshKey={JSON.stringify(person ?? company)} />,
+      related: <Related key={person ? `p-${person.id}` : `c-${company?.id}`} kind={person ? 'contacts' : 'companies'} id={(person ?? company)!.id} />,
+      linked: <LinkedItems key={`li-${(person ?? company)!.id}`} kind={person ? 'contact' : 'company'} id={(person ?? company)!.id} />,
+      workflows: <WorkflowPanel key={`w-${(person ?? company)!.id}`} type={person ? 'contact' : 'company'} id={(person ?? company)!.id} refreshKey={JSON.stringify(person ?? company)} />,
+      }} />
       {company && !person && (
         <div className="flex flex-col gap-2 border-t border-line pt-3">
           <Link

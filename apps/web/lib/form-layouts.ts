@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 
 /** A kind of record, or a company's own record type as 'type:<id>' (CRM-47). */
-export type FormEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | `type:${string}`;
+export type RecordKind = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | `type:${string}`;
+/** A form's fields ('deal'), or the boxes and tabs on the record's page ('boxes:deal'). */
+export type FormEntity = RecordKind | `boxes:${string}`;
 export interface LayoutSection {
   id: string;
   title: string;
@@ -22,10 +24,10 @@ export interface LayoutAnswer {
   fields: { keys: string[]; locked: string[] };
 }
 
-export const FORM_ENTITY_LABEL: Record<FormEntity, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies', quote: 'Quotes', invoice: 'Invoices' };
+export const FORM_ENTITY_LABEL: Record<Exclude<RecordKind, `type:${string}`>, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies', quote: 'Quotes', invoice: 'Invoices' };
 
 /** The standard fields of each form, in the built-in order, as they read in the layout editor. Must match the keys the API accepts. */
-export const FIELD_LABELS: Record<FormEntity, Record<string, string>> = {
+export const FIELD_LABELS: Record<Exclude<RecordKind, `type:${string}`>, Record<string, string>> = {
   lead: {
     salutation: 'Salutation', first_name: 'First name', last_name: 'Last name', status: 'Status', client: 'Client', phones: 'Phone numbers', emails: 'Emails',
     company_name: 'Company', title: 'Designation', address: 'Address', city: 'City', website: 'Website', source: 'Source', source_description: 'Source description',
@@ -51,7 +53,7 @@ export const FIELD_LABELS: Record<FormEntity, Record<string, string>> = {
 /** The standard fields of an item of a company's own record type (CRM-47). */
 export const ITEM_FIELD_LABELS: Record<string, string> = { title: 'Title', stage: 'Stage', owner: 'Owner', amount: 'Amount', visible_to_all: 'Visible to everyone' };
 /** The standard fields of a form by key, for a kind of record or a record type. */
-export const fieldLabels = (entity: FormEntity): Record<string, string> => (entity.startsWith('type:') ? ITEM_FIELD_LABELS : FIELD_LABELS[entity]);
+export const fieldLabels = (entity: FormEntity): Record<string, string> => (entity.startsWith('type:') ? ITEM_FIELD_LABELS : FIELD_LABELS[entity as keyof typeof FIELD_LABELS]);
 
 // One request per kind of record and pipeline, shared by every form on the page; refreshFormLayout() reloads after a save.
 const cache = new Map<string, LayoutAnswer>();
@@ -86,12 +88,28 @@ export function useFormLayout(entity: FormEntity, pipelineId?: string | null): L
   useEffect(() => {
     const l = () => tick((n) => n + 1);
     listeners.add(l);
-    if (!cache.has(keyOf(entity, pipelineId))) void load(entity, pipelineId).catch(() => {});
+    // A trailing colon means the record type is not known yet.
+    if (!entity.endsWith(':') && !cache.has(keyOf(entity, pipelineId))) void load(entity, pipelineId).catch(() => {});
     return () => {
       listeners.delete(l);
     };
   }, [entity, pipelineId]);
   return cache.get(keyOf(entity, pipelineId)) ?? null;
+}
+
+/** The boxes and tabs of the record pages, as they read in the layout editor. Must match the keys the API accepts. */
+export const BOX_LABELS: Record<string, string> = {
+  activities: 'Activities', automation: 'Automation', workflows: 'Workflows', calls: 'Calls', history: 'History', products: 'Products',
+  log: 'Log a note or call', timeline: 'Timeline', contact: 'Contact and company', documents: 'Documents', linked: 'Linked records',
+  recurring: 'Repeating deal', people: 'People at the company', related: 'Deals, quotes, invoices and tasks', links: 'Links',
+};
+
+/** The keys to show, in the order the layout gives; one the layout does not mention (added since) keeps its built-in place at the end. */
+export function orderBoxes<K extends string>(layout: Layout | null | undefined, keys: readonly K[]): K[] {
+  const saved = layout?.sections.flatMap((s) => s.fields) ?? [];
+  const hidden = new Set(layout?.hidden ?? []);
+  const at = (k: K) => (saved.includes(k) ? saved.indexOf(k) : saved.length + keys.indexOf(k));
+  return keys.filter((k) => !hidden.has(k)).sort((a, b) => at(a) - at(b));
 }
 
 /**
