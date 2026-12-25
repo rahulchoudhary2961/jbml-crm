@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Avatar, Button } from '@/components/ui';
+import { AskAdmin } from '@/components/crm/AskAdmin';
 import { cn } from '@/components/ui/cn';
 import { useOnce } from '@/lib/use-once';
 import {
@@ -50,7 +51,7 @@ export function ErrorState({ error, onRetry, what }: { error: unknown; onRetry: 
   if (status === 403) {
     return (
       <StateBox title="You don't have access">
-        Ask the project owner or an admin to add you to see these {what}.
+        Ask <AskAdmin /> if you need to see {what}.
       </StateBox>
     );
   }
@@ -62,7 +63,7 @@ export function ErrorState({ error, onRetry, what }: { error: unknown; onRetry: 
     );
   }
   if (status === 404) {
-    return <StateBox title="Not found">This may have been deleted, or it&apos;s in a private project.</StateBox>;
+    return <StateBox title="Not found">This may have been deleted, or you may not have access to it.</StateBox>;
   }
   return (
     <StateBox

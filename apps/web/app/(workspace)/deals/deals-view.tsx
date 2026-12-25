@@ -6,13 +6,14 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DealActivityBoard, DealCalendar } from './deal-views';
 import { NewDealDialog } from './new-deal';
+import { MoveSelect } from '@/components/crm/MoveSelect';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { ExportMenu } from '@/components/crm/ExportMenu';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { currencyOf, money, useCurrencies } from '@/lib/currencies';
 import { formatMoney } from '@/lib/format';
@@ -162,13 +163,15 @@ export function DealsView() {
     }
   }, []);
 
+  // A saved view may name a stage that was removed since: it does not filter.
+  const stageGone = pipeline?.id === pipelineId && !pipeline.stages.some((s) => s.id === stageFilter);
   // The filters every request carries: the server filters, sorts and pages, so the browser only ever holds a page.
   const filterQs = useMemo(() => {
     const qs = new URLSearchParams();
-    const f: Record<string, string> = { pipeline_id: pipelineId, status: view, search: query.trim(), owner, stage: stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter, ...custom };
+    const f: Record<string, string> = { pipeline_id: pipelineId, status: view, search: query.trim(), owner, stage: stageGone ? 'any' : stageFilter, close_from: closeFrom, close_to: closeTo, repeat, counter, ...custom };
     for (const [k, v] of Object.entries(f)) if (v && v !== 'any') qs.set(k, v);
     return qs.toString();
-  }, [pipelineId, view, query, owner, stageFilter, closeFrom, closeTo, repeat, counter, custom]);
+  }, [pipelineId, view, query, owner, stageFilter, closeFrom, closeTo, repeat, counter, custom, stageGone]);
   const sortQs = sort ? `&sort=${sort.by}&dir=${sort.dir}` : '';
   const asListLayout = layout === 'list' || (view !== 'open' && layout !== 'calendar' && layout !== 'activities');
 
@@ -202,12 +205,13 @@ export function DealsView() {
   const reload = useCallback(() => void loadBoard(), [loadBoard]);
   const announce = useListChannel('crm-deals', reload);
 
+  const loadPeople = useCallback(() => void api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {}), []);
   useEffect(() => {
     // Loading data from the API when the page opens is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadPipelines();
-    api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
-  }, [loadPipelines]);
+    loadPeople();
+  }, [loadPipelines, loadPeople]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadBoard();
@@ -490,7 +494,7 @@ export function DealsView() {
   };
 
   if (loading) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deals…</div>;
-  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deals" onRetry={() => void loadPipelines().then(loadBoard)} /></div>;
+  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deals" onRetry={() => { void loadPipelines().then(loadBoard); loadPeople(); }} /></div>;
 
   return (
     <div className="flex flex-col gap-4">
@@ -892,6 +896,7 @@ export function DealsView() {
                     key={d.id}
                     draggable
                     onDragStart={(e) => e.dataTransfer.setData('text/plain', d.id)}
+                    data-card={d.id}
                     className="group flex cursor-grab flex-col gap-1 rounded-lg border border-line bg-surface p-3"
                   >
                     <Link href={`/deals/${d.id}`} className="text-md font-semibold text-ink hover:underline">
@@ -907,16 +912,16 @@ export function DealsView() {
                         <PersonAvatar person={personById(people, d.owner_id)} />
                       </span>
                     </div>
-                    <label className="hidden items-center gap-2 text-xs text-ink-500 group-focus-within:flex group-hover:flex">
+                    <div className="hidden items-center gap-2 text-xs text-ink-500 group-focus-within:flex group-hover:flex">
                       Move to
-                      <select className="h-7 flex-1 rounded-md border border-line bg-surface px-1 text-xs" value={d.stage_id ?? ''} onChange={(e) => void move(d, e.target.value)}>
+                      <MoveSelect label={`Move ${d.name} to`} cardId={d.id} className="h-7 flex-1 rounded-md border border-line bg-surface px-1 text-xs" value={d.stage_id ?? ''} onMove={(to) => move(d, to)}>
                         {pipeline.stages.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.name}
                           </option>
                         ))}
-                      </select>
-                    </label>
+                      </MoveSelect>
+                    </div>
                   </article>
                 ))}
                 {col.length < colTotal && (
@@ -976,6 +981,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
   const [stages, setStages] = useState<Partial<Stage>[]>(pipeline?.stages ?? []);
   const [newName, setNewName] = useState('');
   const [error, setError] = useState('');
+  const [atLimit, setAtLimit] = useState(false);
   const update = (i: number, patch: Partial<Stage>) => setStages(stages.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const moveStage = (i: number, by: number) => {
     const j = i + by;
@@ -1044,7 +1050,12 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
               Add stage
             </Button>
           </div>
-          {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-danger-text">
+              {error}
+              {atLimit && <>{' '}<Link href="/settings/billing" className="font-medium text-primary underline">See plans</Link></>}
+            </p>
+          )}
           <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3">
             <span className="flex gap-2">
               <Button
@@ -1055,6 +1066,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
                     const p = await api<Pipeline>('/deals/pipelines', { method: 'POST', body: { name: n } });
                     onSaved(p.id, `Pipeline “${n}” created.`);
                   } catch (err) {
+                    setAtLimit(err instanceof ApiError && err.status === 402);
                     setError(err instanceof Error ? err.message : 'Could not create');
                   }
                 }}
@@ -1069,6 +1081,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
                     const p = await api<Pipeline>(`/deals/pipelines/${pipeline.id}/copy`, { method: 'POST', body: { name: n } });
                     onSaved(p.id, `Pipeline “${n}” created with the stages, permissions and form layout of ${pipeline.name}.`);
                   } catch (err) {
+                    setAtLimit(err instanceof ApiError && err.status === 402);
                     setError(err instanceof Error ? err.message : 'Could not copy');
                   }
                 }}

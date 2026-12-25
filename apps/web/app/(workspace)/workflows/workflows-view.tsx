@@ -3,9 +3,11 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass, confirmAction } from '@/components/ui';
+import { AskAdmin } from '@/components/crm/AskAdmin';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
 import { recordTokens, withChoices } from '@/components/crm/RuleSettings';
 import { RunStory } from '@/components/crm/RunSteps';
+import { hasRight, useAccess, type Entity } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
 import { istTime, type Catalogue as RuleCatalogue, type Condition, type FieldDef } from '@/lib/automation';
 import { ENTITIES, RUN_STATE, recordHref, type Catalogue, type RunDetail, type Step, type Workflow, type WorkflowEntity, type WorkflowRun, type WorkflowState } from '@/lib/workflows';
@@ -22,6 +24,9 @@ type View = 'workflows' | 'runs';
  * error, no access, and limit reached.
  */
 export function WorkflowsView() {
+  const access = useAccess();
+  // Building needs the automation right, for everything or for one kind of record; the server checks each save again.
+  const mayBuild = hasRight(access, 'automation') || (!!access && ENTITIES.some((e) => (access.levels[e.id as Entity]?.automation ?? 'none') !== 'none'));
   const [view, setView] = useState<View>('workflows');
   const [entity, setEntity] = useState<WorkflowEntity | 'all'>('all');
   const [cat, setCat] = useState<Catalogue | null>(null);
@@ -110,7 +115,7 @@ export function WorkflowsView() {
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Tabs className="max-w-full overflow-x-auto" tabs={tabs} value={entity} onChange={(v) => setEntity(v as WorkflowEntity | 'all')} label="Record type" idPrefix="wf-entity" />
-            <div className="flex items-center gap-2">
+            {mayBuild && <div className="flex items-center gap-2">
               <input
                 ref={fileInput}
                 type="file"
@@ -134,7 +139,7 @@ export function WorkflowsView() {
               >
                 New workflow
               </Button>
-            </div>
+            </div>}
           </div>
 
           {all.length >= WORKFLOW_LIMIT && (
@@ -142,7 +147,9 @@ export function WorkflowsView() {
           )}
           {notice && <p className="rounded-md border border-line bg-surface-subtle px-3 py-2 text-sm text-ink-700">{notice}</p>}
 
-          {all.length === 0 ? (
+          {all.length === 0 && !mayBuild ? (
+            <StateBox title="No workflows yet">Your role does not let you build workflows. Ask <AskAdmin /> if you need one.</StateBox>
+          ) : all.length === 0 ? (
             <StateBox title="Build your first workflow">
               Start simple: when a deal is won, give the closer a task due in a few days, with the right people copied in.
               <div className="mt-3">

@@ -7,12 +7,15 @@ import { ConfirmHost } from '@/components/ui';
 export default function WorkspaceLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen">
+      <a href="#main" className="sr-only rounded-md border border-line bg-surface px-3 py-2 text-base font-medium focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50">
+        Skip to the page
+      </a>
       <WarmLists />
       <ConfirmHost />
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar />
-        <main id="main" className="min-w-0 flex-1 p-6">
+        <main id="main" tabIndex={-1} className="min-w-0 flex-1 p-6 focus:outline-none">
           {children}
         </main>
       </div>

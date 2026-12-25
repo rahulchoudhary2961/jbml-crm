@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useState } from 'react';
 import { cn } from '@/components/ui/cn';
+import { ACTIVE_OPTION, usePicker } from './use-picker';
 import { api } from '@/lib/api';
 import { isRequired, TARGET_LABEL, useCustomFields, type CustomEntity, type CustomField } from '@/lib/custom-fields';
 import { fromIstInput, toIstInput, type Person } from '@/lib/tasks';
@@ -27,6 +28,8 @@ function RecordInput({ field, value, onChange, id }: { field: CustomField; value
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<{ id: string; name: string; detail: string | null }[] | null>(null);
   const [name, setName] = useState('');
+  const [foundFor, setFoundFor] = useState<string | null>(null);
+  const picker = usePicker({ open, setOpen, ready: foundFor === q.trim() });
   useEffect(() => {
     if (!value) return;
     api<Record<string, string>>(`/custom-fields/record-names?target=${target}&ids=${value}`)
@@ -37,7 +40,10 @@ function RecordInput({ field, value, onChange, id }: { field: CustomField; value
     if (!open) return;
     const t = setTimeout(() => {
       api<{ results: { id: string; name: string; detail: string | null }[] }>(`/custom-fields/record-search?target=${target}&q=${encodeURIComponent(q.trim())}`)
-        .then((r) => setResults(r.results))
+        .then((r) => {
+          setResults(r.results);
+          setFoundFor(q.trim());
+        })
         .catch(() => setResults([]));
     }, 250);
     return () => clearTimeout(t);
@@ -54,28 +60,26 @@ function RecordInput({ field, value, onChange, id }: { field: CustomField; value
       )}
       <input
         id={id}
-        role="combobox"
-        aria-expanded={open}
+        {...picker.input}
         aria-label={`Find a ${TARGET_LABEL[target].toLowerCase()} for ${field.label}`}
         className={control}
         placeholder={value ? `Change the ${TARGET_LABEL[target].toLowerCase()}…` : `Find a ${TARGET_LABEL[target].toLowerCase()}`}
         value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => {
+          setQ(e.target.value);
+          picker.typed();
+        }}
       />
       {open && (
-        <div role="listbox" className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
+        <div {...picker.list} className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
           {!results && <p className="p-2 text-sm text-ink-500">Searching…</p>}
           {results && results.length === 0 && <p className="p-2 text-sm text-ink-500">{q.trim() ? `No ${TARGET_LABEL[target].toLowerCase()} matches “${q.trim()}”.` : `No ${TARGET_LABEL[target].toLowerCase()}s yet.`}</p>}
-          {results?.map((r) => (
+          {results?.map((r, i) => (
             <button
               key={r.id}
               type="button"
-              role="option"
-              aria-selected={r.id === value}
-              className="block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle"
-              onMouseDown={(e) => e.preventDefault()}
+              {...picker.option(i, r.id === value)}
+              className={cn('block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle', ACTIVE_OPTION)}
               onClick={() => {
                 onChange(r.id);
                 setName(r.name);

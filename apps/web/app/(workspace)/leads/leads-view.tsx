@@ -40,6 +40,7 @@ import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
 import { HoverCard } from '@/components/crm/HoverCard';
+import { MoveSelect } from '@/components/crm/MoveSelect';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelect';
 import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
@@ -270,11 +271,11 @@ function LeadsScreen() {
   const [bulkValue, setBulkValue] = useState('');
   const [openId, setOpenId] = useState<string | null>(params.get('open'));
   const [fetchedOpen, setFetchedOpen] = useState<Lead | null>(null);
+  const [openFailed, setOpenFailed] = useState<string | null>(null);
   const [fresh, setFresh] = useState(0);
   const openParam = params.get('open');
   useEffect(() => {
     // A search result opened while already on this page: follow the URL.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (openParam) setOpenId(openParam);
   }, [openParam]);
   const [newOpen, setNewOpen] = useState(false);
@@ -294,10 +295,18 @@ function LeadsScreen() {
   }, [search]);
 
   /** The filters as the server wants them (CRM-03). */
-  const filterParams = useCallback(
-    () => ({ tab, search: q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, ...moreParams(more), ...cfFilter }),
-    [tab, q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, more, cfFilter],
-  );
+  const filterParams = useCallback(() => {
+    // A saved view may name a stage or a custom field that was removed since: it neither filters nor sorts.
+    const has = (code: string, sorting = false) => !customDefs || customDefs.some((c) => c.code === code && (!sorting || SORTABLE_TYPES.includes(c.type)));
+    // Until the fields are known the list keeps its usual order: asking for a sort that is gone would be refused.
+    const sortGone = /^cf_/.test(sort) && !(customDefs && has(sort, true));
+    const statusGone = status !== 'any' && stages.length > 0 && !stages.some((s) => s.code === status);
+    return {
+      tab, search: q, status: statusGone ? 'any' : status, source, owner, from, to, counter, excluded, repeat,
+      sort: sortGone ? 'created' : sort, dir: sortGone ? 'desc' : dir,
+      ...moreParams(more), ...Object.fromEntries(Object.entries(cfFilter).filter(([code]) => has(code))),
+    };
+  }, [tab, q, status, source, owner, from, to, counter, excluded, repeat, sort, dir, more, cfFilter, customDefs, stages]);
 
   /** quiet: a refresh nobody asked for. It updates the counts, but never slips leads added by others under the reader: the banner does. */
   const load = useCallback(async (quiet?: boolean) => {
@@ -305,8 +314,9 @@ function LeadsScreen() {
     try {
       const qs = new URLSearchParams();
       // Newest first is the default and is left to the server, which puts leads in focus on top. Only a sort the person chose is sent.
-      const defaultOrder = sort === 'created' && dir === 'desc';
-      for (const [k, v] of Object.entries(filterParams())) if (v && v !== 'any' && v !== 'all' && !(defaultOrder && (k === 'sort' || k === 'dir'))) qs.set(k, v);
+      const params = filterParams();
+      const defaultOrder = params.sort === 'created' && params.dir === 'desc';
+      for (const [k, v] of Object.entries(params)) if (v && v !== 'any' && v !== 'all' && !(defaultOrder && (k === 'sort' || k === 'dir'))) qs.set(k, v);
       // The Activities and Calendar layouts load their own data; the list is asked only for the counts above it.
       const take = layout === 'board' ? BOARD_PAGE : layout === 'list' ? PAGE : 1;
       qs.set('take', String(take));
@@ -329,7 +339,7 @@ function LeadsScreen() {
     } finally {
       if (mine === latest.current) setLoading(false);
     }
-  }, [filterParams, layout, page, sort, dir]);
+  }, [filterParams, layout, page]);
 
   // The chips and the list follow what happens elsewhere (an enquiry, a reminder): refresh every minute and when the tab comes back.
   useEffect(() => {
@@ -346,11 +356,10 @@ function LeadsScreen() {
 
   useEffect(() => {
     // Loading data from the API when the filters change is what this effect is for.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
 
-  useEffect(() => {
+  const loadPeople = useCallback(() => {
     api<{ people: Person[]; me: string }>('/people')
       .then((d) => {
         setPeople(d.people);
@@ -358,6 +367,7 @@ function LeadsScreen() {
       })
       .catch(() => {});
   }, []);
+  useEffect(() => loadPeople(), [loadPeople]);
 
   const leads = useMemo(() => data?.leads ?? [], [data]);
   // Roles that read everyone's leads can look at each person's counters; the others see their own.
@@ -400,7 +410,15 @@ function LeadsScreen() {
   const open = leads.find((l) => l.id === openId) ?? (fetchedOpen?.id === openId ? fetchedOpen : null);
   const refreshOpen = useCallback(() => {
     if (!openId) return Promise.resolve();
-    return api<Lead>(`/leads/${openId}`).then(setFetchedOpen).catch(() => setFetchedOpen(null));
+    return api<Lead>(`/leads/${openId}`)
+      .then((l) => {
+        setFetchedOpen(l);
+        setOpenFailed(null);
+      })
+      .catch((err) => {
+        setFetchedOpen(null);
+        setOpenFailed(err instanceof Error ? err.message : 'Please try again.');
+      });
   }, [openId]);
   useEffect(() => {
     // The open lead may be on another page of the list: fetch it by id.
@@ -758,6 +776,16 @@ function LeadsScreen() {
         </div>
       )}
 
+      {openFailed && openId && !open && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-line bg-danger-faint p-3 text-base text-danger-strong">
+          <span>We couldn&apos;t open that lead. {openFailed}</span>
+          <span className="flex gap-2">
+            <Button size="sm" onClick={() => void refreshOpen()}>Try again</Button>
+            <Button size="sm" onClick={() => setOpenId(null)}>Close</Button>
+          </span>
+        </div>
+      )}
+
       {fresh > 0 && (
         <button
           type="button"
@@ -1005,7 +1033,7 @@ function LeadsScreen() {
           Loading leads…
         </div>
       ) : error ? (
-        <ErrorState error={error} what="leads" onRetry={() => void load()} />
+        <ErrorState error={error} what="leads" onRetry={() => { void load(); loadPeople(); }} />
       ) : (data?.all_count ?? 0) === 0 ? (
         <StateBox
           title="No leads yet"
@@ -1082,6 +1110,7 @@ function LeadsScreen() {
                   return (
                     <article
                       key={l.id}
+                      data-card={l.id}
                       draggable={l.status !== 'converted'}
                       onDragStart={(e) => {
                         e.dataTransfer.effectAllowed = 'move';
@@ -1104,12 +1133,13 @@ function LeadsScreen() {
                         {l.expected_value ? <span>{formatMoney(l.expected_value, currencyOf(currencies, l.currency))}</span> : <span>{formatDate(l.created_at)}</span>}
                       </div>
                       {l.status !== 'converted' && (
-                        <label className="mt-1 flex items-center gap-1 text-xs text-ink-500">
-                          <span className="sr-only">Move {l.name} to</span>
-                          <select
+                        <div className="mt-1 flex items-center gap-1 text-xs text-ink-500">
+                          <MoveSelect
+                            label={`Move ${l.name} to`}
+                            cardId={l.id}
                             className="h-7 w-full rounded border border-line bg-surface px-1 text-xs"
                             value={l.status}
-                            onChange={(e) => void moveTo(l.id, e.target.value)}
+                            onMove={(to) => moveTo(l.id, to)}
                           >
                             {manual.map((s) => (
                               <option key={s.code} value={s.code}>
@@ -1117,8 +1147,8 @@ function LeadsScreen() {
                               </option>
                             ))}
                             {canEditLeads && <option value="converted">Convert…</option>}
-                          </select>
-                        </label>
+                          </MoveSelect>
+                        </div>
                       )}
                     </article>
                   );

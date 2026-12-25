@@ -147,7 +147,7 @@ export class DealsService {
     const count = (await client.query(`SELECT count(*)::int AS n FROM pipelines`)).rows[0].n;
     if (limit !== undefined && count >= limit) {
       throw new HttpException(
-        { statusCode: 402, limit: true, message: `Your plan allows ${limit} pipeline${limit === 1 ? '' : 's'}. Upgrade to add more.` },
+        { statusCode: 402, limit: true, message: `Your plan allows ${limit} pipeline${limit === 1 ? '' : 's'} and you have ${count}. Upgrade the plan to add more.` },
         HttpStatus.PAYMENT_REQUIRED
       );
     }

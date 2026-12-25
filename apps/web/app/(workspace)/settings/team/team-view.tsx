@@ -134,7 +134,7 @@ export function TeamView() {
             <>
               {' '}
               <Link href="/settings/billing" className="font-medium text-primary underline">
-                Add seats
+                See plans and seats
               </Link>
             </>
           )}

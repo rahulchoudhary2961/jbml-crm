@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui';
+import { MoveSelect } from './MoveSelect';
 import { cn } from '@/components/ui/cn';
 
 /** The columns of the Activities view (CRM-33): where a record's earliest dated to-do falls, in India time, weeks Monday to Sunday. */
@@ -110,13 +111,11 @@ export function ActivityColumns<T extends { id: string }>({
                 >
                   {card(item)}
                   {canMove && (
-                    <select
-                      aria-label={`Move ${nameOf(item)} to`}
+                    <MoveSelect
+                      label={`Move ${nameOf(item)} to`}
                       className="h-7 rounded-md border border-line bg-surface px-1 text-xs"
                       value=""
-                      onChange={(e) => {
-                        if (e.target.value) attempt(item, e.target.value as Bucket);
-                      }}
+                      onMove={(to) => attempt(item, to as Bucket)}
                     >
                       <option value="">Move to…</option>
                       {TARGETS.filter((t) => t !== col.id).map((t) => (
@@ -124,7 +123,7 @@ export function ActivityColumns<T extends { id: string }>({
                           {BUCKETS.find((b) => b.id === t)!.label}
                         </option>
                       ))}
-                    </select>
+                    </MoveSelect>
                   )}
                 </div>
               ))

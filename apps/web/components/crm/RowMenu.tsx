@@ -39,6 +39,8 @@ export function RowMenu({ name, actions }: { name: string; actions: RowAction[] 
               type="button"
               className={cn('block w-full rounded px-2 py-1.5 text-left hover:bg-surface-subtle', a.danger && 'text-danger-text')}
               onClick={() => {
+                // A dialog the action opens gives the focus back to what had it: the menu's own button, not this hidden choice.
+                ref.current?.querySelector('summary')?.focus();
                 if (ref.current) ref.current.open = false;
                 a.onSelect();
               }}

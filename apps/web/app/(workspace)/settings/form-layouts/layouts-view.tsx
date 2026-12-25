@@ -317,7 +317,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                             </option>
                           ))}
                         </select>
-                        <Button size="sm" disabled={alwaysShown.has(k)} onClick={() => place(k, 'hidden')}>
+                        <Button size="sm" aria-label={`Hide ${label(k)}`} disabled={alwaysShown.has(k)} onClick={() => place(k, 'hidden')}>
                           Hide
                         </Button>
                       </li>

@@ -100,14 +100,17 @@ export function DealPage({ id }: { id: string }) {
     }
   }, [id]);
 
+  const loadChoices = useCallback(() => {
+    api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
+    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
+    api<{ companies: { id: string; name: string }[] }>('/companies').then((d) => setCompanies(d.companies)).catch(() => {});
+  }, []);
   useEffect(() => {
     // Loading data from the API when the page opens is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
-    api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
-    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
-    api<{ companies: { id: string; name: string }[] }>('/companies').then((d) => setCompanies(d.companies)).catch(() => {});
-  }, [load]);
+    loadChoices();
+  }, [load, loadChoices]);
 
   const update = async (body: Record<string, unknown>, ok?: string, fromForm = false) => {
     let saved = false;
@@ -124,7 +127,7 @@ export function DealPage({ id }: { id: string }) {
   const cust = useCustomFieldNodes('deal', custom, setCustom, data?.deal.stage_id);
   const fields = useCustomFields('deal');
 
-  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deal" onRetry={() => void load()} /></div>;
+  if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="deal" onRetry={() => { void load(); loadChoices(); }} /></div>;
   if (!data || !pipeline) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading deal…</div>;
 
   const { deal } = data;
@@ -197,7 +200,7 @@ export function DealPage({ id }: { id: string }) {
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <nav className="text-sm text-ink-500">
-        <Link href="/deals" className="text-primary hover:underline">Deals</Link> / {pipeline.name}
+        <Link href="/deals" className="text-primary underline">Deals</Link> / {pipeline.name}
       </nav>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -323,7 +326,7 @@ export function DealPage({ id }: { id: string }) {
           }} />
         </div>
 
-        <aside className="flex flex-col gap-4">
+        <aside aria-label="Deal details" className="flex flex-col gap-4">
           <form
             className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4"
             onSubmit={(e) => {

@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { ACTIVE_OPTION, usePicker } from './use-picker';
 
 export interface ContactChoice {
   id: string;
@@ -25,6 +26,15 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<Found[]>([]);
   const [error, setError] = useState('');
+  const [foundFor, setFoundFor] = useState<string | null>(null);
+  const picker = usePicker({ open, setOpen, ready: foundFor === q.trim() });
+  // Picking swaps the field for the chosen name, and removing swaps it back: the focus goes along instead of being lost.
+  const swapped = useRef(false);
+  const follow = (el: HTMLElement | null) => {
+    if (!el || !swapped.current) return;
+    swapped.current = false;
+    el.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -32,6 +42,7 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
       api<{ contacts: Found[] }>(`/contacts/clients?q=${encodeURIComponent(q.trim())}`)
         .then((r) => {
           setResults(r.contacts);
+          setFoundFor(q.trim());
           setError('');
         })
         .catch((err) => setError(err instanceof Error ? err.message : 'Could not search'));
@@ -44,7 +55,7 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
       <span className={cn('flex h-9 items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 text-base', className)}>
         {value.name}
         {!disabled && (
-          <button type="button" aria-label="Remove customer" className="text-ink-500 hover:text-ink" onClick={() => onChange(null)}>
+          <button ref={follow} type="button" aria-label="Remove customer" className="text-ink-500 hover:text-ink" onClick={() => { swapped.current = true; onChange(null); }}>
             ×
           </button>
         )}
@@ -54,31 +65,32 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
   return (
     <div className={cn('relative', className)}>
       <input
+        ref={follow}
+        {...picker.input}
         aria-label="Find a contact"
         placeholder="Choose a contact: type a name, phone or email"
         disabled={disabled}
         className="h-9 w-full rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle"
         value={q}
-        onFocus={() => setOpen(true)}
         onChange={(e) => {
           setQ(e.target.value);
-          setOpen(true);
+          picker.typed();
         }}
       />
       {open && (
-        <ul role="listbox" className="absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-md border border-line bg-surface p-1 shadow">
-          {error && <li className="p-2 text-sm text-danger-text">{error}</li>}
-          {!error && results.length === 0 && <li className="p-2 text-sm text-ink-500">No contact matches.</li>}
-          {results.map((c) => {
+        <div {...picker.list} className="absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-md border border-line bg-surface p-1 shadow">
+          {error && <p className="p-2 text-sm text-danger-text">{error}</p>}
+          {!error && results.length === 0 && <p className="p-2 text-sm text-ink-500">{foundFor === null ? 'Searching…' : 'No contact matches.'}</p>}
+          {results.map((c, i) => {
             const name = [c.first_name, c.last_name].filter(Boolean).join(' ');
             return (
-              <li key={c.id}>
                 <button
+                  key={c.id}
                   type="button"
-                  role="option"
-                  aria-selected={false}
-                  className="flex w-full justify-between gap-2 rounded-sm p-2 text-left text-sm hover:bg-surface-subtle"
+                  {...picker.option(i)}
+                  className={cn('flex w-full justify-between gap-2 rounded-sm p-2 text-left text-sm hover:bg-surface-subtle', ACTIVE_OPTION)}
                   onClick={() => {
+                    swapped.current = true;
                     onChange({ id: c.id, name: c.company_name ? `${name} · ${c.company_name}` : name });
                     setOpen(false);
                     setQ('');
@@ -87,10 +99,9 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
                   <span>{name}</span>
                   <span className="text-xs text-ink-500">{c.company_name ?? c.email ?? ''}</span>
                 </button>
-              </li>
             );
           })}
-        </ul>
+        </div>
       )}
     </div>
   );

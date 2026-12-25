@@ -326,7 +326,7 @@ CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved view
 - **Per person:** new, converted and lost leads; new, won (count and ₹) and lost deals; activities created, done and overdue now.
 - **Sales plan:** a target per person and month (₹ and optionally a deal count), set with the sales plan right, shown against deals won by month in IST with a percentage. People without the right see only their own line.
 - **Scheduled email:** choose a report, a period, recipients, a weekday and a time in IST. A once-a-minute sweep sends each due slot once (`UNIQUE (schedule_id, slot)`), with the numbers the schedule's owner can see, up to 6 hours late and never for a slot before the schedule existed. Sending goes through a `ReportMailer` interface; until a provider is chosen the default mailer writes each message to a per-company outbox table, shown on the screen. 20 schedules per company (402 beyond). A failed send is recorded and "Send now" retries.
-- Not done: open records appear only in the classic funnel; leads created straight into a won or lost stage with no move are missing from the conversion funnel. CRM-18, the custom report builder, is untouched.
+- Not done: open records appear only in the classic funnel. Leads that were won or lost with no move before are counted in the conversion funnel and shown as "added directly". CRM-18, the custom report builder, is untouched.
 
 ### CRM-35: what is built
 - **Exceptions list** (migration 051, Settings → Exceptions). Phone numbers and emails, one per line with an optional "| comment", added in any format (98765 43210, +91 98765-43210 and 09876543210 are one number; emails ignore case). Lines that are neither a valid Indian mobile number nor an email come back with the reason and do not stop the rest; ones already listed are counted, not added twice. The list is searchable, comments can be edited in place, entries are removed one by one or in bulk, and it is paged. Changing it needs the "manage exclusions and exceptions" right (Administrators and the owner have it; any role can be given it, and it applies at once).
@@ -468,7 +468,7 @@ A workflow runs once at a time on a record. It is not started again by its own c
 
 A workflow is either step by step or by states, chosen when it is built. In a state-based one, a record starts in the first state, whose blocks run on entering it, and waits there until something moves it: a button on the record (for anyone who can edit it, or only for named people), a "Go to a state" block, an unmet condition, a rejected approval, or a time limit. Leaving a state drops what it was waiting for. It ends in a final state, and is stopped with the reason after 100 moves, so a circle cannot run for ever. Limits: 30 states, 10 buttons in each.
 
-Not built: the designer builds only a notification inside a loop (other loop bodies work through import).
+Inside a loop the designer builds a task, a notification or a field change.
 
 ### Phase 9. Channels (after provider decisions)
 

@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { MoveSelect } from '@/components/crm/MoveSelect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Skeleton, StatusChip, fieldBase } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
@@ -85,7 +86,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
   const search = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [searchText, setSearchText] = useState('');
 
-  useEffect(() => {
+  const loadType = useCallback(() => {
     api<{ types: RecordType[]; can_manage: boolean }>('/record-types')
       .then((r) => {
         const t = r.types.find((x) => x.id === typeId);
@@ -99,21 +100,31 @@ export function RecordsView({ typeId }: { typeId: string }) {
       .catch(setTypeError);
     api<{ people: Person[] }>('/people').then((d) => setPeople(d.people)).catch(() => {});
   }, [typeId]);
+  useEffect(() => loadType(), [loadType]);
 
+  const asked = useRef(0);
   const load = useCallback(async () => {
     if (!type) return;
+    // Only the newest question's answer counts: a slow older one must not replace it.
+    const mine = ++asked.current;
+    // A saved view may name a stage that was removed since: it does not filter.
+    const now = type.stages.some((s) => s.id === filters.stage) ? filters : { ...filters, stage: '' };
     try {
       if (layout === 'list') {
-        const r = await api<ListAnswer>(`/record-types/${type.id}/items?${qs(filters, custom, { skip, take: PAGE })}`);
+        const r = await api<ListAnswer>(`/record-types/${type.id}/items?${qs(now, custom, { skip, take: PAGE })}`);
+        if (mine !== asked.current) return;
         setList(r);
-        setNames(await recordNamesFor(fields ?? [], r.items));
+        const found = await recordNamesFor(fields ?? [], r.items);
+        if (mine !== asked.current) return;
+        setNames(found);
       } else {
         const r = await api<{ columns: Column[] }>(`/record-types/${type.id}/board?${qs({ ...filters, stage: '' }, custom, { take: 25 })}`);
+        if (mine !== asked.current) return;
         setBoard(r.columns);
       }
       setError(null);
     } catch (err) {
-      setError(err);
+      if (mine === asked.current) setError(err);
     }
   }, [type, layout, filters, custom, skip, fields]);
   useEffect(() => {
@@ -218,7 +229,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
     }
     return (
       <div className="mx-auto max-w-design">
-        <ErrorState error={typeError} what="record type" onRetry={() => router.refresh()} />
+        <ErrorState error={typeError} what="record type" onRetry={loadType} />
       </div>
     );
   }
@@ -318,7 +329,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
       )}
 
       {error ? (
-        <ErrorState error={error} what={type.name.toLowerCase()} onRetry={() => void load()} />
+        <ErrorState error={error} what={type.name.toLowerCase()} onRetry={() => { void load(); loadType(); }} />
       ) : (layout === 'list' && !list) || (layout === 'board' && !board) ? (
         <ListSkeleton inner />
       ) : nothingAtAll ? (
@@ -457,14 +468,14 @@ export function RecordsView({ typeId }: { typeId: string }) {
                     {type.has_products && it.amount_in_paise ? ` · ${rupees(it.amount_in_paise)}` : ''}
                   </p>
                   {it.can_edit && (
-                    <select aria-label={`Move ${it.title} to`} className={cn(fieldBase, 'h-8 text-sm')} value="" disabled={busy} onChange={(e) => e.target.value && move(it.id, e.target.value)}>
+                    <MoveSelect label={`Move ${it.title} to`} className={cn(fieldBase, 'h-8 text-sm')} value="" disabled={busy} onMove={(to) => move(it.id, to)}>
                       <option value="">Move to…</option>
                       {type.stages.filter((s) => s.id !== col.stage.id).map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
                         </option>
                       ))}
-                    </select>
+                    </MoveSelect>
                   )}
                 </article>
               ))}
@@ -530,13 +541,13 @@ function Cell({ column, item, type, people, names, fields, onSave, onMove }: {
   switch (column) {
     case 'stage':
       return item.can_edit ? (
-        <select aria-label={`Stage of ${item.title}`} className={cn(fieldBase, 'h-8 text-sm')} value={item.stage_id} onChange={(e) => onMove(e.target.value)}>
+        <MoveSelect label={`Stage of ${item.title}`} className={cn(fieldBase, 'h-8 text-sm')} value={item.stage_id} onMove={onMove}>
           {type.stages.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}
             </option>
           ))}
-        </select>
+        </MoveSelect>
       ) : (
         <StatusChip tone={stageTone(item.stage_color, 'neutral')}>{item.stage_name}</StatusChip>
       );

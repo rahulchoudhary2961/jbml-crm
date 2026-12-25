@@ -25,6 +25,9 @@ export async function api<T>(path: string, options: { method?: string; body?: un
       ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  }).catch(() => {
+    // The browser's own words ("Failed to fetch") mean nothing to people.
+    throw new ApiError('We could not reach the server. Check your internet connection and try again.', 0);
   });
   if (res.status === 401) {
     localStorage.removeItem('token');
@@ -35,7 +38,8 @@ export async function api<T>(path: string, options: { method?: string; body?: un
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const message = Array.isArray(data.message) ? data.message.join(', ') : data.message;
-    throw new ApiError(message || 'Something went wrong. Please try again.', res.status);
+    const plain = message && message !== 'Internal server error' ? message : 'Something went wrong on our side. Please try again.';
+    throw new ApiError(plain, res.status);
   }
   return data as T;
 }

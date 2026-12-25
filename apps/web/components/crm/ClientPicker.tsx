@@ -1,10 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import type { Point } from './PointsField';
+import { ACTIVE_OPTION, usePicker } from './use-picker';
 
 export interface ClientContact {
   id: string;
@@ -68,7 +69,8 @@ export function ClientPicker({
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<{ contacts: ClientContact[]; companies: ClientCompany[] } | null>(null);
   const [error, setError] = useState('');
-  const listId = useId();
+  const [foundFor, setFoundFor] = useState<string | null>(null);
+  const picker = usePicker({ open, setOpen, ready: foundFor === q.trim() });
 
   useEffect(() => {
     if (!open) return;
@@ -76,6 +78,7 @@ export function ClientPicker({
       api<{ contacts: ClientContact[]; companies: ClientCompany[] }>(`/contacts/clients?q=${encodeURIComponent(q.trim())}`)
         .then((r) => {
           setResults(r);
+          setFoundFor(q.trim());
           setError('');
         })
         .catch((err) => setError(err instanceof Error ? err.message : 'Could not search'));
@@ -128,33 +131,31 @@ export function ClientPicker({
         </div>
       )}
       <input
-        role="combobox"
-        aria-expanded={open}
-        aria-controls={listId}
+        {...picker.input}
         aria-label="Find a contact or company"
         className="h-10 w-full rounded-md border border-line bg-surface px-3 text-base"
         placeholder={value.contact || value.company ? 'Change the client…' : 'Find a contact or company by name, phone, email or GSTIN'}
         value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
-        onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
+        onChange={(e) => {
+          setQ(e.target.value);
+          picker.typed();
+        }}
       />
       {open && (
-        <div id={listId} role="listbox" className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
+        <div {...picker.list} className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
           {error && <p className="p-2 text-sm text-danger-text">{error}</p>}
           {!results && !error && <p className="p-2 text-sm text-ink-500">Searching…</p>}
           {empty && <p className="p-2 text-sm text-ink-500">{q.trim() ? `No contact or company matches “${q.trim()}”.` : 'No contacts or companies yet.'}</p>}
           {results && results.contacts.length > 0 && <p className="px-2 pt-1 text-xs font-medium uppercase text-ink-500">Contacts</p>}
-          {results?.contacts.map((c) => (
-            <button key={c.id} type="button" role="option" aria-selected={value.contact?.id === c.id} className={cn('block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle')} onMouseDown={(e) => e.preventDefault()} onClick={() => pickContact(c)}>
+          {results?.contacts.map((c, i) => (
+            <button key={c.id} type="button" {...picker.option(i, value.contact?.id === c.id)} className={cn('block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle', ACTIVE_OPTION)} onClick={() => pickContact(c)}>
               <span className="text-base">{contactName(c)}</span>
               <span className="text-sm text-ink-500"> · {[c.company_name, c.phone, c.email].filter(Boolean).join(' · ') || 'no details'}</span>
             </button>
           ))}
           {results && results.companies.length > 0 && <p className="px-2 pt-1 text-xs font-medium uppercase text-ink-500">Companies</p>}
-          {results?.companies.map((c) => (
-            <button key={c.id} type="button" role="option" aria-selected={value.company?.id === c.id} className="block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle" onMouseDown={(e) => e.preventDefault()} onClick={() => pickCompany(c)}>
+          {results?.companies.map((c, i) => (
+            <button key={c.id} type="button" {...picker.option(results.contacts.length + i, value.company?.id === c.id)} className={cn('block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle', ACTIVE_OPTION)} onClick={() => pickCompany(c)}>
               <span className="text-base">{c.name}</span>
               {(c.gstin || c.phone || c.email) && <span className="text-sm text-ink-500"> · {[c.gstin, c.phone, c.email].filter(Boolean).join(' · ')}</span>}
             </button>

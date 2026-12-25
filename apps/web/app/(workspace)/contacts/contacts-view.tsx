@@ -212,7 +212,7 @@ export function ContactsView() {
     if (owner !== 'any') qs.set('owner', owner);
     // A saved view may name a custom field that was deleted since: it neither filters nor sorts.
     for (const [code, v] of Object.entries(custom)) if (!fields || fields.some((f) => f.code === code)) qs.set(code, v);
-    const sortGone = CUSTOM_CODE.test(sort) && !!fields && !fields.some((f) => f.code === sort && SORTABLE_TYPES.includes(f.type));
+    const sortGone = CUSTOM_CODE.test(sort) && !fields?.some((f) => f.code === sort && SORTABLE_TYPES.includes(f.type));
     if (!sortGone && !(sort === 'name' && dir === 'asc')) {
       qs.set('sort', sort);
       qs.set('dir', dir);
@@ -244,14 +244,14 @@ export function ContactsView() {
   const reload = useCallback(() => void load(), [load]);
   const announce = useListChannel('crm-contacts', reload);
   const [taskFor, setTaskFor] = useState(false);
+  const [openFailed, setOpenFailed] = useState<{ target: { type: 'person' | 'company'; id: string }; text: string } | null>(null);
   useEffect(() => {
     // Loading data from the API when the filters change is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
-  useEffect(() => {
-    api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {});
-  }, []);
+  const loadTeam = useCallback(() => void api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {}), []);
+  useEffect(() => loadTeam(), [loadTeam]);
   useEffect(() => {
     // A different filter, page or tab is a different set of records: "all matching" no longer means what it did.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -284,8 +284,11 @@ export function ContactsView() {
         setDetailPerson(person);
         setDetailCompany(company ? { ...company, contact_count: company.contact_count ?? 0 } : null);
         setColleagues(mates);
-      } catch {
-        if (live) setSelected(null);
+        setOpenFailed(null);
+      } catch (err) {
+        if (!live) return;
+        setOpenFailed({ target: selected, text: err instanceof Error ? err.message : 'Please try again.' });
+        setSelected(null);
       }
     })();
     return () => {
@@ -596,6 +599,16 @@ export function ContactsView() {
         </p>
       )}
 
+      {openFailed && !selected && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger-line bg-danger-faint p-3 text-base text-danger-strong">
+          <span>We couldn&apos;t open that {openFailed.target.type === 'person' ? 'contact' : 'company'}. {openFailed.text}</span>
+          <span className="flex gap-2">
+            <Button size="sm" onClick={() => setSelected({ ...openFailed.target })}>Try again</Button>
+            <Button size="sm" onClick={() => setOpenFailed(null)}>Close</Button>
+          </span>
+        </div>
+      )}
+
       <Tabs
         tabs={[
           { id: 'people', label: 'People', count: pdata?.all_count ?? 0 },
@@ -684,7 +697,7 @@ export function ContactsView() {
           Loading contacts…
         </div>
       ) : error ? (
-        <ErrorState error={error} what="contacts" onRetry={() => void load()} />
+        <ErrorState error={error} what="contacts" onRetry={() => { void load(); loadTeam(); }} />
       ) : allCount === 0 ? (
         <StateBox
           title={tab === 'people' ? 'No contacts yet' : 'No companies yet'}
