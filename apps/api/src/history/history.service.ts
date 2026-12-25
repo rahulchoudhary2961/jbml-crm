@@ -17,7 +17,7 @@ export const LOGGED = ['note', 'call', 'meeting', 'email', 'whatsapp'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE = 50;
 /** A contact's company is stored as its id and named here, under the reader's own reach: a company they cannot see is not named. */
-const LINKED = (col: string) =>
+export const LINKED = (col: string) =>
   `CASE WHEN h.field = 'Company' AND h.${col} ~ '^[0-9a-f-]{36}$'
         THEN COALESCE((SELECT c.name FROM companies c WHERE c.id = h.${col}::uuid), 'a company you cannot see')
         WHEN h.field IN ('Link added', 'Link removed') AND h.${col} ~ '^(contact|company|deal|item):[0-9a-f-]{36}$'

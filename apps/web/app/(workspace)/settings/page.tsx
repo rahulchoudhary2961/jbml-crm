@@ -6,7 +6,8 @@ export const metadata: Metadata = { title: 'Settings · [Your Brand]' };
 const sections = [
   { href: '/settings/company', title: 'Company profile', text: 'Name, GSTIN, state and address printed on quotes and invoices.' },
   { href: '/settings/team', title: 'Team', text: 'Invite people, change roles, deactivate leavers and see seats used.' },
-  { href: '/settings/roles', title: 'Roles and permissions', text: 'Choose what each role may view, add, edit, delete, import and export, and which settings it may change.' },
+  { href: '/settings/roles', title: 'Roles and permissions', text: 'Choose what each role may view, edit, move to another stage, delete, import and export, and which settings it may change.' },
+  { href: '/settings/history', title: 'Change history', text: 'Who changed what and when, over all your records. Filter by person, kind of record and dates.' },
   { href: '/settings/assignment', title: 'Lead assignment', text: 'Rules that give every new lead an owner: by source or taking turns.' },
   { href: '/settings/custom-fields', title: 'Custom fields', text: 'Add your own fields to leads, deals, contacts, companies, quotes and invoices. Make them required or private.' },
   { href: '/settings/form-layouts', title: 'Form layouts', text: 'Arrange the fields of each form into sections, hide what you do not need, and set the order. Per pipeline for deals.' },
