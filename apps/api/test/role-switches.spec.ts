@@ -456,6 +456,15 @@ describe('Role switches (ADM-05)', () => {
       expect((await q('SELECT stage, action, level FROM crm_role_stage_permissions WHERE pipeline_id = $1 ORDER BY action', [p]))).toEqual([{ stage: mid, action: 'edit', level: 'own' }, { stage: `${p}:won`, action: 'enter', level: 'none' }]);
       await q('DELETE FROM pipelines WHERE id = $1', [p]);
     });
+
+    it('a copied pipeline keeps its own arrangement of the deal’s boxes', async () => {
+      const boxes = { sections: [{ id: 'boxes', title: 'Boxes', fields: ['timeline'] }], hidden: ['calls'] };
+      await q(`INSERT INTO form_layouts (tenant_id, entity, pipeline_id, layout) VALUES ($1, 'boxes:deal', $2, $3)`, [tenant, partners, JSON.stringify(boxes)]);
+      const copy = (await as(ann, () => deals.copyPipeline(ctx(ann), partners, { name: 'Partners copy' }))) as { id: string };
+      expect((await one(`SELECT layout FROM form_layouts WHERE entity = 'boxes:deal' AND pipeline_id = $1`, [copy.id])).layout).toEqual(boxes);
+      await q('DELETE FROM pipelines WHERE id = $1', [copy.id]);
+      await q(`DELETE FROM form_layouts WHERE tenant_id = $1 AND entity = 'boxes:deal'`, [tenant]);
+    });
   });
 
   it('what the lists say a person may change or move is what the database lets them do', async () => {

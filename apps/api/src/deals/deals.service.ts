@@ -183,7 +183,7 @@ export class DealsService {
       await client.query(`SELECT crm_copy_stage_permissions($1, $2)`, [sourceId, created]);
       await client.query(
         `INSERT INTO form_layouts (tenant_id, entity, pipeline_id, user_id, layout, allow_personal)
-         SELECT tenant_id, entity, $2, NULL, layout, allow_personal FROM form_layouts WHERE entity = 'deal' AND pipeline_id = $1 AND user_id IS NULL`,
+         SELECT tenant_id, entity, $2, NULL, layout, allow_personal FROM form_layouts WHERE entity IN ('deal', 'boxes:deal') AND pipeline_id = $1 AND user_id IS NULL`,
         [sourceId, created]
       );
       // A custom field required at a stage of the source is required at the copy's stage in the same place.

@@ -174,4 +174,18 @@ describe('Form layouts', () => {
     await expect(layouts.saveStandard(A(), { entity: 'boxes:nothing', layout: boxes([]) })).rejects.toThrow(/Choose/);
     await expect(layouts.saveStandard(A(), { entity: 'boxes:constructor', layout: boxes([]) })).rejects.toThrow(/Choose/);
   });
+
+  it('keeps a record type’s boxes with the type: only its own company’s, and gone when the type is', async () => {
+    const admin = new Pool({ connectionString: process.env.TEST_ADMIN_URL ?? 'postgresql://postgres:postgres@localhost:5433/jbml_crm', max: 1 });
+    try {
+      const type = (await admin.query(`INSERT INTO crm_record_types (tenant_id, name) VALUES ($1, 'Visits') RETURNING id`, [tenantA])).rows[0].id as string;
+      const layout = { sections: [{ id: 'boxes', title: 'Boxes', fields: ['links'] }], hidden: ['timeline'] };
+      await expect(layouts.saveStandard({ tenantId: tenantB, userId: bea }, { entity: `boxes:type:${type}`, layout })).rejects.toThrow();
+      await layouts.saveStandard(A(), { entity: `boxes:type:${type}`, layout });
+      await admin.query('DELETE FROM crm_record_types WHERE id = $1', [type]);
+      expect((await admin.query('SELECT 1 FROM form_layouts WHERE entity = $1', [`boxes:type:${type}`])).rows).toHaveLength(0);
+    } finally {
+      await admin.end();
+    }
+  });
 });

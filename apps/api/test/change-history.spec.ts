@@ -102,4 +102,17 @@ describe('Change history', () => {
     expect(sizes).toEqual([50, 50, 13]);
     expect(new Set(seen).size).toBe(113);
   });
+
+  it('names a private custom field that changed, and never its values, to someone the field is not for', async () => {
+    const type = (await one(`INSERT INTO crm_record_types (tenant_id, name) VALUES ($1, 'Contracts') RETURNING id`, [tenant])).id;
+    const stage = (await one(`INSERT INTO crm_record_type_stages (tenant_id, record_type_id, name, position) VALUES ($1, $2, 'Open', 1) RETURNING id`, [tenant, type])).id;
+    await admin.query(`INSERT INTO custom_fields (tenant_id, entity, code, label, type, visible_to) VALUES ($1, $2, 'cf_0a1b2c3d4e', 'Margin note', 'text', ARRAY[$3]::uuid[])`, [tenant, `type:${type}`, ann]);
+    const item = (await one(`INSERT INTO crm_items (tenant_id, record_type_id, stage_id, title, owner_id) VALUES ($1, $2, $3, 'Secret contract', $4) RETURNING id`, [tenant, type, stage, mia])).id;
+    await admin.query(`UPDATE crm_items SET custom = '{"cf_0a1b2c3d4e": "eighty percent"}' WHERE id = $1`, [item]);
+    for (const who of [ann, mia]) {
+      const lines = (await list(who, { kind: 'item' })).lines;
+      expect(JSON.stringify(lines)).not.toContain('eighty percent');
+    }
+    expect((await list(ann, { kind: 'item' })).lines.some((l: any) => l.field === 'Margin note')).toBe(true);
+  });
 });
