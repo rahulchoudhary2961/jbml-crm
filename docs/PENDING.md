@@ -6,9 +6,9 @@ Checked on 26 Dec 2026, branch `feature/tasks-and-fixes`.
 
 - The listed CRM features are built and committed, including role switches (ADM-05), the change history page (ADM-05, ADM-10) and hiding and reordering boxes and tabs on record pages (ADM-13).
 - Migrations 057, 137, 138 and 139 are applied to the dev database `jbml_crm` (26 Dec 2026).
-- API tests: last full run with three workers, 754 tests: 720 passed, 2 failed, 32 skipped after a failed set-up. The failures were connection timeouts; the files affected passed when run one at a time (115 of 115). Four tests added after that run pass with their files.
+- API tests: last full run 760 of 761 passed. The one failure (deals funnel, `reports.spec.ts`) comes from the database clock in Docker on this PC, which steps back about 0.1 s now and then, so two quick moves can be stored in the wrong order. That file passes when run again (29 of 29).
 - All 92 migrations apply in order to a new Postgres 18 server. API and web type-check and build.
-- Web lint reports 56 problems in many screens, mostly "setState in an effect". They do not stop the build.
+- Web lint reports 55 problems in many screens, mostly "setState in an effect". They do not stop the build.
 
 ## 1. Dev database
 
@@ -18,14 +18,15 @@ A backup taken before the migrations is at `../jbml_crm_drafts/jbml_crm-before-1
 
 Every workspace and settings screen at desktop and 390 px width: no page errors and no sideways scrolling. Also: Excel export (contacts, leads, deals, quotes) and import (contacts, catalog; lead preview), quote validity, a file on a to-do, a shared document link opened signed out, several company phones, lead conversion asking for a required deal field, the custom-field filter and new-deal field, the boxes editor and the deal page following it, a role's stage rule, the change history page, billing reloaded repeatedly, tab order and hidden tabs on a custom record type's item, making a deal with products recurring, sort by last activity and the web form filter on leads.
 
-## 3. Not checked in the browser (covered by API tests only)
+Second pass on 26 Dec 2026: a repeating deal and the "Copy deal" rule with products in USD (CRM-37, CRM-44), a workflow loop with several blocks (CRM-46), conversion report numbers (CRM-43), stopping a bulk action on 451 leads (CRM-25), quote and invoice status rules (CRM-39), keyboard-only use, error, no-access and limit states, and old saved views, layouts, roles and shared links. The bugs found were fixed and checked again, except those in section 3.
 
-- Running a repeating deal, and the "Copy deal" rule, with products and currency (CRM-37, CRM-44)
-- Running a workflow loop with other blocks inside (CRM-46)
-- Conversion report numbers for leads added as won or lost (CRM-43)
-- Stopping a long bulk action (CRM-25)
-- Quote and invoice status rules (CRM-39)
-- Also not done: keyboard-only and screen-reader use; error and limit states; old saved views, form layouts and shared links against the new code
+## 3. Known gaps
+
+- After some actions keyboard focus goes back to the top of the page: saving roles or form layouts, Won and Lost on a deal, Escape from an inline edit and from the account menu.
+- The contact side panel does not take the focus when it opens.
+- After a failed load and "Try again", the sidebar can miss the company and user names until the page is reloaded.
+- There is no way to reverse a recorded payment, and a payment date in the future is accepted.
+- Not checked: a real screen reader, the Activities and Calendar layouts by keyboard, server errors while saving, repeating deals with several missed dates, loops over more than 100 records.
 
 ## 4. Clean-up
 
@@ -40,6 +41,8 @@ Every workspace and settings screen at desktop and 390 px width: no page errors 
 2. **"New invoice":** should it ask first? Today one click uses up an invoice number.
 3. **Push** the branch: yes or no?
 4. **Provider accounts** for WhatsApp, email, SMS and calling. The screens exist, but real messages and calls need these accounts. Callback forms and Facebook lead ads wait for providers too.
+5. **The "Won" stage in the first Sales pipeline:** it is an ordinary stage, so moving a deal there leaves it open; only the Won button closes it. Newer pipelines do not have it. Keep, rename or remove it?
+6. **Catalog:** anyone in the company can add products, whatever their role. Should a role decide that?
 
 ## 6. Not planned now
 
