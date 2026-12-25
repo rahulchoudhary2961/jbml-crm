@@ -670,9 +670,15 @@ describe('Reports', () => {
         expect(plan.rows.reduce((a, r) => a + r.actual_deals, 0)).toBe(2500);
       } finally {
         // Cascading 40,000 rows through every foreign key takes half a minute; this company's rows have nothing else hanging off them.
-        await admin.query(`SET session_replication_role = replica`);
-        for (const t of ['lead_activities', 'deal_activities', 'leads', 'deals']) await admin.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [big]);
-        await admin.query(`RESET session_replication_role`);
+        // One connection, so the setting holds for these deletes and is put back before the connection is used again.
+        const c = await admin.connect();
+        try {
+          await c.query(`SET session_replication_role = replica`);
+          for (const t of ['lead_activities', 'deal_activities', 'leads', 'deals']) await c.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [big]);
+        } finally {
+          await c.query(`RESET session_replication_role`);
+          c.release();
+        }
         await admin.query('DELETE FROM tenants WHERE id = $1', [big]);
         await admin.query('DELETE FROM users WHERE id = $1', [owner]);
       }
