@@ -19,7 +19,8 @@ import { useFormLayout } from '@/lib/form-layouts';
 import { formatCompactINR, plural } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, SEMANTIC_TONE, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type DocumentStage, type Invoice, type InvoiceSummary } from '@/lib/invoices';
 import { stageTone } from '@/components/crm/StageColor';
-import { InvoiceBoard, InvoiceDeadlines } from './invoice-views';
+import { MoveSelect } from '@/components/crm/MoveSelect';
+import { InvoiceBoard, InvoiceDeadlines, confirmCancelStage } from './invoice-views';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
@@ -136,17 +137,17 @@ export function InvoicesView() {
     if (query.trim()) qs.set('search', query.trim());
     // "Not paid" and "Overdue" are filters; anything else is one of this company's stages (a saved view may still hold a plain status, which is a stage's code too).
     if (status === 'unpaid' || status === 'overdue') qs.set('status', status);
-    else if (status !== 'any') qs.set('stage', status);
+    else if (status !== 'any' && (stages.length === 0 || stages.some((s) => s.code === status || s.id === status))) qs.set('stage', status);
     if (owner !== 'any') qs.set('owner', owner);
     // A saved view may name a custom field that was deleted since: it neither filters nor sorts.
     for (const [code, v] of Object.entries(custom)) if (!fields || fields.some((f) => f.code === code)) qs.set(code, v);
-    const sortGone = CUSTOM_CODE.test(sort) && !!fields && !fields.some((f) => f.code === sort && SORTABLE_TYPES.includes(f.type));
+    const sortGone = CUSTOM_CODE.test(sort) && !fields?.some((f) => f.code === sort && SORTABLE_TYPES.includes(f.type));
     if (!sortGone && !(sort === 'date' && dir === 'desc')) {
       qs.set('sort', sort);
       qs.set('dir', dir);
     }
     return qs.toString();
-  }, [tab, query, status, owner, custom, fields, sort, dir]);
+  }, [tab, query, status, owner, custom, fields, sort, dir, stages]);
   /** The same filters without a sort, for the board and the deadline view, which order their own columns. */
   const viewQs = useMemo(() => {
     const qs = new URLSearchParams(filterQs);
@@ -185,9 +186,8 @@ export function InvoicesView() {
     // This kind of document's stages, for the filter and the editor.
     api<{ stages: DocumentStage[] }>(`/document-stages?kind=${tab}`).then((d) => setStages(d.stages)).catch(() => {});
   }, [tab, data]);
-  useEffect(() => {
-    api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {});
-  }, []);
+  const loadTeam = useCallback(() => void api<{ people: Person[] }>('/people').then((d) => setTeam(d.people)).catch(() => {}), []);
+  useEffect(() => loadTeam(), [loadTeam]);
   useEffect(() => {
     // A different filter, page or kind is a different set of documents: "all matching" no longer means what it did.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -508,7 +508,7 @@ export function InvoicesView() {
       {loading || (!error && !showing) ? (
         <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>
       ) : error ? (
-        <ErrorState error={error} what={tab === 'quote' ? 'quotes' : 'invoices'} onRetry={reload} />
+        <ErrorState error={error} what={tab === 'quote' ? 'quotes' : 'invoices'} onRetry={() => { reload(); loadTeam(); }} />
       ) : (showing?.all_count ?? 0) === 0 ? (
         <StateBox title={tab === 'quote' ? 'No quotes yet' : 'No invoices yet'} action={can(access, tab, 'add') ? <Button variant="primary" onClick={() => void create(tab)}>{tab === 'quote' ? 'New quote' : 'New invoice'}</Button> : undefined}>
           Set your GSTIN and state in Settings → Company profile so GST splits correctly.
@@ -707,6 +707,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   }, [kind]);
   const [states, setStates] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
   const [pay, setPay] = useState<{ amount: string; method: string; ref: string; date: string } | null>(null);
   const [origin] = useState(() => (typeof window === 'undefined' ? '' : window.location.origin));
@@ -715,8 +716,9 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   const load = useCallback(async () => {
     try {
       setInv(await api<Invoice>(`/invoices/${id}`));
+      setLoadError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load');
+      setLoadError(err);
     }
   }, [id]);
   useEffect(() => {
@@ -780,16 +782,20 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
     leaveAll.current();
   }, [hasLayout]);
 
-  if (!inv) return <Modal title="Loading…" onClose={onClose} wide>{error ? <p role="alert" className="text-danger-text">{error}</p> : <p role="status">Loading…</p>}</Modal>;
+  if (!inv) return <Modal title={loadError ? 'Could not open it' : 'Loading…'} onClose={onClose} wide>{loadError ? <ErrorState error={loadError} what="quote or invoice" onRetry={() => void load()} /> : <p role="status">Loading…</p>}</Modal>;
 
   const isQuote = inv.invoice_type === 'quote';
-  const locked = inv.status === 'cancelled' || (!isQuote && inv.paid_amount_in_paise > 0);
+  const mayEdit = can(access, isQuote ? 'quote' : 'invoice', 'edit');
+  const locked = !mayEdit || inv.status === 'cancelled' || (!isQuote && inv.paid_amount_in_paise > 0);
   const due = inv.total_in_paise - inv.paid_amount_in_paise;
   const printUrl = `${origin}/print/invoice/${inv.id}`;
   const text = shareText(inv, printUrl);
   const wa = waNumber(inv.bill_to_phone);
   const upi = upiLink(inv);
-  const mayEdit = can(access, isQuote ? 'quote' : 'invoice', 'edit');
+  const moveTo = async (stage_id: string) => {
+    if (!(await confirmCancelStage(inv.invoice_type, stages.find((s) => s.id === stage_id)))) return;
+    void run(() => api(`/invoices/${inv.id}/stage`, { method: 'PUT', body: { stage_id } }), 'Stage changed.');
+  };
   const markSent = () => {
     if (inv.status === 'draft' && mayEdit) void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'sent' } }));
   };
@@ -821,12 +827,12 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       <div className="flex flex-wrap items-center gap-2">
         <StatusChip tone={stageTone(inv.stage_color, inv.stage_semantic ? SEMANTIC_TONE[inv.stage_semantic] : STATUS_TONE[inv.status] ?? 'neutral')}>{inv.stage_name ?? STATUS_LABEL[inv.status] ?? inv.status}</StatusChip>
         {stages.length > 0 && !locked && inv.status !== 'paid' && (
-          <label className="flex items-center gap-1 text-sm text-ink-500">
+          <div className="flex items-center gap-1 text-sm text-ink-500">
             Stage
-            <select aria-label="Move to stage" className="h-8 rounded-md border border-line bg-surface px-2 text-sm text-ink" value={inv.stage_id ?? ''} onChange={(e) => void run(() => api(`/invoices/${inv.id}/stage`, { method: 'PUT', body: { stage_id: e.target.value } }), 'Stage changed.')}>
+            <MoveSelect label="Move to stage" className="h-8 rounded-md border border-line bg-surface px-2 text-sm text-ink" value={inv.stage_id ?? ''} onMove={moveTo}>
               {stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </label>
+            </MoveSelect>
+          </div>
         )}
         {!isQuote && inv.status !== 'paid' && <StatusChip tone={inv.payment_status === 'paid' ? 'success' : inv.payment_status === 'partial' ? 'warning' : 'neutral'}>{inv.payment_status === 'paid' ? 'Paid' : inv.payment_status === 'partial' ? 'Part paid' : 'Unpaid'}</StatusChip>}
         {inv.deal_id && <Link href={`/deals/${inv.deal_id}`} className="text-sm text-primary hover:underline">Deal: {inv.deal_name}</Link>}
@@ -850,10 +856,10 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         >
           Send by email
         </a>
-        {!isQuote && due > 0 && inv.status !== 'cancelled' && (
+        {!isQuote && mayEdit && due > 0 && inv.status !== 'cancelled' && (
           <Button variant="primary" onClick={() => setPay({ amount: (due / 100).toFixed(2), method: 'upi', ref: '', date: new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) })}>Record payment</Button>
         )}
-        {isQuote && inv.status !== 'accepted' && (
+        {isQuote && !inv.has_invoice && mayEdit && can(access, 'invoice', 'add') && (
           <Button variant="primary" onClick={() => void run(async () => { const n = await api<Invoice>(`/invoices/${inv.id}/convert`, { method: 'POST' }); onChanged(`Invoice ${n.invoice_number} created from the quote.`, n.id); })}>
             Turn into invoice
           </Button>
@@ -903,7 +909,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
               <th className="p-2 text-right">Rate</th>
               <th className="p-2 text-right">GST</th>
               <th className="p-2 text-right">Amount</th>
-              <th className="p-2" />
+              <th className="p-2"><span className="sr-only">Remove</span></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -1011,10 +1017,10 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       {error && <p role="alert" className="sticky bottom-0 z-10 rounded-md border border-danger-line bg-danger-faint p-2 text-sm text-danger-strong">{error}</p>}
       <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3">
         <span className="flex gap-2">
-          {inv.status === 'draft' && <Button onClick={() => void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'sent' } }), 'Marked as sent.')}>Mark as sent</Button>}
-          {isQuote && inv.status !== 'accepted' && inv.status !== 'rejected' && <Button onClick={() => void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'rejected' } }), 'Quote marked rejected.')}>Customer said no</Button>}
+          {mayEdit && inv.status === 'draft' && <Button onClick={() => void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'sent' } }), 'Marked as sent.')}>Mark as sent</Button>}
+          {mayEdit && isQuote && inv.status !== 'accepted' && inv.status !== 'rejected' && <Button onClick={() => void run(() => api(`/invoices/${inv.id}/status`, { method: 'PUT', body: { status: 'rejected' } }), 'Quote marked rejected.')}>Customer said no</Button>}
         </span>
-        {(isQuote || (inv.paid_amount_in_paise === 0 && inv.status !== 'cancelled')) && (
+        {(isQuote ? can(access, 'quote', 'delete') : mayEdit && inv.paid_amount_in_paise === 0 && inv.status !== 'cancelled') && (
           <Button
             variant="danger"
             onClick={async () => {

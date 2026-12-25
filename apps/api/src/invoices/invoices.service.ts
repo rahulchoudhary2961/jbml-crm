@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { GST_STATES, documentTotals, gstSplit, lineAmounts } from '../common/gst.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { formatMoney } from '../common/money.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, requireCan, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
@@ -572,6 +573,8 @@ export class InvoicesService {
     const inv = result.rows[0];
     return {
       ...inv,
+      // Whether a quote already has an invoice that still stands: only then can it not be turned into one (CRM-39).
+      has_invoice: inv.invoice_type === 'quote' && (await this.db.transaction((client) => hasInvoice(client, invoiceId), { tenantId })),
       place_of_supply_name: inv.place_of_supply ? GST_STATES[inv.place_of_supply] ?? null : null,
       line_items: lineItems,
       payments: payments.rows,
@@ -631,6 +634,13 @@ export class InvoicesService {
          FROM invoice_line_items WHERE invoice_id = $1`,
         [quoteId, id]
       );
+      // A quote billed straight to a company has no contact to take the customer from, so the invoice takes what the quote shows.
+      if (!quote.contact_id) {
+        await client.query(
+          `UPDATE invoices SET bill_to_name = $2, bill_to_address = $3, bill_to_gstin = $4, bill_to_phone = $5, bill_to_email = $6 WHERE id = $1`,
+          [id, quote.bill_to_name, quote.bill_to_address, quote.bill_to_gstin, quote.bill_to_phone, quote.bill_to_email]
+        );
+      }
       await client.query(`UPDATE invoices SET source_quote_id = $1 WHERE id = $2`, [quoteId, id]);
       await client.query(`UPDATE invoices SET status = 'accepted', updated_at = now() WHERE id = $1`, [quoteId]);
       await this.recalculate(client, tenantId, id);
@@ -648,7 +658,8 @@ export class InvoicesService {
     if (!inv) throw new NotFoundException('Not found');
     if (inv.invoice_type === 'quote') {
       // A quote goes to the recycle bin for 30 days (CRM-29); its number stays reserved until it is purged.
-      await this.db.transaction((client) => moveToBin(client, 'invoices', [invoiceId], userId, "AND invoice_type = 'quote'"), { tenantId, userId });
+      const moved = await this.db.transaction((client) => moveToBin(client, 'invoices', [invoiceId], userId, "AND invoice_type = 'quote'"), { tenantId, userId });
+      if (moved.length === 0) throw new ForbiddenException('You can see this quote but your role does not let you delete it.');
       return { deleted: true };
     }
     if (Number(inv.paid_amount_in_paise) > 0) throw new BadRequestException('An invoice with payments cannot be cancelled');
@@ -674,17 +685,13 @@ export class InvoicesService {
 
     return this.db.transaction(async (client) => {
       // Lock the invoice row so two payments at once cannot both read the old total.
-      const invoice = await client.query(
-        `SELECT total_in_paise, paid_amount_in_paise, invoice_type, status FROM invoices WHERE id = $1 FOR UPDATE`,
-        [invoiceId]
-      );
-      if (invoice.rows.length === 0) throw new NotFoundException('Invoice not found');
-      const inv = invoice.rows[0];
+      if (!(await lockDocument(client, invoiceId))) throw new NotFoundException('Invoice not found');
+      const inv = (await client.query(`SELECT total_in_paise, paid_amount_in_paise, invoice_type, status FROM invoices WHERE id = $1`, [invoiceId])).rows[0];
       if (inv.invoice_type !== 'invoice') throw new BadRequestException('Payments are recorded on invoices, not quotes');
       if (inv.status === 'cancelled') throw new BadRequestException('This invoice is cancelled');
       const newPaid = Number(inv.paid_amount_in_paise) + amount;
       if (newPaid > Number(inv.total_in_paise)) {
-        throw new BadRequestException(`That is more than the ₹${((Number(inv.total_in_paise) - Number(inv.paid_amount_in_paise)) / 100).toFixed(2)} still due`);
+        throw new BadRequestException(`That is more than the ${formatMoney(Number(inv.total_in_paise) - Number(inv.paid_amount_in_paise))} still due`);
       }
 
       await client.query(

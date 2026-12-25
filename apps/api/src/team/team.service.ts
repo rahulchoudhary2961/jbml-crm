@@ -14,7 +14,7 @@ const INVITE_DAYS = 7;
 function cleanUpi(v: unknown): string | null {
   if (v === undefined || v === null || v === '') return null;
   const u = typeof v === 'string' ? v.trim() : '';
-  if (!/^[a-zA-Z0-9.-_]{2,256}@[a-zA-Z]{2,64}$/.test(u)) throw new BadRequestException('UPI ID should look like sharmatextiles@okhdfcbank');
+  if (!/^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/.test(u)) throw new BadRequestException('UPI ID should look like sharmatextiles@okhdfcbank');
   return u;
 }
 
@@ -90,7 +90,7 @@ export class TeamService {
     const { gstin, state: fromGstin } = parseGstin(b.gstin);
     const state = fromGstin ?? cleanStateCode(b.state);
     const email = typeof b.email === 'string' ? b.email.trim() : '';
-    if (email && !/^[^s@]+@[^s@]+.[^s@]+$/.test(email)) throw new BadRequestException('Enter a valid email');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email');
     const text = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).trim() : '') || null;
     try {
       await this.db.query(

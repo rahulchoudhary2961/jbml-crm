@@ -77,6 +77,8 @@ export interface Invoice extends InvoiceSummary {
   bill_to_phone: string | null;
   bill_to_email: string | null;
   source_quote_id: string | null;
+  /** A quote that already has an invoice that still stands. */
+  has_invoice: boolean;
   deal_name: string | null;
   line_items: LineItem[];
   payments: Payment[];

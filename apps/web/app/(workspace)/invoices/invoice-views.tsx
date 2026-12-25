@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MoveSelect } from '@/components/crm/MoveSelect';
 import { StageDot } from '@/components/crm/StageColor';
-import { Button } from '@/components/ui';
+import { Button, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, rupees } from '@/lib/deals';
@@ -12,6 +13,12 @@ import { ErrorState, StateBox } from '../tasks/task-ui';
 type BoardStage = DocumentStage & { total: number; value: number; invoices: InvoiceSummary[] };
 type ListPage = { invoices: InvoiceSummary[]; total: number };
 
+/** Moving an invoice to a lost stage cancels it for good, so it is asked first, as the Cancel button does. Any other move goes ahead. */
+export async function confirmCancelStage(kind: 'quote' | 'invoice', stage: DocumentStage | undefined): Promise<boolean> {
+  if (kind !== 'invoice' || stage?.semantic !== 'lost') return true;
+  return !!(await confirmAction('Cancel this invoice? Its number stays used so the series has no gaps.'));
+}
+
 /** The page sizes: a column loads this many cards, and "Show more" adds this many again. */
 const FIRST = 25;
 const MORE = 25;
@@ -20,6 +27,7 @@ function Card({ i, kind, onOpen, draggable, extra }: { i: InvoiceSummary; kind: 
   const due = i.total_in_paise - i.paid_amount_in_paise;
   return (
     <article
+      data-card={i.id}
       draggable={draggable}
       onDragStart={(e) => {
         e.dataTransfer.setData('text/plain', i.id);
@@ -97,7 +105,7 @@ export function InvoiceBoard({
   };
 
   const move = async (i: InvoiceSummary, stage: BoardStage) => {
-    if (i.stage_id === stage.id) return;
+    if (i.stage_id === stage.id || !(await confirmCancelStage(kind, stage))) return;
     try {
       await api(`/invoices/${i.id}/stage`, { method: 'PUT', body: { stage_id: stage.id } });
       onNotice(true, `${i.invoice_number} moved to ${stage.name}.`);
@@ -155,12 +163,12 @@ export function InvoiceBoard({
                   draggable={mine}
                   extra={
                     mine && (
-                      <label className="hidden items-center gap-2 text-xs text-ink-500 group-focus-within:flex group-hover:flex">
+                      <div className="hidden items-center gap-2 text-xs text-ink-500 group-focus-within:flex group-hover:flex">
                         Move to
-                        <select aria-label={`Move ${i.invoice_number} to`} className="h-7 flex-1 rounded-md border border-line bg-surface px-1 text-xs" value={i.stage_id ?? ''} onChange={(e) => { const t = cols.find((x) => x.id === e.target.value); if (t) void move(i, t); }}>
+                        <MoveSelect label={`Move ${i.invoice_number} to`} cardId={i.id} className="h-7 flex-1 rounded-md border border-line bg-surface px-1 text-xs" value={i.stage_id ?? ''} onMove={(to) => { const t = cols.find((x) => x.id === to); return t && move(i, t); }}>
                           {cols.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-                        </select>
-                      </label>
+                        </MoveSelect>
+                      </div>
                     )
                   }
                 />
