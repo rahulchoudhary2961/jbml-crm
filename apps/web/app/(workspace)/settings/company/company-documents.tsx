@@ -178,13 +178,14 @@ function AssetRow({ kind, label, hint, has, busy, act }: { kind: string; label: 
       <div className="flex h-16 w-24 items-center justify-center rounded-md border border-line bg-surface-subtle">
         {has && src ? <img src={src} alt={`${label} on file`} className="max-h-16 max-w-24" /> : <span className="text-xs text-ink-500">None</span>}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <div className="flex min-w-48 flex-1 flex-col gap-1">
         <span className="text-base font-medium">{label}</span>
         <span className="text-xs text-ink-500">{hint} PNG or JPEG, up to 1 MB.</span>
         <span className="flex flex-wrap items-center gap-2">
           <input
             type="file"
             accept="image/png,image/jpeg"
+            className="min-w-0 max-w-full"
             aria-label={`Upload ${label.toLowerCase()}`}
             disabled={busy}
             onChange={(e) => {

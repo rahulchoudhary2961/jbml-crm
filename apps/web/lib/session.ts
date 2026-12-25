@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { api, clearSession } from './api';
 
 export interface Me {
@@ -33,15 +33,19 @@ export function refreshMe() {
   return load();
 }
 
+const subscribe = (changed: () => void) => {
+  listeners.add(changed);
+  return () => {
+    listeners.delete(changed);
+  };
+};
+
 /** The signed-in person and their company, or null while loading. */
 export function useMe(): Me | null {
-  const [me, setMe] = useState<Me | null>(current);
+  // The server renders without anyone signed in, so the first client render must too, even when the answer is already here.
+  const me = useSyncExternalStore(subscribe, () => current, () => null);
   useEffect(() => {
-    listeners.add(setMe);
     if (!current) void load().catch(() => {});
-    return () => {
-      listeners.delete(setMe);
-    };
   }, []);
   return me;
 }

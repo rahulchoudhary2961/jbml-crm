@@ -100,7 +100,7 @@ export function Topbar() {
 
   return (
     <header className="relative z-20 flex h-topbar shrink-0 items-center gap-3 border-b border-line bg-surface px-4">
-      <div ref={searchBox} className="relative w-full max-w-96">
+      <div ref={searchBox} className="relative w-full min-w-0 max-w-96">
         <div className="flex h-9 items-center gap-2 rounded-md border border-line bg-surface-subtle px-3 focus-within:ring">
           <Search aria-hidden="true" size={16} className="shrink-0 text-ink-500" />
           <label htmlFor="global-search" className="sr-only">
@@ -164,9 +164,12 @@ export function Topbar() {
       </div>
 
       <div className="ml-auto flex items-center gap-2" ref={menuRef}>
-        <Button variant="secondary" disabled title="The AI assistant comes in a later release" leadingIcon={<Sparkles size={16} className="text-ai" />}>
-          Ask AI
-        </Button>
+        {/* No room for it on a phone, and it does nothing yet. */}
+        <span className="hidden md:block">
+          <Button variant="secondary" disabled title="The AI assistant comes in a later release" leadingIcon={<Sparkles size={16} className="text-ai" />}>
+            Ask AI
+          </Button>
+        </span>
 
         <div className="relative">
           <Button

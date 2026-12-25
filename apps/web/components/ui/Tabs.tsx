@@ -42,7 +42,7 @@ export function Tabs({ tabs, value, onChange, label, idPrefix, className }: Tabs
   };
 
   return (
-    <div role="tablist" aria-label={label} className={cn('flex gap-4 border-b border-line', className)}>
+    <div role="tablist" aria-label={label} className={cn('flex gap-4 overflow-x-auto overflow-y-hidden border-b border-line', className)}>
       {tabs.map((tab, i) => {
         const selected = tab.id === value;
         return (
