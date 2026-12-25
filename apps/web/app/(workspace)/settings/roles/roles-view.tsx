@@ -5,10 +5,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
-import { ACTION_LABEL, ENTITY_LABEL, LEVEL_LABEL, refreshAccess, type Action, type Entity, type Level } from '@/lib/access';
+import { ENTITY_LABEL, LEVEL_LABEL, refreshAccess, type Action, type Entity, type Level, type StageAction, type Switch } from '@/lib/access';
 import { isAdmin, useMe } from '@/lib/session';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
+import { Check, Extra, KindCard, LevelGrid, LevelSelect, StageRulesEditor, YesNoSelect, roleField as field, type RoleStage, type StageRules } from './role-cards';
 
 interface Role {
   id: string;
@@ -17,11 +18,15 @@ interface Role {
   is_default: boolean;
   rights: Record<string, boolean>;
   permissions: Record<Entity, Record<Action, Level>>;
+  /** Move is null while it follows Edit; automation and observer hold what applies now. */
+  switches: Record<Entity, Partial<Record<Switch, Level | null>>>;
+  /** Only the stages where the role differs. */
+  stage_permissions: Partial<Record<Entity, StageRules>>;
   /** Deal permissions that differ for one pipeline (CRM-36): only the overrides; anything missing follows the general deal level. */
-  pipeline_permissions: Record<string, Partial<Record<Action, Level>>>;
+  pipeline_permissions: Record<string, Partial<Record<Action | 'move', Level>>>;
   /** Levels on a company's own record types (CRM-47): there's no general "item" row above these to fall back on, so a type with
-   * nothing here is "none", not "as above". */
-  type_permissions: Record<string, Partial<Record<Action, Level>>>;
+   * nothing here is "none", not "as above". Only move (as edit) and automation (as the role's general right) follow something. */
+  type_permissions: Record<string, Partial<Record<Action | 'move' | 'automation', Level>>>;
   member_ids: string[];
 }
 interface Person {
@@ -36,6 +41,7 @@ interface RolesData {
   roles: Role[];
   pipelines: { id: string; name: string; is_default: boolean }[];
   record_types: { id: string; name: string }[];
+  stages: Partial<Record<Entity, RoleStage[]>>;
   people: Person[];
   entities: Entity[];
   actions: Action[];
@@ -43,8 +49,12 @@ interface RolesData {
   rights: Record<string, string>;
 }
 
-const field = 'h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring';
-const YES_NO: Action[] = ['add', 'import', 'export'];
+const YES_NO: [Action, string][] = [['add', 'Add new ones'], ['import', 'Import from a file'], ['export', 'Export to a file']];
+const LEVEL_ACTIONS: [Action, string][] = [['read', 'View'], ['edit', 'Edit'], ['delete', 'Delete']];
+const plain = (l: Level | undefined) => LEVEL_LABEL[l ?? 'none'].toLowerCase();
+/** What a closed card says: enough to compare roles without opening everything. */
+const summaryOf = (p: Partial<Record<Action, Level>>, move: Level | null | undefined) =>
+  (p.read ?? 'none') === 'none' && (p.edit ?? 'none') === 'none' ? 'View: no access' : `View: ${plain(p.read)} · Edit: ${plain(p.edit)}${move ? ` · Move: ${plain(move)}` : ''} · Delete: ${plain(p.delete)}`;
 
 /**
  * Roles and permissions for CRM (ADM-05), after Bitrix24's CRM access permissions: for each kind of record a role
@@ -91,18 +101,37 @@ export function RolesView() {
 
   const active = data?.roles.find((r) => r.id === activeId) ?? null;
   useEffect(() => {
-    setDraft(active ? { ...active, permissions: structuredClone(active.permissions), pipeline_permissions: structuredClone(active.pipeline_permissions ?? {}), type_permissions: structuredClone(active.type_permissions ?? {}), rights: { ...active.rights } } : null);
+    setDraft(active ? { ...active, permissions: structuredClone(active.permissions), switches: structuredClone(active.switches), stage_permissions: structuredClone(active.stage_permissions ?? {}), pipeline_permissions: structuredClone(active.pipeline_permissions ?? {}), type_permissions: structuredClone(active.type_permissions ?? {}), rights: { ...active.rights } } : null);
     setDirty(false);
   }, [active]);
 
   const locked = draft?.system_key === 'administrator';
+  const touched = () => {
+    setDirty(true);
+    setMessage('');
+  };
+  const setSwitch = (entity: Entity, key: Switch, level: Level | null) => {
+    setDraft((d) => (d ? { ...d, switches: { ...d.switches, [entity]: { ...d.switches[entity], [key]: level } } } : d));
+    touched();
+  };
+  /** One level at one stage; null puts the stage back on the levels above it. */
+  const setStage = (entity: Entity, stage: string, action: StageAction, level: Level | null) => {
+    setDraft((d) => {
+      if (!d) return d;
+      const mine = { ...d.stage_permissions[entity]?.[stage] };
+      if (level === null) delete mine[action];
+      else mine[action] = level;
+      return { ...d, stage_permissions: { ...d.stage_permissions, [entity]: { ...d.stage_permissions[entity], [stage]: mine } } };
+    });
+    touched();
+  };
   const set = (entity: Entity, action: Action, level: Level) => {
     setDraft((d) => (d ? { ...d, permissions: { ...d.permissions, [entity]: { ...d.permissions[entity], [action]: level } } } : d));
     setDirty(true);
     setMessage('');
   };
-  /** One cell of the "Deals by pipeline" table; null puts the pipeline back on the role's general deal level. */
-  const setPipeline = (pipelineId: string, action: Action, level: Level | null) => {
+  /** One setting of one pipeline; null puts the pipeline back on the role's general deal level. */
+  const setPipeline = (pipelineId: string, action: Action | 'move', level: Level | null) => {
     setDraft((d) => {
       if (!d) return d;
       const mine = { ...d.pipeline_permissions[pipelineId] };
@@ -113,8 +142,8 @@ export function RolesView() {
     setDirty(true);
     setMessage('');
   };
-  /** One cell of a record type's table; null means "none" (there's no general level to fall back on, unlike a pipeline). */
-  const setType = (typeId: string, action: Action, level: Level | null) => {
+  /** One setting of a record type; null means "none" (there's no general level to fall back on, unlike a pipeline), or "as edit" for move. */
+  const setType = (typeId: string, action: Action | 'move' | 'automation', level: Level | null) => {
     setDraft((d) => {
       if (!d) return d;
       const mine = { ...d.type_permissions[typeId] };
@@ -142,15 +171,37 @@ export function RolesView() {
   };
 
   const save = async () => {
-    if (!draft) return;
+    if (!draft || !active) return;
+    // Move is always sent (null: as edit). Automation and observer only when changed, so an untouched one keeps following the role's general right.
+    const permissions = Object.fromEntries(
+      (data?.entities ?? []).map((e) => {
+        const now = draft.switches[e] ?? {};
+        const was = active.switches[e] ?? {};
+        return [e, { ...draft.permissions[e], ...Object.fromEntries(Object.entries(now).filter(([k, v]) => k === 'move' || v !== was[k as Switch])) }];
+      }),
+    );
+    // Every stage that has or had a rule is sent whole; null takes a level off.
+    const stageRules: Record<string, Record<string, Record<string, Level | null>>> = {};
+    for (const e of data?.entities ?? []) {
+      for (const key of new Set([...Object.keys(active.stage_permissions[e] ?? {}), ...Object.keys(draft.stage_permissions[e] ?? {})])) {
+        const actions = new Set([...Object.keys(active.stage_permissions[e]?.[key] ?? {}), ...Object.keys(draft.stage_permissions[e]?.[key] ?? {})]) as Set<StageAction>;
+        if (actions.size) (stageRules[e] ??= {})[key] = Object.fromEntries([...actions].map((a) => [a, draft.stage_permissions[e]?.[key]?.[a] ?? null]));
+      }
+    }
+    // Which kinds of record it covers is set on each card; the general right stays as it is.
+    const { automation: _general, ...rights } = draft.rights;
     // Every pipeline and action is sent: a level sets the override, null takes it off.
     const overrides: Record<string, Record<string, Level | null>> = {};
-    for (const p of data?.pipelines ?? []) overrides[p.id] = Object.fromEntries((data?.actions ?? []).map((a) => [a, draft.pipeline_permissions[p.id]?.[a] ?? null]));
+    for (const p of data?.pipelines ?? []) overrides[p.id] = Object.fromEntries([...(data?.actions ?? []), 'move' as const].map((a) => [a, draft.pipeline_permissions[p.id]?.[a] ?? null]));
     // Every record type and action is sent too: a level sets it, null takes the row off (back to "none").
     const typeOverrides: Record<string, Record<string, Level | null>> = {};
-    for (const t of data?.record_types ?? []) typeOverrides[t.id] = Object.fromEntries((data?.actions ?? []).map((a) => [a, draft.type_permissions[t.id]?.[a] ?? null]));
+    for (const t of data?.record_types ?? []) {
+      typeOverrides[t.id] = Object.fromEntries([...(data?.actions ?? []), 'move' as const].map((a) => [a, draft.type_permissions[t.id]?.[a] ?? null]));
+      const automation = draft.type_permissions[t.id]?.automation;
+      if (automation !== active.type_permissions[t.id]?.automation) typeOverrides[t.id].automation = automation ?? null;
+    }
     await run(
-      () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions: draft.permissions, rights: draft.rights, pipeline_permissions: overrides, type_permissions: typeOverrides } }),
+      () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions, rights, stage_permissions: stageRules, pipeline_permissions: overrides, type_permissions: typeOverrides } }),
       'Saved. It applies to everyone in this role on their next click.',
     );
   };
@@ -251,159 +302,91 @@ export function RolesView() {
             </div>
             {locked && <p className="rounded-md border border-line bg-surface-subtle p-3 text-base text-ink-700">The Administrator role always allows everything and cannot be changed.</p>}
 
-            <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-              <table className="w-full min-w-[56rem] text-left text-base">
-                <caption className="sr-only">What {active.name} may do with each kind of record</caption>
-                <thead>
-                  <tr className="border-b border-line text-sm text-ink-500">
-                    <th scope="col" className="p-2 font-medium">
-                      Records
-                    </th>
-                    {data.actions.map((a) => (
-                      <th key={a} scope="col" className="p-2 font-medium">
-                        {ACTION_LABEL[a]}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.entities.map((e) => (
-                    <tr key={e} className="border-b border-line last:border-0">
-                      <th scope="row" className="p-2 font-medium">
-                        {ENTITY_LABEL[e]}
-                      </th>
-                      {data.actions.map((a) => (
-                        <td key={a} className="p-1">
-                          <select
-                            aria-label={`${ACTION_LABEL[a]} ${ENTITY_LABEL[e].toLowerCase()}`}
-                            disabled={locked}
-                            className={cn(field, 'w-full min-w-28 px-2')}
-                            value={draft.permissions[e][a]}
-                            onChange={(ev) => set(e, a, ev.target.value as Level)}
-                          >
-                            {(YES_NO.includes(a) ? (['none', 'all'] as Level[]) : data.levels).map((l) => (
-                              <option key={l} value={l}>
-                                {YES_NO.includes(a) ? (l === 'none' ? 'No' : 'Yes') : LEVEL_LABEL[l]}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
+            <div className="flex flex-col gap-2">
+              {data.entities.map((e, i) => {
+                const label = ENTITY_LABEL[e].toLowerCase();
+                const p = draft.permissions[e];
+                const s = draft.switches[e] ?? {};
+                const stages = data.stages[e] ?? [];
+                const pipelineSet = (id: string) => Object.keys(draft.pipeline_permissions[id] ?? {}).length > 0;
+                return (
+                  <KindCard key={`${active.id}:${e}`} title={ENTITY_LABEL[e]} summary={summaryOf(p, s.move)} open={i === 0}>
+                    <LevelGrid>
+                      {LEVEL_ACTIONS.slice(0, 2).map(([a, name]) => (
+                        <LevelSelect key={a} label={name} about={label} disabled={locked} value={p[a]} onChange={(l) => set(e, a, l ?? 'none')} />
                       ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      {'move' in s && <LevelSelect label="Move to another stage" about={label} follow="Same as Edit" disabled={locked} value={s.move ?? null} onChange={(l) => setSwitch(e, 'move', l)} />}
+                      <LevelSelect label="Delete" about={label} disabled={locked} value={p.delete} onChange={(l) => set(e, 'delete', l ?? 'none')} />
+                    </LevelGrid>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2">
+                      {YES_NO.map(([a, name]) => (
+                        <Check key={a} label={name} about={label} disabled={locked} checked={p[a] === 'all'} onChange={(on) => set(e, a, on ? 'all' : 'none')} />
+                      ))}
+                      <Check label="Manage automation" about={label} disabled={locked} checked={locked || s.automation === 'all'} onChange={(on) => setSwitch(e, 'automation', on ? 'all' : 'none')} />
+                    </div>
+                    {'observer' in s && (
+                      <Check label="People who observe a lead may view and edit it, whatever is chosen above" disabled={locked} checked={locked || s.observer === 'all'} onChange={(on) => setSwitch(e, 'observer', on ? 'all' : 'none')} />
+                    )}
+                    {e === 'deal' && data.pipelines.length > 1 && (
+                      <Extra title="Different in single pipelines" count={data.pipelines.filter((x) => pipelineSet(x.id)).length} help="The deal levels above apply to every pipeline. Here one can differ, for example view all deals in Sales but only their own in Renewals.">
+                        {data.pipelines.map((x) => (
+                          <fieldset key={x.id} disabled={locked} className="rounded-md border border-line p-3">
+                            <legend className="px-1 text-base font-medium">{x.name}</legend>
+                            <LevelGrid>
+                              {([['read', 'View'], ['edit', 'Edit'], ['move', 'Move to another stage'], ['delete', 'Delete']] as const).map(([a, name]) => (
+                                <LevelSelect key={a} label={name} about={`deals in ${x.name}`} follow="As above" disabled={locked} value={draft.pipeline_permissions[x.id]?.[a] ?? null} onChange={(l) => setPipeline(x.id, a, l)} />
+                              ))}
+                              {YES_NO.map(([a, name]) => (
+                                <YesNoSelect key={a} label={name} about={`deals in ${x.name}`} follow="As above" disabled={locked} value={draft.pipeline_permissions[x.id]?.[a] ?? null} onChange={(l) => setPipeline(x.id, a, l)} />
+                              ))}
+                            </LevelGrid>
+                          </fieldset>
+                        ))}
+                      </Extra>
+                    )}
+                    {stages.length > 0 && (
+                      <StageRulesEditor
+                        what={label}
+                        stages={stages}
+                        rules={draft.stage_permissions[e] ?? {}}
+                        pipelineName={data.pipelines.length > 1 ? (id) => data.pipelines.find((x) => x.id === id)?.name ?? 'Pipeline' : undefined}
+                        disabled={locked}
+                        onChange={(stage, a, l) => setStage(e, stage, a, l)}
+                      />
+                    )}
+                  </KindCard>
+                );
+              })}
+              {(data.record_types ?? []).map((t) => {
+                const p = draft.type_permissions[t.id] ?? {};
+                const about = t.name.toLowerCase();
+                return (
+                  <KindCard key={`${active.id}:${t.id}`} title={t.name} summary={`Your own record type · ${summaryOf(p, p.move)}`}>
+                    <LevelGrid>
+                      {LEVEL_ACTIONS.slice(0, 2).map(([a, name]) => (
+                        <LevelSelect key={a} label={name} about={about} disabled={locked} value={p[a] ?? 'none'} onChange={(l) => setType(t.id, a, l === 'none' ? null : l)} />
+                      ))}
+                      <LevelSelect label="Move to another stage" about={about} follow="Same as Edit" disabled={locked} value={p.move ?? null} onChange={(l) => setType(t.id, 'move', l)} />
+                      <LevelSelect label="Delete" about={about} disabled={locked} value={p.delete ?? 'none'} onChange={(l) => setType(t.id, 'delete', l === 'none' ? null : l)} />
+                    </LevelGrid>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2">
+                      {YES_NO.map(([a, name]) => (
+                        <Check key={a} label={name} about={about} disabled={locked} checked={p[a] === 'all'} onChange={(on) => setType(t.id, a, on ? 'all' : null)} />
+                      ))}
+                      <Check label="Manage automation" about={about} disabled={locked} checked={locked || (p.automation ?? (draft.rights.automation ? 'all' : 'none')) === 'all'} onChange={(on) => setType(t.id, 'automation', on ? 'all' : 'none')} />
+                    </div>
+                  </KindCard>
+                );
+              })}
             </div>
-            {data.pipelines.length > 1 && (
-              <section aria-label="Deals by pipeline" className="flex flex-col gap-2">
-                <h3 className="text-md font-semibold">Deals by pipeline</h3>
-                <p className="text-sm text-ink-500">
-                  The deal row above applies to every pipeline. Here a pipeline can differ: for example read all deals in Sales, but only your own in Renewals, or none in Partners.
-                </p>
-                <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-                  <table className="w-full min-w-[56rem] text-left text-base">
-                    <caption className="sr-only">What {active.name} may do with deals in each pipeline</caption>
-                    <thead>
-                      <tr className="border-b border-line text-sm text-ink-500">
-                        <th scope="col" className="p-2 font-medium">
-                          Pipeline
-                        </th>
-                        {data.actions.map((a) => (
-                          <th key={a} scope="col" className="p-2 font-medium">
-                            {ACTION_LABEL[a]}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.pipelines.map((p) => (
-                        <tr key={p.id} className="border-b border-line last:border-0">
-                          <th scope="row" className="p-2 font-medium">
-                            {p.name}
-                            {p.is_default && <span className="ml-2 text-sm font-normal text-ink-500">Default</span>}
-                          </th>
-                          {data.actions.map((a) => (
-                            <td key={a} className="p-1">
-                              <select
-                                aria-label={`${ACTION_LABEL[a]} deals in ${p.name}`}
-                                disabled={locked}
-                                className={cn(field, 'w-full min-w-28 px-2')}
-                                value={draft.pipeline_permissions[p.id]?.[a] ?? ''}
-                                onChange={(ev) => setPipeline(p.id, a, ev.target.value === '' ? null : (ev.target.value as Level))}
-                              >
-                                <option value="">As above</option>
-                                {(YES_NO.includes(a) ? (['none', 'all'] as Level[]) : data.levels).map((l) => (
-                                  <option key={l} value={l}>
-                                    {YES_NO.includes(a) ? (l === 'none' ? 'No' : 'Yes') : LEVEL_LABEL[l]}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
-            {(data.record_types ?? []).length > 0 && (
-              <section aria-label="Record types" className="flex flex-col gap-2">
-                <h3 className="text-md font-semibold">Record types</h3>
-                <p className="text-sm text-ink-500">Each of the company’s own record types has its own levels: there’s no general row above these, so a type left blank here is “none” for this role.</p>
-                <div className="overflow-x-auto rounded-lg border border-line bg-surface">
-                  <table className="w-full min-w-[56rem] text-left text-base">
-                    <caption className="sr-only">What {active.name} may do with each record type</caption>
-                    <thead>
-                      <tr className="border-b border-line text-sm text-ink-500">
-                        <th scope="col" className="p-2 font-medium">
-                          Record type
-                        </th>
-                        {data.actions.map((a) => (
-                          <th key={a} scope="col" className="p-2 font-medium">
-                            {ACTION_LABEL[a]}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.record_types.map((t) => (
-                        <tr key={t.id} className="border-b border-line last:border-0">
-                          <th scope="row" className="p-2 font-medium">
-                            {t.name}
-                          </th>
-                          {data.actions.map((a) => (
-                            <td key={a} className="p-1">
-                              <select
-                                aria-label={`${ACTION_LABEL[a]} ${t.name.toLowerCase()}`}
-                                disabled={locked}
-                                className={cn(field, 'w-full min-w-28 px-2')}
-                                value={draft.type_permissions[t.id]?.[a] ?? 'none'}
-                                onChange={(ev) => setType(t.id, a, ev.target.value === 'none' ? null : (ev.target.value as Level))}
-                              >
-                                {(YES_NO.includes(a) ? (['none', 'all'] as Level[]) : data.levels).map((l) => (
-                                  <option key={l} value={l}>
-                                    {YES_NO.includes(a) ? (l === 'none' ? 'No' : 'Yes') : LEVEL_LABEL[l]}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
             <p className="text-sm text-ink-500">
-              “Own” means records the person is responsible for. “Own and shared” adds records marked visible to everyone. Exporting hides the Export button; the list a person can export is already limited by what they may view.
+              “Own” means records the person is responsible for. “Own and shared” adds records marked visible to everyone. Moving a record to another stage needs the right to edit it as well. Someone with several roles gets the highest level of any of them.
             </p>
 
             <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
               <legend className="px-1 text-base font-medium">Settings this role may change</legend>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {Object.entries(data.rights).map(([key, label]) => (
+                {Object.entries(data.rights).filter(([key]) => key !== 'automation').map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 text-base">
                     <input type="checkbox" checked={locked || draft.rights[key] === true} onChange={(e) => setRight(key, e.target.checked)} />
                     {label}
@@ -412,8 +395,8 @@ export function RolesView() {
               </div>
             </fieldset>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="flex-1" />
+            <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-line bg-surface p-2">
+              <span className="flex-1 text-sm text-ink-500">{dirty ? 'You have changes that are not saved.' : ''}</span>
               {message && !dirty && (
                 <p role="status" className="text-sm text-success-strong">
                   {message}

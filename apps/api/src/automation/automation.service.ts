@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
-import { canEditSql, hasRight, requireCan, requireRight } from '../common/access.js';
+import { canAutomate, canEditSql, hasRight, requireAutomation, requireCan, requireRight } from '../common/access.js';
 import { BUILTIN } from '../documents/builtin-templates.js';
 import { CustomFieldsService, type AnyEntity } from '../custom-fields/custom-fields.service.js';
 import { customFields, typeFields } from './custom.js';
@@ -143,7 +143,7 @@ export class AutomationService {
         pipeline_id: pipelineId,
         stages,
         items: items.map((r) => ({ ...r, timing_text: r.kind === 'rule' ? describeTiming(r.timing as Timing, label) : null, conditions_text: describeConditions(r.conditions as Conditions, label, show) })),
-        can_edit: await hasRight(this.db, ctx, 'automation'),
+        can_edit: await canAutomate(this.db, ctx, entity, pipelineId),
         can_test: entity === 'deal' && (await hasRight(this.db, ctx, 'crm_settings')),
       };
     }, ctx);
@@ -197,11 +197,11 @@ export class AutomationService {
    */
   async save(ctx: Ctx, body: { entity?: unknown; pipeline_id?: unknown; items?: unknown }) {
     const entity = entityOf(body?.entity);
-    await requireRight(this.db, ctx, 'automation', 'manage automation rules');
     const items = Array.isArray(body?.items) ? (body.items as Record<string, any>[]) : null;
     if (!items) throw new BadRequestException('Send the rules');
     const pipelineId = entity === 'deal' || entity === 'item' ? String(body.pipeline_id ?? '') : null;
     if ((entity === 'deal' || entity === 'item') && !UUID.test(pipelineId!)) throw new BadRequestException(entity === 'item' ? 'Choose a record type' : 'Choose a pipeline');
+    await requireAutomation(this.db, ctx, entity, 'manage automation rules', pipelineId);
     const fields = await this.fieldsOf(ctx, entity, pipelineId);
     await this.db.transaction(async (c) => {
       if (pipelineId && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [pipelineId])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
@@ -248,12 +248,15 @@ export class AutomationService {
    */
   async transfer(ctx: Ctx, body: { ids?: unknown; mode?: unknown; to_pipeline_id?: unknown; to_stage?: unknown; entity?: unknown }) {
     const entity = entityOf(body?.entity);
-    await requireRight(this.db, ctx, 'automation', 'manage automation rules');
     const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
     if (!ids.length) throw new BadRequestException('Select at least one rule');
     const mode = body.mode === 'copy' ? 'copy' : 'move';
     const toPipeline = entity === 'deal' || entity === 'item' ? String(body.to_pipeline_id ?? '') : null;
     const toStage = String(body.to_stage ?? '');
+    if (toPipeline !== null && !UUID.test(toPipeline)) throw new BadRequestException(entity === 'item' ? 'Choose a record type' : 'Choose a pipeline');
+    // Both ends: rules of one record type can be moved to another, and each has its own permission.
+    await requireAutomation(this.db, ctx, entity, 'manage automation rules', toPipeline);
+    if (entity === 'item') await this.requireForRules(ctx, ids);
     return this.db.transaction(async (c) => {
       if (toPipeline && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [toPipeline])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
       if (!(await stagesOf(c, entity, toPipeline)).some((s) => s.key === toStage)) throw new BadRequestException('Choose a stage to move them to');
@@ -282,9 +285,16 @@ export class AutomationService {
     }, ctx);
   }
 
+  /** The person may manage the automation these rules belong to. Rules that are gone are left to the caller. */
+  private async requireForRules(ctx: Ctx, ids: unknown[]) {
+    const known = ids.filter((x): x is string => typeof x === 'string' && UUID.test(x));
+    const groups = (await this.db.query(`SELECT DISTINCT entity, pipeline_id FROM automation_rules WHERE id = ANY($1::uuid[])`, [known], ctx)).rows;
+    for (const g of groups) await requireAutomation(this.db, ctx, g.entity as AutoEntity, 'manage automation rules', g.pipeline_id as string | null);
+  }
+
   async undoTransfer(ctx: Ctx, body: { undo?: any }) {
-    await requireRight(this.db, ctx, 'automation', 'manage automation rules');
     const u = body?.undo;
+    await this.requireForRules(ctx, u?.mode === 'copy' && Array.isArray(u.created) ? u.created : u?.mode === 'move' && Array.isArray(u.before) ? u.before.map((b: any) => b?.id) : []);
     await this.db.transaction(async (c) => {
       if (u?.mode === 'copy' && Array.isArray(u.created)) {
         await c.query(`DELETE FROM automation_rules WHERE id = ANY($1::uuid[])`, [u.created.filter((x: unknown) => typeof x === 'string' && UUID.test(x))]);

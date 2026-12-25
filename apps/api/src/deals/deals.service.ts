@@ -179,6 +179,8 @@ export class DealsService {
          SELECT role_id, tenant_id, $2, action, level FROM crm_role_pipeline_permissions WHERE pipeline_id = $1`,
         [sourceId, created]
       );
+      // The roles' rules for single stages, and for Won and Lost (137).
+      await client.query(`SELECT crm_copy_stage_permissions($1, $2)`, [sourceId, created]);
       await client.query(
         `INSERT INTO form_layouts (tenant_id, entity, pipeline_id, user_id, layout, allow_personal)
          SELECT tenant_id, entity, $2, NULL, layout, allow_personal FROM form_layouts WHERE entity = 'deal' AND pipeline_id = $1 AND user_id IS NULL`,

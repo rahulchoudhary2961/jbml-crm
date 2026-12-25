@@ -22,9 +22,18 @@ const PG_STATUS: Record<string, { status: number; message: string }> = {
   '23503': { status: HttpStatus.BAD_REQUEST, message: 'A linked record does not exist' },
   '23505': { status: HttpStatus.CONFLICT, message: 'This record already exists' },
   '23514': { status: HttpStatus.BAD_REQUEST, message: 'A value is not allowed' },
-  // RLS WITH CHECK failure: the row would belong to another company.
+  // Row security refused the row: another company's, or one the person's roles do not reach.
   '42501': { status: HttpStatus.FORBIDDEN, message: 'Not allowed' },
 };
+
+/**
+ * What our own guards in the database say ("Your role does not let you move …") is written for people, so it is passed on. PostgreSQL's
+ * own refusals are not: they name tables and policies.
+ */
+export function guardMessage(e: unknown): string | null {
+  const x = e as { code?: unknown; where?: unknown; message?: unknown };
+  return x?.code === '42501' && typeof x.where === 'string' && /^PL\/pgSQL function crm_guard_\w+\(\) line \d+ at RAISE/.test(x.where) && typeof x.message === 'string' ? x.message : null;
+}
 
 @Catch()
 export class PgExceptionFilter extends BaseExceptionFilter implements ExceptionFilter {
@@ -37,7 +46,8 @@ export class PgExceptionFilter extends BaseExceptionFilter implements ExceptionF
       typeof code === 'string' &&
       PG_STATUS[code]
     ) {
-      const { status, message } = PG_STATUS[code];
+      const { status, message: general } = PG_STATUS[code];
+      const message = guardMessage(exception) ?? general;
       this.logger.warn(`${code}: ${(exception as Error).message}`);
       const res = host.switchToHttp().getResponse();
       res.status(status).json({ statusCode: status, message });

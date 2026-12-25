@@ -5,12 +5,15 @@ import { api } from './api';
 
 export type Entity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice';
 export type Action = 'read' | 'add' | 'edit' | 'delete' | 'export' | 'import';
+/** Set for some kinds of record only: moving to another stage, managing its automation, and editing as an observer (leads). */
+export type Switch = 'move' | 'automation' | 'observer';
+export type StageAction = 'read' | 'edit' | 'delete' | 'move' | 'enter';
 export type Level = 'none' | 'own' | 'shared' | 'all';
 
 /** What the signed-in person's roles allow (ADM-05). The server checks every request again; this only hides what cannot be used. */
 export interface Access {
   role: 'owner' | 'admin' | 'member';
-  levels: Record<Entity, Record<Action, Level>>;
+  levels: Record<Entity, Record<Action, Level> & Partial<Record<Switch, Level>>>;
   rights: Record<string, boolean>;
 }
 
@@ -55,7 +58,7 @@ export function useAccess(): Access | null {
 }
 
 /** Whether the person may do this at all (some records or all of them). */
-export function can(a: Access | null, entity: Entity, action: Action): boolean {
+export function can(a: Access | null, entity: Entity, action: Action | Switch): boolean {
   return !a || a.levels[entity][action] !== 'none';
 }
 

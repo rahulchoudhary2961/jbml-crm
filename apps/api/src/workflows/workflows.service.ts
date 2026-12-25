@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
-import { canEditSql, requireCan, requireRight, hasRight } from '../common/access.js';
+import { canEditSql, requireAutomation, requireCan, requireRight, hasRight } from '../common/access.js';
 import { FIELDS, type FieldDef } from '../automation/catalogue.js';
 import { customFields } from '../automation/custom.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
@@ -151,8 +151,8 @@ export class WorkflowsService {
   }
 
   async create(ctx: Ctx, body: Record<string, unknown>) {
-    await requireRight(this.db, ctx, 'automation', 'build workflows');
     const entity = entityOf(body.entity);
+    await requireAutomation(this.db, ctx, entity, 'build workflows');
     await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${MANY[entity]}`);
     const count = (await this.db.query(`SELECT count(*)::int AS n FROM workflow_definitions WHERE deleted_at IS NULL`, [], ctx)).rows[0].n;
     if (count >= WORKFLOW_LIMIT) throw new BadRequestException(`A company may build up to ${WORKFLOW_LIMIT} workflows`);
@@ -169,9 +169,9 @@ export class WorkflowsService {
   }
 
   async update(ctx: Ctx, id: string, body: Record<string, unknown>) {
-    await requireRight(this.db, ctx, 'automation', 'build workflows');
     const existing = await this.get(ctx, id);
     const entity = existing.entity as WorkflowEntity;
+    await requireAutomation(this.db, ctx, entity, 'build workflows');
     const enabled = body.enabled !== false;
     const v = await this.validate(ctx, entity, body, existing.kind, enabled);
     const r = await this.db.query(
@@ -185,7 +185,7 @@ export class WorkflowsService {
   }
 
   async remove(ctx: Ctx, id: string) {
-    await requireRight(this.db, ctx, 'automation', 'build workflows');
+    await requireAutomation(this.db, ctx, (await this.get(ctx, id)).entity as WorkflowEntity, 'build workflows');
     const r = await this.db.query(`UPDATE workflow_definitions SET deleted_at = now(), updated_by = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [id, ctx.userId], ctx);
     if (!r.rows.length) throw new NotFoundException('That workflow was not found');
     return { ok: true };
@@ -221,9 +221,9 @@ export class WorkflowsService {
   /** Imports a workflow from an exported file: it lands disabled, and every person, pipeline and stage must be re-chosen,
    * because ids from another company (or another company's export of the same file) mean nothing here. */
   async import(ctx: Ctx, body: Record<string, unknown>) {
-    await requireRight(this.db, ctx, 'automation', 'build workflows');
     if (body?.format !== 'crm-workflow') throw new BadRequestException('That is not a workflow file');
     const entity = entityOf(body.entity);
+    await requireAutomation(this.db, ctx, entity, 'build workflows');
     await requireCan(this.db, ctx, ACCESS[entity], 'read', `You do not have access to ${MANY[entity]}`);
     const kind = body.kind === 'states' ? 'states' : 'sequential';
     const states = (Array.isArray(body.states) ? (body.states as Record<string, any>[]) : []).map((s) => ({

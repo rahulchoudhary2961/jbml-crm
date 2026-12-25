@@ -8,6 +8,20 @@ export const ACTIONS = ['read', 'add', 'edit', 'delete', 'export', 'import'] as 
 export const LEVELS = ['none', 'own', 'shared', 'all'] as const;
 export type Entity = (typeof ENTITIES)[number];
 export type Action = (typeof ACTIONS)[number];
+/**
+ * Switches a role has for some kinds of record only (137). One that nobody has set follows another answer: moving to another stage follows
+ * "edit", managing automation follows the role's general right, and observers get nothing extra.
+ */
+export const SWITCHES = ['move', 'automation', 'observer'] as const;
+export type Switch = (typeof SWITCHES)[number];
+/** Kinds of record with stages, whose levels can differ while a record is in one of them. */
+export const STAGED = ['lead', 'deal', 'quote', 'invoice'] as const;
+export type Staged = (typeof STAGED)[number];
+/** What a role can set for one stage: "move" is out of it, "enter" is into it. */
+export const STAGE_ACTIONS = ['read', 'edit', 'delete', 'move', 'enter'] as const;
+export type StageAction = (typeof STAGE_ACTIONS)[number];
+export const switchesOf = (entity: Entity): Switch[] =>
+  SWITCHES.filter((s) => s === 'automation' || (s === 'move' ? (STAGED as readonly string[]).includes(entity) : entity === 'lead'));
 export type Level = (typeof LEVELS)[number];
 
 /** Yes-or-no rights that are not about one kind of record: settings, and seeing stage totals. */
@@ -17,6 +31,7 @@ export const RIGHTS = {
   fields: 'Add and edit custom fields',
   delete_fields: 'Delete custom fields',
   layout: 'Change the standard form layout',
+  own_layout: 'Arrange their own forms',
   automation: 'Manage automation rules',
   crm_settings: 'Change other CRM settings',
   exceptions: 'Manage exclusions and exceptions',
@@ -29,8 +44,11 @@ export type Right = keyof typeof RIGHTS;
 
 type Who = { tenantId: string; userId?: string };
 
-/** What level the person has for an action on a kind of record, by the database's own rule (the same one row security uses). */
-export async function crmLevel(db: DatabaseService, who: Who, entity: Entity, action: Action): Promise<Level> {
+/**
+ * The highest level the person has for an action on a kind of record, anywhere: in general, in one pipeline or at one stage. Good for
+ * "may they at all?"; what they may do with one record is decided row by row (canEditSql, and the database's own policies).
+ */
+export async function crmLevel(db: DatabaseService, who: Who, entity: Entity, action: Action | Switch): Promise<Level> {
   const r = await db.query('SELECT crm_level($1, $2) AS level', [entity, action], { tenantId: who.tenantId, userId: who.userId });
   return r.rows[0].level as Level;
 }
@@ -52,6 +70,16 @@ export async function requireRight(db: DatabaseService, who: Who, right: Right, 
   if (!(await hasRight(db, who, right))) throw new ForbiddenException(`You do not have permission to ${what}`);
 }
 
+/** Whether the person may change the rules, triggers and workflows of a kind of record; for an item, of its record type (137). */
+export async function canAutomate(db: DatabaseService, who: Who, entity: Entity | 'item', typeId: string | null = null): Promise<boolean> {
+  const r = await db.query('SELECT crm_automation_allowed($1, $2::uuid) AS ok', [entity, entity === 'item' ? typeId : null], { tenantId: who.tenantId, userId: who.userId });
+  return r.rows[0].ok === true;
+}
+
+export async function requireAutomation(db: DatabaseService, who: Who, entity: Entity | 'item', what: string, typeId: string | null = null): Promise<void> {
+  if (!(await canAutomate(db, who, entity, typeId))) throw new ForbiddenException(`You do not have permission to ${what}`);
+}
+
 /**
  * Runs work that belongs to the system, not to the person who started it: the assignment engine, number sequences,
  * duplicate checks across the whole company. Inside it, the database sees every record in the company. Callers check
@@ -70,15 +98,26 @@ export async function companyWide(client: { query: (sql: string) => Promise<unkn
   await client.query(`SELECT set_config('app.system', 'on', true)`);
 }
 
-/** Like companyWide, but only for the work inside: afterwards the person's own scope applies again. */
+/**
+ * Like companyWide, but only for the work inside: afterwards the person's own scope applies again. It is still the person's own change
+ * (app.for_person), so moving a record to another stage is judged by their roles (crm_guard_move, 138); companyWide is settings work and is not.
+ */
 export async function withCompanyWide<T>(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, fn: () => Promise<T>): Promise<T> {
-  const before = (await client.query(`SELECT current_setting('app.system', true) AS v`)).rows[0]?.v ?? '';
-  await client.query(`SELECT set_config('app.system', 'on', true)`);
+  const before = (await client.query(`SELECT current_setting('app.system', true) AS v, current_setting('app.for_person', true) AS p`)).rows[0];
+  const system = before?.v ?? '';
+  const person = before?.p ?? '';
+  const set = (s: string, p: string) => client.query(`SELECT set_config('app.system', $1, true), set_config('app.for_person', $2, true)`, [s, p]);
+  await set('on', system === 'on' ? person : 'on');
+  let result: T;
   try {
-    return await fn();
-  } finally {
-    await client.query(`SELECT set_config('app.system', $1, true)`, [before]);
+    result = await fn();
+  } catch (e) {
+    // After a database error the transaction takes no more queries; the reason to report is the first error, not that.
+    await set(system, person).catch(() => undefined);
+    throw e;
   }
+  await set(system, person);
+  return result;
 }
 
 /**
@@ -93,28 +132,52 @@ export async function lockInScope(client: { query: (sql: string, params?: unknow
 }
 
 type EditTable = 'leads' | 'deals' | 'contacts' | 'companies' | 'invoices' | 'crm_items';
-const EDIT_ENTITY: Record<Exclude<EditTable, 'invoices' | 'crm_items'>, Entity> = { leads: 'lead', deals: 'deal', contacts: 'contact', companies: 'company' };
 
 /**
- * Whether the person may change this row, as an SQL expression: the same rule as the database's own edit policy (035_crm_roles),
- * so a list can show which cells are editable (CRM-34 inline edit) and the database agrees with it.
+ * The person's level for one row, as SQL: the rule of the row's stage if a role has one, else of its pipeline or record type, else of its
+ * kind of record. Every look-up is a sub-select that does not mention the row, so it runs once per statement, never once per row.
+ */
+function levelSql(table: EditTable, alias: string, action: 'edit' | 'move'): string {
+  const at = (entity: string, key: string) => `CASE WHEN (SELECT crm_stage_levels('${entity}', '${action}')) IS NOT NULL THEN (SELECT crm_stage_levels('${entity}', '${action}')) ->> ${key} END`;
+  const base = (entity: Entity) => `(SELECT crm_base_level('${entity}', '${action}'))`;
+  const group = (fn: string, col: string) => {
+    const has = (level: string) => `${alias}.${col} IN (SELECT l.${col} FROM ${fn}('${action}') l WHERE l.level = '${level}')`;
+    return `CASE WHEN ${has('all')} THEN 'all' WHEN ${has('shared')} THEN 'shared' WHEN ${has('own')} THEN 'own' ELSE 'none' END`;
+  };
+  switch (table) {
+    case 'leads':
+      return `COALESCE(${at('lead', `${alias}.status`)}, ${base('lead')})`;
+    case 'deals':
+      return `COALESCE(${at('deal', `crm_deal_stage_key(${alias}.status, ${alias}.stage_id, ${alias}.pipeline_id)`)}, ${group('crm_deal_levels', 'pipeline_id')})`;
+    case 'invoices':
+      return `COALESCE(${at('document', `${alias}.stage_id::text`)}, CASE WHEN ${alias}.invoice_type = 'quote' THEN ${base('quote')} ELSE ${base('invoice')} END)`;
+    case 'crm_items':
+      return group('crm_item_levels', 'record_type_id');
+    default:
+      return base(table === 'contacts' ? 'contact' : 'company');
+  }
+}
+const reachSql = (level: string, alias: string) =>
+  `(CASE ${level} WHEN 'all' THEN true WHEN 'shared' THEN (COALESCE(${alias}.owner_id = crm_uid(), false) OR ${alias}.visible_to_all) WHEN 'own' THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
+
+/**
+ * Whether the person may change this row, as an SQL expression: the same rule as the database's own edit policy (035, 138), so a list can
+ * show which cells are editable (CRM-34 inline edit) and the database agrees with it.
  */
 export function canEditSql(table: EditTable, alias: string): string {
-  // Deals: the level is the one of the deal's own pipeline (CRM-36), looked up once per statement.
-  if (table === 'deals') {
-    const at = (level: string) => `${alias}.pipeline_id IN (SELECT l.pipeline_id FROM crm_deal_levels('edit') l WHERE l.level = '${level}')`;
-    return `(CASE WHEN ${at('all')} THEN true WHEN ${at('shared')} THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN ${at('own')} THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
-  }
-  // Items of a custom record type (CRM-47): the level of the item's own type, looked up once per statement.
-  if (table === 'crm_items') {
-    const at = (level: string) => `${alias}.record_type_id IN (SELECT l.record_type_id FROM crm_item_levels('edit') l WHERE l.level = '${level}')`;
-    return `(CASE WHEN ${at('all')} THEN true WHEN ${at('shared')} THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN ${at('own')} THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
-  }
-  const lvl =
-    table === 'invoices'
-      ? `(CASE WHEN ${alias}.invoice_type = 'quote' THEN (SELECT crm_level('quote', 'edit')) ELSE (SELECT crm_level('invoice', 'edit')) END)`
-      : `(SELECT crm_level('${EDIT_ENTITY[table]}', 'edit'))`;
-  return `(CASE ${lvl} WHEN 'all' THEN true WHEN 'shared' THEN (${alias}.owner_id = crm_uid() OR ${alias}.visible_to_all) WHEN 'own' THEN COALESCE(${alias}.owner_id = crm_uid(), false) ELSE false END)`;
+  const reach = reachSql(levelSql(table, alias, 'edit'), alias);
+  // A role can let the people who observe a lead change it, whatever its levels say.
+  return table === 'leads'
+    ? `(${reach} OR CASE WHEN (SELECT crm_base_level('lead', 'observer') = 'all') THEN ${alias}.id IN (SELECT o.lead_id FROM lead_observers o WHERE o.user_id = crm_uid()) ELSE false END)`
+    : reach;
+}
+
+/**
+ * Whether the person may move this row out of the stage it is in, as an SQL expression, to switch a stage control off beforehand. Moving is
+ * a change, so it needs the right to edit too. A rule about the stage it would go to is only known when it moves (crm_guard_move, 138).
+ */
+export function canMoveSql(table: 'leads' | 'deals' | 'invoices' | 'crm_items', alias: string): string {
+  return `(${canEditSql(table, alias)} AND ${reachSql(levelSql(table, alias, 'move'), alias)})`;
 }
 
 /**

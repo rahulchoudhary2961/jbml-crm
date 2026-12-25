@@ -200,7 +200,7 @@ describe('CRM roles: leads', () => {
   it('lets an admin manage roles, applies edits to the very next request, and protects the starting roles', async () => {
     const me = await as(raj, () => access.me(ctx(raj)));
     expect(me.role).toBe('member');
-    expect(me.levels.lead).toEqual({ read: 'own', add: 'all', edit: 'own', delete: 'own', export: 'none', import: 'none' });
+    expect(me.levels.lead).toEqual({ read: 'own', add: 'all', edit: 'own', delete: 'own', export: 'none', import: 'none', move: 'own', automation: 'none', observer: 'none' });
     expect(me.levels.contact.delete).toBe('none');
     expect(me.rights.pipelines).toBe(false);
     const boss = await as(ann, () => access.me(ctx(ann)));
