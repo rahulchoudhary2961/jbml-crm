@@ -262,6 +262,13 @@ export function AutomationView() {
           <span className="text-base">{selected.size} selected</span>
           <Button size="sm" disabled={!selected.size} onClick={() => setMoving('move')}>Move to…</Button>
           <Button size="sm" disabled={!selected.size} onClick={() => setMoving('copy')}>Copy to…</Button>
+          <Button size="sm" variant="danger" disabled={!selected.size} onClick={() => {
+            // Off the board only: gone when the rules are saved, back with “Cancel changes”.
+            setDraft((list) => list.filter((i) => !i.id || !selected.has(i.id)));
+            setNotice({ text: `Took ${selected.size} ${selected.size === 1 ? 'rule' : 'rules'} off the board. Save the rules to delete ${selected.size === 1 ? 'it' : 'them'}, or choose “Cancel changes” to get ${selected.size === 1 ? 'it' : 'them'} back.` });
+            setSelected(new Set());
+            setSelecting(false);
+          }}>Delete</Button>
         </div>
       )}
 
@@ -321,7 +328,7 @@ export function AutomationView() {
       {canEdit && dirty && (
         <div className="sticky bottom-0 flex items-center gap-2 border-t border-line bg-surface py-3">
           <Button variant="primary" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save rules'}</Button>
-          <Button onClick={() => setDraft(withKeys(clone(board.items)))}>Cancel changes</Button>
+          <Button onClick={() => { setDraft(withKeys(clone(board.items))); setNotice(null); }}>Cancel changes</Button>
           <span className="text-sm text-ink-500">You have unsaved changes.</span>
         </div>
       )}
@@ -547,7 +554,7 @@ function AddDialog({ cat, entity, kind, room, onClose, onAdd }: { cat: Catalogue
           </div>
         </section>
       ))}
-      <div className="sticky bottom-0 -mb-4 flex flex-wrap items-center gap-2 border-t border-line bg-surface py-3">
+      <div className="sticky -bottom-4 -mb-4 flex flex-wrap items-center gap-2 border-t border-line bg-surface py-3">
         <Button variant="primary" disabled={!picked.length} onClick={() => onAdd(picked.map((t) => all.find((d) => d.type === t)!))}>{picked.length > 1 ? `Add ${picked.length} ${kind}s` : 'Add'}</Button>
         <Button onClick={onClose}>Cancel</Button>
         <span role="status" className="text-sm text-ink-500">{full ? `Limit reached: this stage has room for ${room} more.` : picked.length ? `${picked.length} chosen` : 'Choose one or more.'}</span>

@@ -208,7 +208,10 @@ export function settingsProblem(type: string, settings: SettingLike[], given: Re
   const at = (v: unknown) => k.values.get(refOf(v) ?? '');
   for (const s of settings) {
     const v = given[s.key];
-    if (s.type === 'fields') {
+    if (s.type === 'date_offset' && v && typeof v === 'object') {
+      if (v.from && !k.fields.some((f) => f.key === v.from && (f.type === 'date' || f.type === 'datetime'))) return `“${s.label}” counts from a date that is not there`;
+      if (v.at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v.at))) return `“${s.label}”: a time looks like 09:30`;
+    } else if (s.type === 'fields') {
       const fields = type === 'modify_item' ? k.fields : k.other?.[type] ?? [];
       for (const [key, x] of Object.entries((v ?? {}) as object)) {
         const f = fields.find((o) => o.key === key);
