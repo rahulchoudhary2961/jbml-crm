@@ -142,6 +142,10 @@ describe('Merging contacts, companies and deals (CRM-01, CRM-22)', () => {
     const [person, d, lead] = [await contact({ company_id: b }), await deal({ company_id: b }), await insert('leads', { name: 'L', company_id: b })];
     await merge('company', a, [b]);
     expect(await get('companies', a)).toMatchObject({ gstin: '27AAPFU0939F1ZV', state_code: '27', pan: 'AAPFU0939F' });
+    // The state is that of the kept GSTIN, whatever was chosen for it.
+    const c = await company({ state_code: '29', pan: 'ZZZZZ9999Z' });
+    await merge('company', a, [c], { fields: { state_code: c, pan: c } });
+    expect(await get('companies', a)).toMatchObject({ gstin: '27AAPFU0939F1ZV', state_code: '27', pan: 'AAPFU0939F' });
     for (const [t, id] of [['contacts', person], ['deals', d], ['leads', lead]]) expect((await get(t, id)).company_id).toBe(a);
     expect((await get('companies', b)).deleted_at).not.toBeNull();
   });
@@ -183,6 +187,27 @@ describe('Merging contacts, companies and deals (CRM-01, CRM-22)', () => {
     const [c, d] = [await deal(), await deal({ value: 700, currency: 'USD' })];
     await merge('deal', c, [d]);
     expect(await get('deals', c)).toMatchObject({ value: 700, currency: 'USD' });
+  });
+
+  it('starts no rules or workflows for records that only move, and counts the to-dos of the kept deal', async () => {
+    const [a, b] = [await contact(), await contact()];
+    const d = await deal({ contact_id: b });
+    await q(`INSERT INTO automation_rules (tenant_id, entity, kind, type, name, enabled, pipeline_id, stage) VALUES ($1, 'deal', 'trigger', 'field_changed', 'On change', true, $2, $3)`, [tenant, pipeline, s1]);
+    await q(`INSERT INTO workflow_definitions (tenant_id, name, entity, start_mode, enabled) VALUES ($1, 'On change', 'deal', 'change', true)`, [tenant]);
+    const jobs = async (id: string) => (await q(`SELECT payload->>'event' AS e FROM crm_jobs WHERE tenant_id = $1 AND payload->>'record_id' = $2`, [tenant, id])).map((x) => x.e).sort();
+    await merge('contact', a, [b]);
+    expect((await get('deals', d)).contact_id).toBe(a);
+    expect(await jobs(d)).toEqual([]);
+    // The kept deal itself did change, and is told as any other change.
+    const other2 = await deal({ source: 'Fair' });
+    await insert('crm_activities', { kind: 'todo', subject: 'Ring', deal_id: other2, responsible_id: ann, deadline: new Date() });
+    await insert('crm_activities', { kind: 'incoming', incoming_kind: 'missed_call', deal_id: other2, responsible_id: ann });
+    await merge('deal', d, [other2]);
+    expect(await jobs(d)).toEqual(['change', 'field_changed']);
+    const kept = await get('deals', d);
+    expect([kept.todo_deadlines.length, kept.incoming_count]).toEqual([1, 1]);
+    await q('DELETE FROM automation_rules WHERE tenant_id = $1', [tenant]);
+    await q('DELETE FROM workflow_definitions WHERE tenant_id = $1', [tenant]);
   });
 
   it('leaves the kept deal one repeating template', async () => {
@@ -273,6 +298,10 @@ describe('Merging contacts, companies and deals (CRM-01, CRM-22)', () => {
       await contact({ first_name: 'Other', last_name: 'Owner', phones: [point('9855500003')] }), await contact({ first_name: 'Other', last_name: 'Owner', phones: [point('9855500003')], owner_id: raj }),
       await contact({ first_name: 'Only', last_name: 'Name' }), await contact({ first_name: 'Only', last_name: 'Name' }),
     ];
+    // Two that were said to be different, with a third that looks like both; and one more with another phone.
+    const trio = [await contact({ first_name: 'Tri', last_name: 'O', phones: [point('9855500007')] }), await contact({ first_name: 'Tri', last_name: 'O', phones: [point('9855500007')] }), await contact({ first_name: 'Tri', last_name: 'O', phones: [point('9855500007')] })];
+    await as(ann, () => dupes.notDuplicates(ctx(ann), 'contact', { ids: trio.slice(0, 2) }));
+    rest.push(...trio, await contact({ first_name: 'Two', last_name: 'Phones', emails: [point('two@x.in')], phones: [point('9855500008')] }), await contact({ first_name: 'Two', last_name: 'Phones', emails: [point('two@x.in')], phones: [point('9855500009')] }));
     expect((await scan('contact')).merged).toBe(0);
     expect((await get('contacts', b)).deleted_at).toBeNull();
     await q('UPDATE crm_settings SET auto_merge_duplicates = true WHERE tenant_id = $1', [tenant]);

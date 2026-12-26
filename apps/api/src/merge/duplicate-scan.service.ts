@@ -111,10 +111,13 @@ export class DuplicateScanService {
     };
   }
 
-  /** Records with the same number, address or GSTIN, the same name, the same owner, and nothing that differs. The oldest one is kept. */
+  /** Records with the same number, address or GSTIN, the same name, the same owner, and nothing that differs, phones and emails included. The oldest one is kept. */
   private async mergeExact(ctx: Ctx, kind: Kind): Promise<number> {
     if ((await crmLevel(this.db, ctx, kind, 'edit')) === 'none' || (await crmLevel(this.db, ctx, kind, 'delete')) === 'none') return 0;
-    const groups = groupMatches(await this.matches(ctx, kind, ['gstin', 'phone', 'email']), await this.excluded(ctx, kind)).filter((g) => g.ids.length <= MAX_MERGE);
+    const not = await this.excluded(ctx, kind);
+    // A group with two records somebody said are different stays for people, also when a third one looks like both.
+    const groups = groupMatches(await this.matches(ctx, kind, ['gstin', 'phone', 'email']), not)
+      .filter((g) => g.ids.length <= MAX_MERGE && !g.ids.some((a, i) => g.ids.slice(i + 1).some((b) => not.has(pair(a, b)))));
     if (!groups.length) return 0;
     const table = kind === 'contact' ? 'contacts' : 'companies';
     const name = kind === 'contact' ? `lower(trim(first_name || ' ' || COALESCE(last_name, '')))` : 'lower(trim(name))';
