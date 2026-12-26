@@ -54,7 +54,7 @@ function DuplicatesDialog({ kind, onClose, onMerged }: { kind: Kind; onClose: ()
         setError(null);
         // After the last group of a page is dealt with, the page before it shows.
         if (!d.groups.length && skip > 0) setSkip(Math.max(0, skip - d.page_size));
-        if (d.merged) onMerged(`${d.merged === 1 ? 'One exact duplicate was' : `${d.merged} exact duplicates were`} merged by itself. You find them in the recycle bin.`);
+        if (d.merged) onMerged(`${d.merged === 1 ? 'One exact duplicate was' : `${d.merged} exact duplicates were`} merged automatically. You find them in the recycle bin.`);
       })
       .catch((err) => live && setError(err));
     return () => { live = false; };
@@ -77,7 +77,7 @@ function DuplicatesDialog({ kind, onClose, onMerged }: { kind: Kind; onClose: ()
     setFailed('');
     try {
       await api('/crm-settings', { method: 'PUT', body: { auto_merge_duplicates: on } });
-      setNotice(on ? 'On. Exact duplicates are merged when somebody looks for duplicates.' : 'Off. Nothing is merged by itself.');
+      setNotice(on ? 'On. Exact duplicates are merged when somebody looks for duplicates.' : 'Off. Nothing is merged automatically.');
       again();
     } catch (err) {
       setFailed(err instanceof Error ? err.message : 'Could not save');
@@ -104,7 +104,7 @@ function DuplicatesDialog({ kind, onClose, onMerged }: { kind: Kind; onClose: ()
         <label className="flex items-start gap-2 text-base">
           <input type="checkbox" className="mt-1" checked={data.auto_merge} disabled={busy || !hasRight(access, 'crm_settings')} onChange={(e) => void once(() => setAuto(e.target.checked))} />
           <span>
-            Merge exact duplicates by itself
+            Merge exact duplicates automatically
             <span className="block text-sm text-ink-500">
               Only {MANY[kind]} with the same phone{kind === 'company' ? ', email or GSTIN' : ' or email'}, the same name, the same owner and no field that differs. This is for the whole company{hasRight(access, 'crm_settings') ? '.' : ', and only people who can change CRM settings can change it.'}
             </span>

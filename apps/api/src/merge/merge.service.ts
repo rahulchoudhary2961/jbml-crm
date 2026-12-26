@@ -160,7 +160,7 @@ export class MergeService {
 
       const names = others.map((x) => `“${nameOf(kind, x)}”`).join(', ');
       const body2 = [
-        `Merged ${names} into this ${kind}${automatic ? ' by itself, because they were exactly the same' : ''}.`,
+        `Merged ${names} into this ${kind}${automatic ? ' automatically, because they were exactly the same' : ''}.`,
         r.taken.length ? `Taken over: ${r.taken.join(', ')}.` : '',
         r.left_out.length ? `Did not fit (10 phones and 10 emails at most): ${r.left_out.join(', ')}.` : '',
       ].filter(Boolean).join(' ').slice(0, 5000);

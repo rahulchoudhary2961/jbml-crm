@@ -281,7 +281,7 @@ describe('Merging contacts, companies and deals (CRM-01, CRM-22)', () => {
     expect((await scan('contact')).merged).toBe(1);
     expect((await get('contacts', a)).deleted_at).toBeNull();
     expect((await get('contacts', b)).deleted_at).not.toBeNull();
-    expect((await one(`SELECT body FROM crm_history WHERE contact_id = $1 AND body LIKE 'Merged%'`, [a])).body).toContain('by itself');
+    expect((await one(`SELECT body FROM crm_history WHERE contact_id = $1 AND body LIKE 'Merged%'`, [a])).body).toContain('automatically');
     for (const id of rest) expect((await get('contacts', id)).deleted_at).toBeNull();
   });
 
