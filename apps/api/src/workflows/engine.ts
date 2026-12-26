@@ -11,7 +11,8 @@ import { istParts } from '../automation/timing.js';
 import { canLoop, called, EXCLUDED_RULE_TYPES, innerSteps, loopOver, MAX_MOVES, type State, type Step } from './catalogue.js';
 import { nextTaskNumber } from '../tasks/task-number.js';
 import { loadRecord, related, LINK, isAutoEntity, isWorkflowEntity, RECORD_TABLE, type WorkflowEntity } from './records.js';
-import { fillValue, peopleValue, offsetFrom, type WorkflowScope } from './values.js';
+import { fillRule, fillValue, fillWords, peopleValue, offsetFrom, type WorkflowScope } from './values.js';
+import { bindConditions, valuesFor } from '../automation/company-values.js';
 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 const sys = (tenantId: string) => ({ tenantId, system: true as const });
@@ -160,7 +161,7 @@ export class WorkflowEngine {
           const want = (d.start_fields ?? []) as string[];
           if (want.length && !want.some((f) => p.fields.includes(f))) continue;
         }
-        if (!meets(d.start_conditions as Conditions, rec, now)) continue;
+        if (!meets(await bindConditions(c, d.start_conditions as Conditions, rec, p.entity, null), rec, now)) continue;
         if (await this.runningOn(c, d.id, p.record_id)) continue;
         const run = await this.createRun(c, tenantId, d, p.record_id, p.actor, now, chain);
         started.push(run);
@@ -291,7 +292,7 @@ export class WorkflowEngine {
     if (!buttons.length) return [];
     const rec = await loadRecord(c, run.entity, run.record_id);
     if (!rec) return [];
-    const scope = await this.scope(c, run.entity, rec, run, new Date());
+    const scope = await this.scope(c, run.entity, rec, run, new Date(), buttons);
     return buttons
       .filter((b) => (b.who.length ? peopleValue(b.who, scope, '').includes(userId) : canEdit))
       .map((b) => ({ id: b.id, label: b.label, to: states.find((s) => s.id === b.to)?.name ?? '' }));
@@ -318,10 +319,11 @@ export class WorkflowEngine {
 
   // ---- the scope a block's values see ----------------------------------------------------------------------------------------
 
-  private async scope(c: Q, entity: WorkflowEntity, record: Record<string, any>, run: Record<string, any>, now: Date): Promise<WorkflowScope> {
+  /** `used`: the settings to fill in, so the company's variables and constants in them are read. */
+  private async scope(c: Q, entity: WorkflowEntity, record: Record<string, any>, run: Record<string, any>, now: Date, used: unknown): Promise<WorkflowScope> {
     const rel = await related(c, entity, record);
     const actor = run.actor_id ? (await c.query(`SELECT id, COALESCE(full_name, email) AS name, email FROM tenant_members() WHERE id = $1`, [run.actor_id])).rows[0] ?? null : null;
-    return { record, ...rel, stage: null, result: {}, today: istParts(now).date, var: run.variables ?? {}, actor };
+    return { record, ...rel, ...(await valuesFor(c, used, entity, null)), stage: null, result: {}, today: istParts(now).date, var: run.variables ?? {}, actor };
   }
 
   /** The person a block acts as: its own "on behalf of", else the workflow's, else the record's owner, else who started the run. */
@@ -379,7 +381,7 @@ export class WorkflowEngine {
         if (def.type === 'condition') {
           const rec = await finishRecord();
           if (!rec) return false;
-          const ok = meets((def.settings.conditions ?? []) as Conditions, rec, now);
+          const ok = meets(await bindConditions(c, (def.settings.conditions ?? []) as Conditions, rec, run.entity, null), rec, now);
           if (!ok && state) {
             // Here an unmet condition ends the state's blocks, not the run.
             const to = (run.states_snapshot as State[]).find((s) => s.id === def.settings.else_to);
@@ -400,7 +402,7 @@ export class WorkflowEngine {
         if (def.type === 'set_variable') {
           const rec = await finishRecord();
           if (!rec) return false;
-          const scope = await this.scope(c, run.entity, rec, run, now);
+          const scope = await this.scope(c, run.entity, rec, run, now, def.settings);
           const key = String(def.settings.key ?? '').trim();
           if (!key) {
             await finishStep('failed', null, 'Choose a variable name');
@@ -427,7 +429,7 @@ export class WorkflowEngine {
         // Approvals are resumed by a decision (the API), not by the clock: build them now, inline, still holding the run.
         const rec = await finishRecord();
         if (!rec) return false;
-        const scope = await this.scope(c, run.entity, rec, run, now);
+        const scope = await this.scope(c, run.entity, rec, run, now, def.settings);
         const whoRes = await this.who(c, tenantId, scope, def.settings.run_as, run.run_as, rec, run.actor_id);
         const approvers = peopleValue(def.settings.approvers, scope, 'id' in whoRes ? whoRes.id : '');
         if (!approvers.length) {
@@ -520,7 +522,7 @@ export class WorkflowEngine {
     return this.tx(tenantId, async (c) => {
       const rec = await loadRecord(c, entity, recordId);
       if (!rec) return { status: 'failed', error: 'The record was not found (deleted?)' } as Done;
-      const scope = await this.scope(c, entity, rec, { variables, actor_id: actorId }, now);
+      const scope = await this.scope(c, entity, rec, { variables, actor_id: actorId }, now, def.settings);
       const whoRes = await this.who(c, tenantId, scope, def.settings.run_as, workflowRunAs, rec, actorId);
       if ('error' in whoRes) return { status: 'failed', error: whoRes.error } as Done;
       const who = whoRes.id;
@@ -533,14 +535,15 @@ export class WorkflowEngine {
           const type = String(def.settings.rule_type ?? '');
           const d = defOf('rule', type);
           if (!d || d.status !== 'ready' || EXCLUDED_RULE_TYPES.has(type)) return { status: 'failed', error: 'Choose a rule that can run', who } as Done;
-          const out = await exec.run(type, { ...base, s: fillValue(def.settings.settings ?? {}, scope) as Record<string, any> });
+          const raw = (def.settings.settings ?? {}) as Record<string, unknown>;
+          const out = await exec.run(type, { ...base, s: fillRule(raw, scope), raw, scope });
           return { status: out.skipped ? 'skipped' : 'done', message: out.message, result: out.result, who } as Done;
         }
 
         if (def.type === 'notification') {
           const to = peopleValue(def.settings.to, scope, who);
           if (!to.length) return { status: 'failed', error: 'Choose who to tell', who } as Done;
-          const text = String(fillValue(def.settings.text ?? '', scope) ?? '').trim().slice(0, 1000);
+          const text = fillWords(def.settings.text, scope).trim().slice(0, 1000);
           if (!text) return { status: 'failed', error: 'Write the message', who } as Done;
           const members = (await c.query(`SELECT id, COALESCE(full_name, email) AS name, status FROM tenant_members() WHERE id = ANY($1::uuid[])`, [to])).rows;
           const here = to.filter((id) => members.some((m) => m.id === id && m.status === 'active'));
@@ -554,13 +557,13 @@ export class WorkflowEngine {
         }
 
         if (def.type === 'task') {
-          const title = String(fillValue(def.settings.title ?? '', scope) ?? '').trim().slice(0, 500);
+          const title = fillWords(def.settings.title, scope).trim().slice(0, 500);
           if (!title) return { status: 'failed', error: 'Give the task a title', who } as Done;
           const responsible = peopleValue(def.settings.responsible, scope, who)[0] ?? who;
           const observers = peopleValue(def.settings.observers, scope, who).filter((o) => o !== responsible);
           const deadline = offsetFrom(now, def.settings.due_in ?? { amount: 1, unit: 'days' });
           const t = await exec.tasks.createTask({ tenantId, userId: who }, {
-            title, description: (fillValue(def.settings.description ?? '', scope) as string) || undefined, responsible_id: responsible,
+            title, description: fillWords(def.settings.description, scope) || undefined, responsible_id: responsible,
             watcher_ids: observers, deadline: deadline.toISOString(), related_type: entity === 'quote' ? 'invoice' : entity, related_id: recordId,
           });
           return { status: 'done', message: `Created the task “${title}”`, result: { task_id: t.id }, who } as Done;
@@ -620,7 +623,7 @@ export class WorkflowEngine {
         const field = String(def.settings.field ?? '');
         const custom = /^custom\.(cf_[0-9a-f]{10})$/.exec(field)?.[1];
         if (!custom && !FIELDS[over].some((f) => f.key === field)) return { error: 'Choose a field to match' };
-        const given = fillValue(def.settings.value, await this.scope(c, entity, rec, { variables, actor_id: actorId }, now));
+        const given = fillValue(def.settings.value, await this.scope(c, entity, rec, { variables, actor_id: actorId }, now, def.settings.value));
         const value = given === null || given === undefined ? '' : String(given as string).trim();
         if (!value) return { over, ids: [] as string[], blank: true };
         const only = RECORD_TABLE[over] === 'invoices' ? ` AND invoice_type = '${over}'` : '';
