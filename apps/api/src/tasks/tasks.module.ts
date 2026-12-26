@@ -1,18 +1,31 @@
-import { RecordTasksService } from './record-tasks.service.js';
 import { Module } from '@nestjs/common';
-import { DatabaseModule } from '../database/database.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { NotificationsModule } from '../collab/notifications.module.js';
-import { TasksService } from './tasks.service.js';
-import { ProjectsService } from './projects.service.js';
+import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { DatabaseModule } from '../database/database.module.js';
+import { FileStorage, PostgresFileStorage } from '../documents/storage.js';
+import { DepartmentsService } from './departments.service.js';
+import { FlowsService } from './flows.service.js';
 import { PeopleService } from './people.service.js';
-import { PeopleController, ProjectsController, TasksController } from './tasks.controller.js';
+import { PlanningService } from './planning.service.js';
+import { ProjectsService } from './projects.service.js';
+import { RecordTasksService } from './record-tasks.service.js';
+import { TaskIoService } from './task-io.service.js';
+import { TaskReportsService } from './task-reports.service.js';
+import { TaskTemplatesService } from './task-templates.service.js';
+import { TaskTimerService } from './task-timer.service.js';
+import { TaskWorkService } from './task-work.service.js';
+import { DepartmentsController, FlowsController, PeopleController, ProjectsController, TaskReportsController, TasksController, TaskSettingsController, TaskTemplatesController } from './tasks.controller.js';
+import { TasksService } from './tasks.service.js';
 
-/** Tasks and projects (TSK-01 to TSK-05). */
+/** Tasks and projects (TSK-01 to TSK-21), with departments in their small form (ADM-07). */
 @Module({
   imports: [DatabaseModule, AuthModule, NotificationsModule],
-  providers: [TasksService, ProjectsService, PeopleService, RecordTasksService],
-  controllers: [PeopleController, TasksController, ProjectsController],
+  providers: [
+    TasksService, ProjectsService, PeopleService, RecordTasksService, TaskWorkService, TaskTemplatesService, TaskTimerService, PlanningService, TaskReportsService, FlowsService, DepartmentsService, TaskIoService,
+    CustomFieldsService, { provide: FileStorage, useClass: PostgresFileStorage },
+  ],
+  controllers: [PeopleController, TasksController, TaskTemplatesController, TaskReportsController, FlowsController, DepartmentsController, TaskSettingsController, ProjectsController],
   exports: [TasksService, PeopleService, RecordTasksService],
 })
 export class TasksModule {}

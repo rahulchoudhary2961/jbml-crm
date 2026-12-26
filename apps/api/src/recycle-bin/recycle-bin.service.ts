@@ -66,7 +66,11 @@ export class RecycleBinService implements OnModuleInit, OnModuleDestroy {
         UNION ALL
         SELECT 'quote', i.id, i.invoice_number, i.bill_to_name, i.deleted_at, i.deleted_by FROM invoices i WHERE i.deleted_at IS NOT NULL AND i.invoice_type = 'quote'
         UNION ALL
-        SELECT 'item', it.id, it.title, rt.name, it.deleted_at, it.deleted_by FROM crm_items it JOIN crm_record_types rt ON rt.id = it.record_type_id WHERE it.deleted_at IS NOT NULL`;
+        SELECT 'item', it.id, it.title, rt.name, it.deleted_at, it.deleted_by FROM crm_items it JOIN crm_record_types rt ON rt.id = it.record_type_id WHERE it.deleted_at IS NOT NULL
+        UNION ALL
+        -- A subtask that went with its task comes back with it, so only the task is listed.
+        SELECT 'task', t.id, t.title, '#' || t.number, t.deleted_at, t.deleted_by FROM tasks t WHERE t.deleted_at IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM tasks u WHERE u.id = t.parent_task_id AND u.deleted_at = t.deleted_at)`;
       // An admin sees everything; everyone else sees what they deleted themselves.
       const counts = (await client.query(`SELECT b.type, count(*)::int AS n FROM (${all}) b WHERE ($1::boolean OR b.deleted_by = $2) GROUP BY b.type`, [admin, ctx.userId])).rows;
       const rows = (

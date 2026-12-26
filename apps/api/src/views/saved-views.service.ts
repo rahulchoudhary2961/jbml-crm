@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
 type Ctx = { tenantId: string; userId: string };
-export type Entity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `type:${string}`;
+export type Entity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | 'tasks' | `type:${string}`;
 type ListEntity = Exclude<Entity, `type:${string}`>;
 const TYPE_ENTITY = /^type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -32,6 +32,10 @@ const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly s
   invoices: {
     filters: ['search', 'status', 'payment', 'owner', 'from', 'to', 'sort', 'dir'],
     columns: ['client', 'date', 'due', 'total', 'status', 'payment', 'owner', 'created'],
+  },
+  tasks: {
+    filters: ['view', 'filter', 'search', 'status', 'priority', 'responsible', 'creator', 'helper', 'watcher', 'project_id', 'tag', 'due', 'due_from', 'due_to', 'created_from', 'created_to', 'done_from', 'done_to', 'related_type', 'flow_id', 'timer', 'sort', 'dir'],
+    columns: ['responsible', 'creator', 'project', 'deadline', 'priority', 'status', 'time', 'tags', 'created', 'activity', 'completed', 'record'],
   },
 };
 /** The list of a company's own record type (CRM-47): one spec for every type. */

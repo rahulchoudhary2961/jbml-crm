@@ -37,7 +37,7 @@ export class RecordTasksService {
         responsible_id: body.responsible_id || r.owner_id || ctx.userId,
         related_type: type,
         related_id: r.id,
-      });
+      }, { enforceCustom: false });
     }
     return { created: found.rows.length };
   }

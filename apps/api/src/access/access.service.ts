@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ACTIONS, ENTITIES, LEVELS, RIGHTS, STAGED, STAGE_ACTIONS, switchesOf, type Action, type Entity, type Level, type Staged, type Switch } from '../common/access.js';
+import { TASK_SWITCHES } from '../tasks/task-access.js';
 import { DatabaseService } from '../database/database.service.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -22,6 +23,8 @@ function cleanMap<T>(raw: unknown, message: string): [string, T][] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequestException(message);
   return Object.entries(raw as Record<string, T>);
 }
+/** The task rights of a role (TSK-14) as they hold now: what is stored, or the default. */
+const taskRights = (r: Record<string, any>) => Object.fromEntries(Object.entries(TASK_SWITCHES).map(([k, t]) => [k, r.system_key === 'administrator' || (r.rights?.[k] ?? t.default)]));
 type Client = { query: (s: string, p?: unknown[]) => Promise<{ rows: any[] }> };
 type Stage = { key: string; name: string; pipeline_id?: string; note?: 'payments' };
 
@@ -47,10 +50,11 @@ export class AccessService {
     const levels: Record<string, Record<string, Level>> = {};
     for (const r of rows) (levels[r.entity] ??= {})[r.action] = r.level;
     const rights = (await this.db.query(`SELECT r AS right_name, crm_right(r) AS ok FROM unnest($1::text[]) r`, [Object.keys(RIGHTS)], ctx)).rows;
+    const tasks = (await this.db.query(`SELECT r, task_right(r, d) AS ok FROM unnest($1::text[], $2::boolean[]) x(r, d)`, [Object.keys(TASK_SWITCHES), Object.values(TASK_SWITCHES).map((t) => t.default)], ctx)).rows;
     return {
       role: (member?.role as string) ?? 'member',
       levels,
-      rights: Object.fromEntries(rights.map((r) => [r.right_name as string, r.ok as boolean])),
+      rights: Object.fromEntries([...rights, ...tasks.map((t) => ({ right_name: t.r, ok: t.ok }))].map((r) => [r.right_name as string, r.ok as boolean])),
     };
   }
 
@@ -76,7 +80,8 @@ export class AccessService {
         name: r.name as string,
         system_key: (r.system_key as string | null) ?? null,
         is_default: r.is_default as boolean,
-        rights: { ...(r.rights as Record<string, boolean>), own_layout: (r.rights as Record<string, boolean>).own_layout !== false },
+        rights: { ...taskRights(r),
+          ...(r.rights as Record<string, boolean>), own_layout: (r.rights as Record<string, boolean>).own_layout !== false },
         // move: null when it follows "edit"; automation and observer: what holds now.
         switches: Object.fromEntries(ENTITIES.map((e) => [e, Object.fromEntries(switchesOf(e).map((a) => {
           const own = (perms.find((p) => p.role_id === r.id && p.entity === e && p.action === a)?.level ?? null) as Level | null;
@@ -105,6 +110,7 @@ export class AccessService {
       actions: ACTIONS,
       levels: LEVELS,
       rights: RIGHTS,
+      task_rights: Object.fromEntries(Object.entries(TASK_SWITCHES).map(([k, t]) => [k, t.label])),
     };
   }
 
@@ -295,12 +301,12 @@ export class AccessService {
         if (body?.rights !== undefined) {
           const clean: Record<string, boolean> = {};
           for (const [k, v] of cleanMap<unknown>(body.rights, 'Rights are not valid')) {
-            if (!(k in RIGHTS)) throw new BadRequestException(`Unknown right: ${k}`);
+            if (!(k in RIGHTS || k in TASK_SWITCHES)) throw new BadRequestException(`Unknown right: ${k}`);
             clean[k] = v === true;
           }
           const stored = (await client.query(`SELECT rights FROM crm_roles WHERE id = $1`, [id])).rows[0].rights as Record<string, boolean>;
-          // A right left out is off, except these two, which must not change behind the back of a caller that does not name them.
-          for (const k of ['own_layout', 'automation'] as const) if (!(k in clean) && k in stored) clean[k] = stored[k];
+          // A right left out is off, except these, which must not change behind the back of a caller that does not name them.
+          for (const k of ['own_layout', 'automation', ...Object.keys(TASK_SWITCHES)]) if (!(k in clean) && k in stored) clean[k] = stored[k];
           // The general automation right answers for every kind of record that has no answer of its own. Changing it is meant for all of them.
           if ((clean.automation === true) !== (stored.automation === true)) {
             await client.query(`DELETE FROM crm_role_permissions WHERE role_id = $1 AND action = 'automation'`, [id]);

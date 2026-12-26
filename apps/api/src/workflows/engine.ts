@@ -562,7 +562,7 @@ export class WorkflowEngine {
           const t = await exec.tasks.createTask({ tenantId, userId: who }, {
             title, description: (fillValue(def.settings.description ?? '', scope) as string) || undefined, responsible_id: responsible,
             watcher_ids: observers, deadline: deadline.toISOString(), related_type: entity === 'quote' ? 'invoice' : entity, related_id: recordId,
-          });
+          }, { system: true });
           return { status: 'done', message: `Created the task “${title}”`, result: { task_id: t.id }, who } as Done;
         }
 

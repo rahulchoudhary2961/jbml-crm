@@ -37,7 +37,7 @@ export class LeadTasksService {
           responsible_id: body.responsible_id || lead.owner_id || ctx.userId,
           related_type: 'lead',
           related_id: id,
-        });
+        }, { enforceCustom: false });
         created++;
       } catch (err) {
         // Part of a longer run: what went wrong with one lead is named, and the rest go on.

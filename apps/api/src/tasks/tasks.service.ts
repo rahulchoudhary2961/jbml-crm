@@ -1,26 +1,23 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { DatabaseService } from '../database/database.service.js';
-import { PeopleService } from './people.service.js';
+import { withCompanyWide } from '../common/access.js';
+import { showDeleted } from '../common/recycle.js';
 import { NotificationsService } from '../collab/notifications.service.js';
+import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { DatabaseService } from '../database/database.service.js';
+import { shiftDependents } from './dependencies.js';
+import { takeFromFlow } from './flow-queue.js';
+import { PeopleService } from './people.service.js';
+import { runOnClose } from './recurrence-runs.js';
+import { runStageRules } from './stage-rules.js';
+import { openTask, projectCan, taskFor, taskRights, UUID, type Ctx, type TaskRights } from './task-access.js';
+import { cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanText, FIELD_KEYS, historyValue, MAX_CHECKLISTS, MAX_ITEMS, oneOf, RELATED_TABLES, TASK_STATUSES, type ChecklistInput, type TaskStatus } from './task-fields.js';
+import { CARD_COLUMNS, CARD_FROM, IS_OVERDUE, listTasks, type ListQuery } from './task-list.js';
 import { nextTaskNumber } from './task-number.js';
+import { nextWorkingDay } from './working-days.js';
 
-export const TASK_STATUSES = ['new', 'in_progress', 'waiting', 'review', 'done'] as const;
-export const TASK_PRIORITIES = ['low', 'normal', 'high'] as const;
-export const TASK_VIEWS = ['responsible', 'assisting', 'created', 'following', 'all'] as const;
-export const TASK_FILTERS = ['overdue', 'due_today', 'open', 'done'] as const;
-const RELATED_TABLES = {
-  lead: 'leads',
-  deal: 'deals',
-  contact: 'contacts',
-  company: 'companies',
-  invoice: 'invoices',
-} as const;
-
-type TaskStatus = (typeof TASK_STATUSES)[number];
-type View = (typeof TASK_VIEWS)[number];
-type Filter = (typeof TASK_FILTERS)[number];
-type Ctx = { tenantId: string; userId: string };
+export { TASK_PRIORITIES, TASK_STATUSES } from './task-fields.js';
+export { TASK_FILTERS, TASK_VIEWS } from './task-list.js';
 
 export interface CreateTaskInput {
   title: string;
@@ -39,606 +36,697 @@ export interface CreateTaskInput {
   tags?: string[];
   related_type?: string | null;
   related_id?: string | null;
+  /** One checklist, as a list of texts; `checklists` has names, sub-items and marks. */
   checklist?: string[];
+  checklists?: unknown[];
+  custom?: Record<string, unknown>;
+  flow_id?: string | null;
+  sprint_id?: string | null;
+  [field: string]: unknown;
 }
+export type UpdateTaskInput = Partial<CreateTaskInput> & { created_by?: string; deadline_reason?: string };
+/** system: the work of a rule, a workflow or the timer, which is not asked for rights, approval, a summary or required fields. */
+export type TaskOpts = { system?: boolean; enforceCustom?: boolean; templateId?: string };
 
-export interface UpdateTaskInput {
-  title?: string;
-  description?: string | null;
-  status?: string;
-  priority?: string;
-  responsible_id?: string;
-  deadline?: string | null;
-  tags?: string[];
-  project_id?: string | null;
-  related_type?: string | null;
-  related_id?: string | null;
-}
+const CREATE_KEYS = new Set([...FIELD_KEYS, 'responsible_id', 'helper_ids', 'watcher_ids', 'status', 'project_id', 'stage_id', 'parent_task_id', 'source_message_id', 'related_type', 'related_id', 'checklist', 'checklists', 'custom', 'flow_id', 'sprint_id']);
+const UPDATE_KEYS = new Set([...FIELD_KEYS, 'status', 'responsible_id', 'project_id', 'parent_task_id', 'related_type', 'related_id', 'custom', 'created_by', 'sprint_id', 'deadline_reason']);
+const NAMES: Record<string, string> = { created_by: 'the creator', project_id: 'the project', related_id: 'the linked record', parent_task_id: 'the parent task' };
 
-// Shared by the list and its counts so the numbers on each tab always match the list (TSK-02).
-const IS_OPEN = `t.status <> 'done'`;
-const IS_OVERDUE = `(t.status <> 'done' AND t.deadline IS NOT NULL AND t.deadline < now())`;
-const IS_DUE_TODAY = `(t.status <> 'done' AND t.deadline IS NOT NULL
-  AND (t.deadline AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date)`;
-const viewClause = (view: View, me: string): string => {
-  switch (view) {
-    case 'responsible':
-      return `t.responsible_id = ${me}`;
-    case 'assisting':
-      return `EXISTS (SELECT 1 FROM task_participants p WHERE p.task_id = t.id AND p.user_id = ${me} AND p.role = 'helper')`;
-    case 'created':
-      return `t.created_by = ${me}`;
-    case 'following':
-      return `EXISTS (SELECT 1 FROM task_participants p WHERE p.task_id = t.id AND p.user_id = ${me} AND p.role = 'watcher')`;
-    case 'all':
-      return 'TRUE';
-  }
-};
-const filterClause = (filter?: Filter): string => {
-  switch (filter) {
-    case 'overdue':
-      return IS_OVERDUE;
-    case 'due_today':
-      return IS_DUE_TODAY;
-    case 'open':
-      return IS_OPEN;
-    case 'done':
-      return `t.status = 'done'`;
-    default:
-      // No filter shows open tasks, the same set the tab counts.
-      return IS_OPEN;
-  }
-};
-
-// Columns returned for a task row in lists and on the board.
-const TASK_CARD_COLUMNS = `
-  t.id, t.number, t.title, t.status, t.priority, t.deadline, t.completed_at, t.tags,
-  t.responsible_id, t.created_by, t.project_id, t.stage_id, t.parent_task_id,
-  t.related_type, t.related_id, t.board_position, t.created_at, t.updated_at,
-  ${IS_OVERDUE} AS is_overdue,
-  pr.name AS project_name,
-  (SELECT count(*) FROM task_checklist_items c WHERE c.task_id = t.id)::int AS checklist_total,
-  (SELECT count(*) FROM task_checklist_items c WHERE c.task_id = t.id AND c.is_done)::int AS checklist_done,
-  (SELECT count(*) FROM task_comments c WHERE c.task_id = t.id)::int AS comment_count,
-  (SELECT count(*) FROM tasks s WHERE s.parent_task_id = t.id)::int AS subtask_count,
-  (SELECT h.created_at FROM task_history h WHERE h.task_id = t.id ORDER BY h.created_at DESC LIMIT 1)
-    AS last_activity_at`;
-
-function assertOneOf<T extends readonly string[]>(value: unknown, allowed: T, field: string): T[number] {
-  if (typeof value !== 'string' || !allowed.includes(value)) {
-    throw new BadRequestException(`${field} must be one of: ${allowed.join(', ')}`);
-  }
-  return value as T[number];
-}
-
-function cleanTitle(title: unknown): string {
-  if (typeof title !== 'string' || !title.trim()) throw new BadRequestException('title is required');
-  if (title.trim().length > 500) throw new BadRequestException('title is too long (500 characters at most)');
-  return title.trim();
-}
-
-function cleanDeadline(value: unknown): string | null {
-  if (value === null || value === '' || value === undefined) return null;
-  if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) {
-    throw new BadRequestException('deadline must be an ISO date-time, e.g. 2026-12-04T18:00:00+05:30');
-  }
-  return new Date(value).toISOString();
-}
-
-function cleanTags(value: unknown): string[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.some((t) => typeof t !== 'string')) {
-    throw new BadRequestException('tags must be a list of words');
-  }
-  return [...new Set(value.map((t: string) => t.trim()).filter(Boolean))].slice(0, 20);
-}
-
-function cleanIds(value: unknown, field: string): string[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) {
-    throw new BadRequestException(`${field} must be a list of user ids`);
-  }
-  return [...new Set(value as string[])];
-}
-
-const historyValue = (v: unknown): string | null =>
-  v === null || v === undefined
-    ? null
-    : v instanceof Date
-      ? v.toISOString()
-      : Array.isArray(v)
-        ? v.join(', ')
-        : typeof v === 'object' ? JSON.stringify(v) : String(v as string | number | boolean);
-
+/** Tasks (TSK-01 to TSK-06, TSK-13 to TSK-15). Every change of status, from any screen, goes through changeStatus. */
 @Injectable()
 export class TasksService {
+  private custom: CustomFieldsService;
+
   constructor(
     private db: DatabaseService,
     private people: PeopleService,
     private notifications: NotificationsService
-  ) {}
-
-  private async addHistory(
-    client: PoolClient,
-    ctx: Ctx,
-    taskId: string,
-    field: string,
-    oldValue: unknown,
-    newValue: unknown
   ) {
-    await client.query(
-      `INSERT INTO task_history (tenant_id, task_id, actor_id, field, old_value, new_value)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [ctx.tenantId, taskId, ctx.userId, field, historyValue(oldValue), historyValue(newValue)]
-    );
+    this.custom = new CustomFieldsService(db);
   }
 
-  private async getTaskRow(client: PoolClient, taskId: string, lock = false) {
-    const result = await client.query(
-      `SELECT * FROM tasks WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`,
-      [taskId]
-    );
-    if (result.rows.length === 0) throw new NotFoundException('Task not found');
-    return result.rows[0];
+  // ---- shared pieces ------------------------------------------------------------------------------------------------------------
+
+  async addHistory(client: PoolClient, ctx: Ctx, taskId: string, field: string, oldValue: unknown, newValue: unknown) {
+    await client.query(`INSERT INTO task_history (tenant_id, task_id, actor_id, field, old_value, new_value) VALUES ($1, $2, $3, $4, $5, $6)`, [
+      ctx.tenantId, taskId, ctx.userId, field, historyValue(oldValue), historyValue(newValue),
+    ]);
+  }
+
+  /** Tells people about a task, except those who muted it. */
+  async tell(client: PoolClient, ctx: Ctx, taskId: string, users: (string | null | undefined)[], type: string, title: string) {
+    const ids = [...new Set(users.filter((u): u is string => !!u))];
+    if (!ids.length) return;
+    const muted = new Set((await client.query(`SELECT user_id FROM task_muted_by($1, $2::uuid[])`, [taskId, ids])).rows.map((r) => r.user_id as string));
+    await this.notifications.notify(ctx, ids.filter((u) => !muted.has(u)), { type, title, link: `/tasks/${taskId}` }, client);
   }
 
   /** Checks that a linked CRM record exists in this company (RLS hides other companies' rows). */
   private async assertRelated(client: PoolClient, type: unknown, id: unknown) {
     if (type == null && id == null) return;
-    const t = assertOneOf(type, Object.keys(RELATED_TABLES) as (keyof typeof RELATED_TABLES)[], 'related_type');
-    if (typeof id !== 'string') throw new BadRequestException('related_id is required with related_type');
-    const result = await client.query(`SELECT 1 FROM ${RELATED_TABLES[t]} WHERE id = $1`, [id]);
-    if (result.rows.length === 0) throw new BadRequestException(`That ${t} does not exist`);
+    const t = oneOf(type, Object.keys(RELATED_TABLES) as (keyof typeof RELATED_TABLES)[], 'related_type');
+    if (typeof id !== 'string' || !UUID.test(id)) throw new BadRequestException('related_id is required with related_type');
+    if (!(await client.query(`SELECT 1 FROM ${RELATED_TABLES[t]} WHERE id = $1`, [id])).rows.length) throw new BadRequestException(`That ${t} does not exist`);
   }
 
-  /** The stage a task should sit in: the given one, or the project's first stage for its status. */
-  private async resolveStage(
-    client: PoolClient,
-    projectId: string | null,
-    stageId: string | null | undefined,
-    status: TaskStatus
-  ): Promise<{ stageId: string | null; status: TaskStatus }> {
-    if (!projectId) {
-      if (stageId) throw new BadRequestException('stage_id needs a project_id');
-      return { stageId: null, status };
-    }
-    if (stageId) {
-      const stage = await client.query(
-        `SELECT id, status FROM project_stages WHERE id = $1 AND project_id = $2`,
-        [stageId, projectId]
-      );
-      if (stage.rows.length === 0) throw new BadRequestException('That column is not in this project');
-      return { stageId, status: stage.rows[0].status };
-    }
-    const stage = await client.query(
-      `SELECT id, status FROM project_stages WHERE project_id = $1
-       ORDER BY (status = $2) DESC, position LIMIT 1`,
-      [projectId, status]
+  private async assertProject(client: PoolClient, projectId: string, system = false) {
+    const p = (await client.query(`SELECT archived_at FROM projects WHERE id = $1`, [projectId])).rows[0];
+    if (!p) throw new BadRequestException('That project does not exist');
+    if (p.archived_at) throw new BadRequestException('That project is archived. Restore it to add tasks.');
+    if (!system && !(await projectCan(client, projectId, 'create'))) throw new ForbiddenException('You cannot add tasks to that project. Join it, or ask its owner.');
+  }
+
+  /** The column a task should sit in. With no column of its status it stays in `keep`, or goes to the first one. */
+  private async stageFor(client: PoolClient, projectId: string | null, status: string, keep: string | null): Promise<string | null> {
+    if (!projectId) return null;
+    const r = await client.query(
+      `SELECT id FROM project_stages WHERE project_id = $1 ORDER BY (id = $3 AND status = $2) DESC NULLS LAST, (status = $2) DESC, (id = $3) DESC NULLS LAST, position, created_at LIMIT 1`,
+      [projectId, status, keep]
     );
-    const row = stage.rows[0];
-    // If no column has this status, keep the status and drop the task in the first column.
-    return { stageId: row?.id ?? null, status: row && row.status === status ? row.status : status };
+    return r.rows[0]?.id ?? null;
   }
 
-  private async assertProjectVisible(client: PoolClient, projectId: string) {
-    const result = await client.query(`SELECT 1 FROM projects WHERE id = $1`, [projectId]);
-    if (result.rows.length === 0) throw new BadRequestException('That project does not exist');
+  private async stageIn(client: PoolClient, projectId: string | null, stageId: string) {
+    if (!projectId) throw new BadRequestException('stage_id needs a project_id');
+    const s = UUID.test(stageId) ? (await client.query(`SELECT id, status FROM project_stages WHERE id = $1 AND project_id = $2`, [stageId, projectId])).rows[0] : null;
+    if (!s) throw new BadRequestException('That column is not in this project');
+    return s as { id: string; status: TaskStatus };
   }
 
-  async createTask(ctx: Ctx, input: CreateTaskInput) {
+  private async sprintIn(client: PoolClient, projectId: string | null, sprintId: string) {
+    const s = projectId ? (await client.query(`SELECT status FROM sprints WHERE id = $1 AND project_id = $2`, [sprintId, projectId])).rows[0] : null;
+    if (!s) throw new BadRequestException('That sprint is not in this project');
+    if (s.status === 'completed') throw new BadRequestException('That sprint is already completed');
+  }
+
+  /** Remembers that a task went over its deadline while open, before the deadline or the status changes (TSK-19). */
+  private async noteOverdue(client: PoolClient, task: Record<string, any>) {
+    if (task.status === 'done' || !task.deadline || new Date(task.deadline).getTime() >= Date.now()) return;
+    await client.query(`INSERT INTO task_overdues (tenant_id, task_id, user_id, deadline) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [task.tenant_id, task.id, task.responsible_id, task.deadline]);
+  }
+
+  // ---- create -------------------------------------------------------------------------------------------------------------------
+
+  async createTask(ctx: Ctx, input: CreateTaskInput, opts: TaskOpts = {}) {
+    return this.db.transaction(async (client) => {
+      const id = await this.createIn(client, ctx, input, opts);
+      return this.loadTask(client, id, ctx);
+    }, ctx);
+  }
+
+  /** Makes a task inside the caller's transaction and returns its id. */
+  async createIn(client: PoolClient, ctx: Ctx, input: CreateTaskInput, opts: TaskOpts = {}): Promise<string> {
     const body = input ?? ({} as CreateTaskInput);
-    const title = cleanTitle(body.title);
-    const priority = assertOneOf(body.priority ?? 'normal', TASK_PRIORITIES, 'priority');
-    const requestedStatus = assertOneOf(body.status ?? 'new', TASK_STATUSES, 'status');
-    const deadline = cleanDeadline(body.deadline);
-    const tags = cleanTags(body.tags);
-    const helperIds = cleanIds(body.helper_ids, 'helper_ids');
-    const watcherIds = cleanIds(body.watcher_ids, 'watcher_ids');
-    const responsibleId = body.responsible_id || ctx.userId;
-    const checklist = Array.isArray(body.checklist)
-      ? body.checklist.filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim())
-      : [];
+    const unknown = Object.keys(body).filter((k) => !CREATE_KEYS.has(k));
+    if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
+    const row: Record<string, unknown> = cleanFields({ ...body, title: body.title ?? '' });
+    let status: TaskStatus = oneOf(body.status ?? 'new', TASK_STATUSES, 'status');
+    let helpers = cleanIds(body.helper_ids, 'helper_ids');
+    const watchers = cleanIds(body.watcher_ids, 'watcher_ids');
+    const checklists = cleanChecklists(body.checklist, body.checklists);
+    let responsible = cleanId(body.responsible_id, 'responsible_id') ?? ctx.userId;
+    let projectId = cleanId(body.project_id, 'project_id');
+    const parentId = cleanId(body.parent_task_id, 'parent_task_id');
 
-    return this.db.transaction(async (client) => {
-      await this.people.assertMembers(client, [responsibleId, ...helperIds, ...watcherIds]);
-      await this.assertRelated(client, body.related_type ?? null, body.related_id ?? null);
+    const flow = body.flow_id ? await takeFromFlow(client, cleanId(body.flow_id, 'flow_id')!) : null;
+    if (flow) {
+      responsible = flow.responsible_id;
+      projectId = flow.project_id;
+      row.deadline = row.deadline ?? flow.deadline;
+      row.flow_id = flow.id;
+      row.flow_waiting = flow.waiting;
+    }
+    helpers = helpers.filter((u) => u !== responsible);
+    await this.people.assertMembers(client, [responsible, ...helpers, ...watchers, ...checklists.flatMap((l) => l.items.flatMap((i) => [i.assignee_id, ...i.items.map((s) => s.assignee_id)]))]);
+    await this.assertRelated(client, body.related_type ?? null, body.related_id ?? null);
+    if (parentId) {
+      // A subtask lives in its parent's project.
+      const parent = await openTask(client, parentId);
+      projectId = projectId ?? parent.project_id;
+    }
+    if (projectId && !flow) await this.assertProject(client, projectId, opts.system);
+    await this.people.assertProjectAccess(client, projectId, [responsible, ...helpers, ...watchers]);
+    if (body.sprint_id) {
+      await this.sprintIn(client, projectId, cleanId(body.sprint_id, 'sprint_id')!);
+      row.sprint_id = body.sprint_id;
+      row.in_scrum = true;
+    }
+    let stageId: string | null;
+    if (body.stage_id) {
+      const s = await this.stageIn(client, projectId, body.stage_id);
+      stageId = s.id;
+      status = s.status;
+    } else stageId = await this.stageFor(client, projectId, status, null);
+    if (row.deadline && row.skip_weekends) row.deadline = await nextWorkingDay(client, row.deadline as string);
+    if (row.plan_start && row.plan_end && (row.plan_end as string) < (row.plan_start as string)) throw new BadRequestException('The planned end is before the planned start');
+    const custom = await this.custom.clean(ctx, 'task', body.custom, { q: client, enforce: !opts.system && opts.enforceCustom !== false });
 
-      let projectId = body.project_id || null;
-      if (body.parent_task_id) {
-        // A subtask lives in its parent's project.
-        const parent = await this.getTaskRow(client, body.parent_task_id);
-        projectId = projectId ?? parent.project_id;
-      }
-      if (projectId) await this.assertProjectVisible(client, projectId);
-      await this.people.assertProjectAccess(client, projectId, [responsibleId, ...helperIds, ...watcherIds]);
-      const { stageId, status } = await this.resolveStage(client, projectId, body.stage_id, requestedStatus);
+    Object.assign(row, {
+      tenant_id: ctx.tenantId, number: await nextTaskNumber(client, ctx.tenantId), project_id: projectId, stage_id: stageId, parent_task_id: parentId,
+      status, responsible_id: responsible, created_by: ctx.userId, related_type: body.related_type ?? null, related_id: body.related_id ?? null,
+      source_message_id: cleanId(body.source_message_id, 'source_message_id'), custom: JSON.stringify(custom.custom), template_id: opts.templateId ?? null,
+    });
+    if (status === 'done') Object.assign(row, { completed_at: new Date(), completed_by: ctx.userId });
+    if (status === 'in_progress') row.started_at = new Date();
+    const cols = Object.keys(row);
 
-      const number = await nextTaskNumber(client, ctx.tenantId);
-
-      const inserted = await client.query(
-        `INSERT INTO tasks (tenant_id, number, project_id, stage_id, parent_task_id, title, description,
-                            status, priority, responsible_id, created_by, deadline, completed_at, tags,
-                            related_type, related_id, board_position, source_message_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                 CASE WHEN $8 = 'done' THEN now() END, $13, $14, $15,
-                 extract(epoch FROM clock_timestamp()), $16)
-         RETURNING id`,
-        [
-          ctx.tenantId,
-          number,
-          projectId,
-          stageId,
-          body.parent_task_id || null,
-          title,
-          typeof body.description === 'string' ? body.description.trim() || null : null,
-          status,
-          priority,
-          responsibleId,
-          ctx.userId,
-          deadline,
-          tags,
-          body.related_type ?? null,
-          body.related_id ?? null,
-          body.source_message_id ?? null,
-        ]
+    // Checked above; written company-wide, because the person may not see the result (a flow into a private project).
+    return withCompanyWide(client, async () => {
+      const id = (await client.query(
+        `INSERT INTO tasks (${cols.join(', ')}, board_position) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}, extract(epoch FROM clock_timestamp())) RETURNING id`,
+        Object.values(row)
+      )).rows[0].id as string;
+      await client.query(
+        `INSERT INTO task_participants (tenant_id, task_id, user_id, role)
+         SELECT $1, $2, p.u, p.r FROM (SELECT u, 'helper' AS r FROM unnest($3::uuid[]) u UNION ALL SELECT u, 'watcher' FROM unnest($4::uuid[]) u) p`,
+        [ctx.tenantId, id, helpers, watchers]
       );
-      const taskId: string = inserted.rows[0].id;
-
-      for (const [role, ids] of [['helper', helperIds], ['watcher', watcherIds]] as const) {
-        for (const userId of ids) {
-          await client.query(
-            `INSERT INTO task_participants (tenant_id, task_id, user_id, role) VALUES ($1, $2, $3, $4)
-             ON CONFLICT DO NOTHING`,
-            [ctx.tenantId, taskId, userId, role]
-          );
-        }
-      }
-      for (const [i, text] of checklist.entries()) {
-        await client.query(
-          `INSERT INTO task_checklist_items (tenant_id, task_id, text, position) VALUES ($1, $2, $3, $4)`,
-          [ctx.tenantId, taskId, text, i]
-        );
-      }
-      await this.addHistory(client, ctx, taskId, 'created', null, title);
+      await this.insertChecklists(client, ctx, id, checklists);
+      await this.addHistory(client, ctx, id, 'created', null, row.title);
       // The owner is notified at once (TSK-01); helpers and watchers too.
-      await this.notifications.notify(ctx, [responsibleId], { type: 'task_assigned', title: `New task for you: ${title}`, link: `/tasks/${taskId}` }, client);
-      await this.notifications.notify(ctx, [...helperIds, ...watcherIds].filter((u) => u !== responsibleId), { type: 'task_added', title: `You were added to the task: ${title}`, link: `/tasks/${taskId}` }, client);
-
-      return this.loadTask(client, taskId);
-    }, ctx);
+      await this.tell(client, ctx, id, [responsible], 'task_assigned', flow?.waiting ? `New task in the flow “${flow.name}”: ${row.title as string}` : `New task for you: ${row.title as string}`);
+      await this.tell(client, ctx, id, [...helpers, ...watchers].filter((u) => u !== responsible), 'task_added', `You were added to the task: ${row.title as string}`);
+      if (stageId && !parentId) await runStageRules(this, client, ctx, id, stageId);
+      return id;
+    });
   }
 
-  async listTasks(
-    ctx: Ctx,
-    q: { view?: string; filter?: string; project_id?: string; search?: string; skip?: number; take?: number }
-  ) {
-    const view = assertOneOf(q.view ?? 'responsible', TASK_VIEWS, 'view');
-    const filter = q.filter ? assertOneOf(q.filter, TASK_FILTERS, 'filter') : undefined;
-    const take = Math.min(Math.max(q.take ?? 100, 1), 200);
-    const skip = Math.max(q.skip ?? 0, 0);
-
-    const params: unknown[] = [ctx.userId];
-    const me = '$1::uuid';
-    const extra: string[] = [];
-    if (q.project_id) {
-      params.push(q.project_id);
-      extra.push(`t.project_id = $${params.length}`);
+  async insertChecklists(client: PoolClient, ctx: Ctx, taskId: string, lists: ChecklistInput[]) {
+    if (!lists.length) return;
+    const from = (await client.query(`SELECT COALESCE(max(position) + 1, 0) AS n FROM task_checklists WHERE task_id = $1`, [taskId])).rows[0].n as number;
+    for (const [i, l] of lists.entries()) {
+      const listId = (await client.query(`INSERT INTO task_checklists (tenant_id, task_id, name, position) VALUES ($1, $2, $3, $4) RETURNING id`, [ctx.tenantId, taskId, l.name, from + i])).rows[0].id as string;
+      let pos = 0;
+      const put = async (it: Omit<ChecklistInput['items'][number], 'items'>, parent: string | null) =>
+        (await client.query(
+          `INSERT INTO task_checklist_items (tenant_id, task_id, checklist_id, parent_item_id, text, is_done, is_important, assignee_id, position, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+          [ctx.tenantId, taskId, listId, parent, it.text, it.is_done, it.is_important, it.assignee_id, pos++, ctx.userId]
+        )).rows[0].id as string;
+      for (const it of l.items) {
+        const id = await put(it, null);
+        for (const sub of it.items) await put(sub, id);
+      }
     }
-    if (q.search?.trim()) {
-      params.push(`%${q.search.trim()}%`);
-      extra.push(`t.title ILIKE $${params.length}`);
-    }
-    // $1 (me) is referenced here so its type is known even when the view doesn't use it.
-    // Subtasks are included: they have their own owners (only the board hides them).
-    const base = [`${me} IS NOT NULL`, ...extra].join(' AND ');
-
-    return this.db.transaction(async (client) => {
-      const listParams = [...params, take, skip];
-      const list = await client.query(
-        `SELECT ${TASK_CARD_COLUMNS}
-         FROM tasks t LEFT JOIN projects pr ON pr.id = t.project_id
-         WHERE ${base} AND ${viewClause(view, me)} AND ${filterClause(filter)}
-         ORDER BY (t.status = 'done'), t.deadline NULLS LAST, t.created_at DESC
-         LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
-        listParams
-      );
-
-      // Every count uses the same clauses as the list behind it.
-      const countSql = TASK_VIEWS.map(
-        (v) => `count(*) FILTER (WHERE ${viewClause(v, me)} AND ${IS_OPEN})::int AS "${v}"`
-      ).join(',\n');
-      const counts = await client.query(
-        `SELECT ${countSql},
-           count(*) FILTER (WHERE ${viewClause(view, me)} AND ${IS_OVERDUE})::int AS overdue,
-           count(*) FILTER (WHERE ${viewClause(view, me)} AND ${IS_DUE_TODAY})::int AS due_today,
-           count(*) FILTER (WHERE ${viewClause(view, me)} AND ${IS_OPEN})::int AS open,
-           count(*) FILTER (WHERE ${viewClause(view, me)} AND t.status = 'done')::int AS done,
-           count(*) FILTER (WHERE ${viewClause(view, me)} AND ${filterClause(filter)})::int AS total
-         FROM tasks t WHERE ${base}`,
-        params
-      );
-
-      return { tasks: list.rows, counts: counts.rows[0], view, filter: filter ?? null };
-    }, ctx);
   }
 
-  private async loadTask(client: PoolClient, taskId: string) {
-    const task = await client.query(
-      `SELECT ${TASK_CARD_COLUMNS}, t.description, pt.title AS parent_title, pt.number AS parent_number,
-              t.source_message_id, (SELECT m.chat_id FROM messages m WHERE m.id = t.source_message_id) AS source_chat_id
-       FROM tasks t
-       LEFT JOIN projects pr ON pr.id = t.project_id
-       LEFT JOIN tasks pt ON pt.id = t.parent_task_id
-       WHERE t.id = $1`,
-      [taskId]
-    );
-    if (task.rows.length === 0) throw new NotFoundException('Task not found');
+  // ---- read ---------------------------------------------------------------------------------------------------------------------
 
-    // One after the other: they share one connection.
-    const participants = await client.query(`SELECT user_id, role FROM task_participants WHERE task_id = $1`, [taskId]);
-    const checklist = await client.query(
-      `SELECT id, text, is_done, assignee_id, position FROM task_checklist_items
-       WHERE task_id = $1 ORDER BY position, created_at`,
-      [taskId]
-    );
-    const subtasks = await client.query(
-      `SELECT id, number, title, status, responsible_id, deadline, ${IS_OVERDUE} AS is_overdue
-       FROM tasks t WHERE parent_task_id = $1 ORDER BY created_at`,
-      [taskId]
-    );
-    const comments = await client.query(
-      `SELECT id, author_id, body, mentions, created_at FROM task_comments
-       WHERE task_id = $1 ORDER BY created_at`,
-      [taskId]
-    );
-    const history = await client.query(
-      `SELECT id, actor_id, field, old_value, new_value, created_at FROM task_history
-       WHERE task_id = $1 ORDER BY created_at DESC LIMIT 200`,
-      [taskId]
-    );
-
-    return {
-      ...task.rows[0],
-      helper_ids: participants.rows.filter((p) => p.role === 'helper').map((p) => p.user_id),
-      watcher_ids: participants.rows.filter((p) => p.role === 'watcher').map((p) => p.user_id),
-      checklist: checklist.rows,
-      subtasks: subtasks.rows,
-      comments: comments.rows,
-      history: history.rows,
-    };
+  async listTasks(ctx: Ctx, q: ListQuery) {
+    return this.db.transaction((client) => listTasks(client, ctx, q), ctx);
   }
 
   async getTask(ctx: Ctx, taskId: string) {
-    return this.db.transaction((client) => this.loadTask(client, taskId), ctx);
+    return this.db.transaction((client) => this.loadTask(client, taskId, ctx), ctx);
   }
 
-  async updateTask(ctx: Ctx, taskId: string, input: UpdateTaskInput) {
-    const body = input ?? {};
-    const allowed = [
-      'title', 'description', 'status', 'priority', 'responsible_id', 'deadline', 'tags',
-      'project_id', 'related_type', 'related_id',
-    ];
-    const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
-    if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
+  async loadTask(client: PoolClient, taskId: string, ctx: Ctx): Promise<Record<string, any>> {
+    const task = UUID.test(taskId) ? (await client.query(
+      `SELECT ${CARD_COLUMNS('$2::uuid')}, t.description, pt.title AS parent_title, pt.number AS parent_number, t.source_message_id,
+              (SELECT m.chat_id FROM messages m WHERE m.id = t.source_message_id) AS source_chat_id, st.name AS stage_name,
+              t.allow_deadline_change, t.deadline_reason_required, t.deadline_max_changes, t.deadline_max_date, t.deadline_changes, t.skip_weekends, t.require_result, t.auto_complete,
+              t.started_at, t.completed_by, t.template_id, tt.title AS template_title, tt.repeat AS template_repeat, fl.name AS flow_name, fl.distribution AS flow_distribution, sp.name AS sprint_name
+       ${CARD_FROM}
+       LEFT JOIN tasks pt ON pt.id = t.parent_task_id LEFT JOIN project_stages st ON st.id = t.stage_id
+       LEFT JOIN task_templates tt ON tt.id = t.template_id LEFT JOIN task_flows fl ON fl.id = t.flow_id LEFT JOIN sprints sp ON sp.id = t.sprint_id
+       WHERE t.id = $1`,
+      [taskId, ctx.userId]
+    )).rows[0] : null;
+    // Out of the person's reach after their own change (passed on to someone in a private project, say).
+    if (!task) return openTask(client, taskId);
 
+    // One after the other: they share one connection.
+    const all = async (sql: string) => (await client.query(sql, [taskId])).rows;
+    const participants = await all(`SELECT user_id, role FROM task_participants WHERE task_id = $1`);
+    const lists = await all(`SELECT id, name, position FROM task_checklists WHERE task_id = $1 ORDER BY position, created_at`);
+    const items = await all(`SELECT id, checklist_id, parent_item_id, text, is_done, is_important, assignee_id, position FROM task_checklist_items WHERE task_id = $1 ORDER BY position, created_at`);
+    const files = await all(`SELECT id, result_id, name, content_type AS type, size_bytes AS size, created_by AS added_by, created_at AS added_at FROM task_files WHERE task_id = $1 ORDER BY created_at`);
+    const results = await all(`SELECT id, author_id, body, comment_id, created_at, updated_at FROM task_results WHERE task_id = $1 ORDER BY created_at`);
+    return {
+      ...task,
+      rights: await taskRights(client, taskId),
+      helper_ids: participants.filter((p) => p.role === 'helper').map((p) => p.user_id),
+      watcher_ids: participants.filter((p) => p.role === 'watcher').map((p) => p.user_id),
+      checklist: items,
+      checklists: lists.map((l) => ({ ...l, items: items.filter((i) => i.checklist_id === l.id) })),
+      subtasks: await all(`SELECT id, number, title, status, responsible_id, deadline, ${IS_OVERDUE} AS is_overdue FROM tasks t WHERE parent_task_id = $1 ORDER BY created_at`),
+      comments: await all(`SELECT id, author_id, body, mentions, created_at FROM task_comments WHERE task_id = $1 ORDER BY created_at`),
+      history: await all(`SELECT id, actor_id, field, old_value, new_value, created_at FROM task_history WHERE task_id = $1 ORDER BY created_at DESC LIMIT 200`),
+      files: files.filter((f) => !f.result_id),
+      results: results.map((r) => ({ ...r, files: files.filter((f) => f.result_id === r.id) })),
+      time_entries: await all(`SELECT id, user_id, source, started_at, ended_at, seconds, comment FROM task_time_entries WHERE task_id = $1 ORDER BY started_at DESC LIMIT 200`),
+      reminders: await all(`SELECT id, recipient, remind_at, before_minutes, sent_at FROM task_reminders WHERE task_id = $1 ORDER BY created_at`),
+      waits_for: await all(`SELECT t.id, t.number, t.title, t.status, t.plan_start, t.plan_end, d.kind FROM task_dependencies d JOIN tasks t ON t.id = d.predecessor_id WHERE d.successor_id = $1 ORDER BY t.number`),
+      blocks: await all(`SELECT t.id, t.number, t.title, t.status, t.plan_start, t.plan_end, d.kind FROM task_dependencies d JOIN tasks t ON t.id = d.successor_id WHERE d.predecessor_id = $1 ORDER BY t.number`),
+    };
+  }
+
+  // ---- change -------------------------------------------------------------------------------------------------------------------
+
+  async updateTask(ctx: Ctx, taskId: string, input: UpdateTaskInput, opts: TaskOpts = {}) {
     return this.db.transaction(async (client) => {
-      const current = await this.getTaskRow(client, taskId, true);
-      const next: Record<string, unknown> = {};
-
-      if (body.title !== undefined) next.title = cleanTitle(body.title);
-      if (body.description !== undefined) {
-        next.description = typeof body.description === 'string' ? body.description.trim() || null : null;
-      }
-      if (body.priority !== undefined) next.priority = assertOneOf(body.priority, TASK_PRIORITIES, 'priority');
-      if (body.deadline !== undefined) next.deadline = cleanDeadline(body.deadline);
-      if (body.tags !== undefined) next.tags = cleanTags(body.tags);
-      if (body.responsible_id !== undefined) {
-        await this.people.assertMembers(client, [body.responsible_id]);
-        next.responsible_id = body.responsible_id;
-      }
-      if (body.related_type !== undefined || body.related_id !== undefined) {
-        const type = body.related_type !== undefined ? body.related_type : current.related_type;
-        const id = body.related_id !== undefined ? body.related_id : current.related_id;
-        await this.assertRelated(client, type ?? null, id ?? null);
-        next.related_type = type ?? null;
-        next.related_id = id ?? null;
-      }
-
-      let projectId: string | null = current.project_id;
-      if (body.project_id !== undefined) {
-        projectId = body.project_id || null;
-        if (projectId) await this.assertProjectVisible(client, projectId);
-        next.project_id = projectId;
-      }
-      if (body.project_id !== undefined || body.responsible_id !== undefined) {
-        const parts = await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1`, [taskId]);
-        await this.people.assertProjectAccess(client, projectId, [
-          (next.responsible_id as string | undefined) ?? current.responsible_id,
-          ...parts.rows.map((r) => r.user_id as string),
-        ]);
-      }
-      let status: TaskStatus = body.status !== undefined
-        ? assertOneOf(body.status, TASK_STATUSES, 'status')
-        : current.status;
-      if (body.status !== undefined || body.project_id !== undefined) {
-        // Keep the board column in step with the status (TSK-04).
-        const keepStage =
-          projectId === current.project_id && current.stage_id && body.status === undefined;
-        const resolved = await this.resolveStage(
-          client, projectId, keepStage ? current.stage_id : null, status
-        );
-        next.stage_id = resolved.stageId;
-        status = resolved.status;
-        next.status = status;
-      }
-
-      if (next.responsible_id && next.responsible_id !== current.responsible_id) {
-        await this.notifications.notify(ctx, [next.responsible_id as string], {
-          type: 'task_assigned',
-          title: `Task given to you: ${(next.title as string) ?? current.title}`,
-          link: `/tasks/${taskId}`,
-        }, client);
-      }
-      return this.applyChanges(client, ctx, current, next);
+      await this.updateIn(client, ctx, taskId, input, opts);
+      return this.after(client, ctx, taskId);
     }, ctx);
   }
 
-  /** Writes changed fields and one history row per change, then returns the fresh task. */
-  private async applyChanges(
-    client: PoolClient,
-    ctx: Ctx,
-    current: Record<string, unknown>,
-    next: Record<string, unknown>
-  ) {
-    const changed = Object.entries(next).filter(([field, value]) => {
-      return historyValue(current[field]) !== historyValue(value);
-    });
-    if (changed.length > 0) {
-      const sets = changed.map(([field], i) => `${field} = $${i + 2}`);
-      const statusChange = changed.find(([f]) => f === 'status');
-      if (statusChange) {
-        // In SET, "status" is still the old value: keep the original completion time,
-        // stamp it on first completion, clear it on reopen.
-        sets.push(`completed_at = CASE WHEN $${changed.length + 2}::text <> 'done' THEN NULL
-                                       WHEN status = 'done' THEN completed_at ELSE now() END`);
+  /** The task after a change, or a short answer when the change put it out of the person's reach. */
+  private async after(client: PoolClient, ctx: Ctx, taskId: string) {
+    const seen = (await client.query(`SELECT 1 FROM tasks WHERE id = $1`, [taskId])).rows.length > 0;
+    return seen ? this.loadTask(client, taskId, ctx) : { id: taskId, out_of_reach: true };
+  }
+
+  async updateIn(client: PoolClient, ctx: Ctx, taskId: string, input: UpdateTaskInput, opts: TaskOpts = {}) {
+    const body = input ?? {};
+    const unknown = Object.keys(body).filter((k) => !UPDATE_KEYS.has(k));
+    if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
+    const current = await openTask(client, taskId, true);
+    const rights = await taskRights(client, taskId);
+    const may = opts.system || rights.edit;
+    const next: Record<string, unknown> = cleanFields(body);
+    if (body.title !== undefined && !next.title) throw new BadRequestException('title is required');
+    if (body.responsible_id !== undefined) next.responsible_id = cleanId(body.responsible_id, 'responsible_id');
+    for (const k of ['project_id', 'parent_task_id', 'sprint_id'] as const) if (body[k] !== undefined) next[k] = cleanId(body[k], k);
+    if (body.related_type !== undefined || body.related_id !== undefined) {
+      next.related_type = body.related_type !== undefined ? body.related_type : current.related_type;
+      next.related_id = body.related_id !== undefined ? body.related_id : current.related_id;
+      await this.assertRelated(client, next.related_type ?? null, next.related_id ?? null);
+    }
+    if (body.created_by !== undefined) next.created_by = cleanId(body.created_by, 'created_by');
+    for (const k of Object.keys(next)) if (historyValue(next[k]) === historyValue(current[k])) delete next[k];
+
+    // Rights: the assignee works on the task and may pass it on; every other field takes the right to change it.
+    if (!may) {
+      for (const k of Object.keys(next)) {
+        if (k === 'tags' && rights.work) continue;
+        if (k === 'responsible_id' && rights.responsible) continue;
+        if (k === 'deadline' && rights.responsible) {
+          this.checkDeadlineRules(current, next.deadline as string | null, body.deadline_reason);
+          continue;
+        }
+        throw new ForbiddenException(`You do not have permission to change ${NAMES[k] ?? (k === 'deadline' ? 'the deadline' : 'this task')}. Ask its creator.`);
       }
-      const values = [current.id, ...changed.map(([, v]) => v)];
-      if (statusChange) values.push(statusChange[1]);
-      await client.query(`UPDATE tasks SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, values);
-      for (const [field, value] of changed) {
-        await this.addHistory(client, ctx, current.id as string, field, current[field], value);
+      if (body.custom !== undefined && !rights.work) throw new ForbiddenException('You do not have permission to change this task. Ask its creator.');
+    }
+    if (next.created_by !== undefined && !(opts.system || rights.admin || rights.creator)) throw new ForbiddenException('Only the creator or an admin can name another creator');
+    if (next.responsible_id === null || next.created_by === null) throw new BadRequestException('A task needs a responsible person and a creator');
+
+    const reason = cleanText(body.deadline_reason, 'The reason', 500);
+    const byAssignee = next.deadline !== undefined && !may;
+    if (byAssignee) next.deadline_changes = current.deadline_changes + 1;
+    await this.people.assertMembers(client, [next.responsible_id as string, next.created_by as string]);
+    const deadline = next.deadline !== undefined ? next.deadline : current.deadline;
+    if (deadline && (next.skip_weekends ?? current.skip_weekends) && (next.deadline !== undefined || next.skip_weekends)) {
+      const moved = await nextWorkingDay(client, deadline instanceof Date ? deadline.toISOString() : (deadline as string));
+      if (moved !== historyValue(deadline)) next.deadline = moved;
+    }
+    const start = historyValue(next.plan_start !== undefined ? next.plan_start : current.plan_start);
+    const end = historyValue(next.plan_end !== undefined ? next.plan_end : current.plan_end);
+    if (start && end && end < start) throw new BadRequestException('The planned end is before the planned start');
+    if (next.parent_task_id) await this.assertParent(client, taskId, next.parent_task_id as string);
+
+    const projectId = (next.project_id !== undefined ? next.project_id : current.project_id) as string | null;
+    if (next.project_id !== undefined) {
+      if (projectId) await this.assertProject(client, projectId, opts.system);
+      next.stage_id = await this.stageFor(client, projectId, current.status, null);
+      if (current.sprint_id && next.sprint_id === undefined) next.sprint_id = null;
+      next.in_scrum = false;
+    }
+    if (next.sprint_id) {
+      await this.sprintIn(client, projectId, next.sprint_id as string);
+      next.in_scrum = true;
+    }
+    if (next.project_id !== undefined || next.responsible_id) {
+      const parts = (await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1`, [taskId])).rows.map((r) => r.user_id as string);
+      await this.people.assertProjectAccess(client, projectId, [(next.responsible_id as string) ?? current.responsible_id, ...parts]);
+    }
+    let customChanged: string[] = [];
+    if (body.custom !== undefined) {
+      const c = await this.custom.clean(ctx, 'task', body.custom, { existing: current.custom, q: client, enforce: !opts.system });
+      customChanged = c.changed;
+      if (customChanged.length) next.custom = c.custom;
+    }
+
+    await withCompanyWide(client, async () => {
+      if (next.deadline !== undefined) await this.noteOverdue(client, current);
+      await this.write(client, ctx, current, next, customChanged, reason);
+      if (next.responsible_id) {
+        next.flow_waiting = false;
+        await client.query(`UPDATE tasks SET flow_waiting = false WHERE id = $1 AND flow_waiting`, [taskId]);
+        await client.query(`DELETE FROM task_participants WHERE task_id = $1 AND user_id = $2 AND role = 'helper'`, [taskId, next.responsible_id]);
+        // Whoever passes their own task on stays with it as a helper.
+        if (!may) await client.query(`INSERT INTO task_participants (tenant_id, task_id, user_id, role) VALUES ($1, $2, $3, 'helper') ON CONFLICT DO NOTHING`, [ctx.tenantId, taskId, ctx.userId]);
+      }
+      const title = (next.title as string) ?? current.title;
+      const responsible = (next.responsible_id as string) ?? current.responsible_id;
+      if (next.responsible_id) await this.tell(client, ctx, taskId, [responsible], 'task_assigned', `Task given to you: ${title}`);
+      if (next.deadline !== undefined) await this.tell(client, ctx, taskId, [next.responsible_id ? null : responsible, byAssignee ? current.created_by : null], 'task_deadline', `The deadline of “${title}” has changed${reason ? `: ${reason}` : ''}`);
+      if (next.plan_start !== undefined || next.plan_end !== undefined) await shiftDependents(this, client, ctx, current);
+      if (next.stage_id && !current.parent_task_id && next.stage_id !== current.stage_id) await runStageRules(this, client, ctx, taskId, next.stage_id as string);
+    });
+    if (body.status !== undefined) {
+      const to = oneOf(body.status, TASK_STATUSES, 'status');
+      // Rights as they were before this change: whoever passes a finished task on in one go may still finish it.
+      await this.changeStatus(client, ctx, taskId, to, { ...opts, rights });
+    }
+  }
+
+  /** What the creator allows the assignee to do with the deadline (TSK-13). */
+  private checkDeadlineRules(task: Record<string, any>, deadline: string | null, reason: unknown) {
+    if (!task.allow_deadline_change) throw new ForbiddenException('The creator does not let the deadline of this task be changed');
+    if (task.deadline_max_changes !== null && task.deadline_changes >= task.deadline_max_changes) {
+      throw new ForbiddenException(`The deadline has already been changed ${task.deadline_max_changes} ${task.deadline_max_changes === 1 ? 'time' : 'times'}, the most this task allows. Ask its creator.`);
+    }
+    if (task.deadline_max_date && (!deadline || new Date(deadline) > new Date(task.deadline_max_date))) throw new BadRequestException('That is later than the latest deadline this task allows');
+    if (task.deadline_reason_required && !(typeof reason === 'string' && reason.trim())) throw new BadRequestException('Give a reason for the new deadline');
+  }
+
+  private async assertParent(client: PoolClient, taskId: string, parentId: string) {
+    await openTask(client, parentId);
+    const loop = await client.query(
+      `WITH RECURSIVE up AS (SELECT id, parent_task_id, 1 AS n FROM tasks WHERE id = $1 UNION ALL SELECT t.id, t.parent_task_id, up.n + 1 FROM up JOIN tasks t ON t.id = up.parent_task_id WHERE up.n < 100)
+       SELECT 1 FROM up WHERE id = $2 LIMIT 1`,
+      [parentId, taskId]
+    );
+    if (loop.rows.length) throw new BadRequestException('A task cannot be under itself or under one of its own subtasks');
+  }
+
+  /** Writes changed fields and one history row for each. The caller has checked them and works company-wide. */
+  async write(client: PoolClient, ctx: Ctx, current: Record<string, any>, next: Record<string, unknown>, customLabels: string[] = [], reason: string | null = null) {
+    const changed = Object.entries(next).filter(([f, v]) => historyValue(current[f]) !== historyValue(v));
+    if (!changed.length) return;
+    await client.query(`UPDATE tasks SET ${changed.map(([f], i) => `${f} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [
+      current.id, ...changed.map(([f, v]) => (f === 'custom' ? JSON.stringify(v) : v)),
+    ]);
+    for (const [f, v] of changed) {
+      if (['deadline_changes', 'in_scrum', 'flow_waiting', 'completed_by', 'completed_at', 'started_at'].includes(f)) continue;
+      if (f === 'custom') await this.addHistory(client, ctx, current.id, 'custom', null, customLabels.join(', '));
+      else await this.addHistory(client, ctx, current.id, f, current[f], v);
+    }
+    if (reason && next.deadline !== undefined) await this.addHistory(client, ctx, current.id, 'deadline_reason', null, reason);
+  }
+
+  /**
+   * The one way a task's status changes (TSK-13), from the task page, the list, a board, a group action or another task. It asks for the
+   * summary, sends finished work to review, keeps the board column in step, closes subtasks and parents that go together, tells people
+   * and makes the next copy of a recurring task. `stageId` is the column a card was dropped on. `auto` is for a task closed because of
+   * another one: what its own rules do not allow is left as it is instead of refused.
+   */
+  async changeStatus(client: PoolClient, ctx: Ctx, taskId: string, wanted: TaskStatus, opts: TaskOpts & { stageId?: string; auto?: boolean; rights?: TaskRights; depth?: number } = {}): Promise<TaskStatus> {
+    const task = await withCompanyWide(client, () => openTask(client, taskId, true));
+    const from = task.status as TaskStatus;
+    const rights = opts.rights ?? (await taskRights(client, taskId));
+    let to = wanted;
+    if (!opts.system) {
+      if (!opts.auto && !rights.work && (from !== to || (opts.stageId && opts.stageId !== task.stage_id))) throw new ForbiddenException('You do not have permission to change the status of this task');
+      if (to === 'done' && from !== 'done') {
+        if (task.require_result && !(await withCompanyWide(client, () => client.query(`SELECT 1 FROM task_results WHERE task_id = $1 LIMIT 1`, [taskId]))).rows.length) {
+          if (opts.auto) return from;
+          throw new BadRequestException('Add a status summary first: this task asks for one before it is completed');
+        }
+        if (task.needs_approval) {
+          if (from === 'review' && !rights.approve) {
+            if (opts.auto) return from;
+            throw new ForbiddenException('Only the creator, a manager or an admin can accept this task');
+          }
+          // The assignee's own word is not enough, unless they set the task themselves.
+          if (from !== 'review' && !rights.creator && (rights.responsible || !rights.approve)) to = 'review';
+        }
       }
     }
-    return this.loadTask(client, current.id as string);
+    // Dropped on a column whose status the task may not take: it goes to the column of the status it does take.
+    const stageId = opts.stageId && to === wanted ? opts.stageId : await this.stageFor(client, task.project_id, to, task.stage_id);
+    if (to === from && stageId === task.stage_id) return to;
+    const next: Record<string, unknown> = { stage_id: stageId, status: to };
+    if (to !== from) {
+      if (to === 'done') Object.assign(next, { completed_at: new Date(), completed_by: ctx.userId });
+      else if (from === 'done') Object.assign(next, { completed_at: null, completed_by: null });
+      if (to === 'in_progress' && !task.started_at) next.started_at = new Date();
+    }
+    await withCompanyWide(client, async () => {
+      if (to === 'done') await this.noteOverdue(client, task);
+      await this.write(client, ctx, task, next);
+      if (stageId && stageId !== task.stage_id && !task.parent_task_id) await runStageRules(this, client, ctx, taskId, stageId);
+      if (to === from) return;
+      if (to === 'review') await this.tell(client, ctx, taskId, [task.created_by], 'task_review', `Check the finished task: ${task.title}`);
+      else if (from === 'review' && to === 'done') await this.tell(client, ctx, taskId, [task.responsible_id], 'task_accepted', `Your work was accepted: ${task.title}`);
+      else if (from === 'review') await this.tell(client, ctx, taskId, [task.responsible_id], 'task_returned', `The task was sent back to you: ${task.title}`);
+      else if (to === 'done') await this.tell(client, ctx, taskId, [task.created_by, task.responsible_id], 'task_done', `Task completed: ${task.title}`);
+    });
+    if (to === 'done' && from !== 'done') await this.closed(client, ctx, task, opts);
+    return to;
+  }
+
+  /** What follows a closed task: its subtasks and its parent when they go together, and the next copy of a recurring task. */
+  private async closed(client: PoolClient, ctx: Ctx, task: Record<string, any>, opts: TaskOpts & { depth?: number }) {
+    const depth = (opts.depth ?? 0) + 1;
+    if (depth <= 50) {
+      const pass = { system: opts.system, auto: true, depth };
+      if (task.auto_complete) {
+        const open = await withCompanyWide(client, () => client.query(`SELECT id FROM tasks WHERE parent_task_id = $1 AND status <> 'done' ORDER BY number`, [task.id]));
+        for (const s of open.rows) await this.changeStatus(client, ctx, s.id, 'done', pass);
+      }
+      if (task.parent_task_id) {
+        const parent = (await withCompanyWide(client, () =>
+          client.query(
+            `SELECT p.id FROM tasks p WHERE p.id = $1 AND p.auto_complete AND p.status <> 'done' AND NOT EXISTS (SELECT 1 FROM tasks s WHERE s.parent_task_id = p.id AND s.status <> 'done')`,
+            [task.parent_task_id]
+          )
+        )).rows[0];
+        if (parent) await this.changeStatus(client, ctx, parent.id, 'done', pass);
+      }
+    }
+    if (task.template_id) await runOnClose(this, client, ctx.tenantId, { id: task.id, template_id: task.template_id });
   }
 
   /** Board drag and drop: change column (and so status) and order. Logs who moved it (TSK-04). */
   async moveTask(ctx: Ctx, taskId: string, body: { stage_id?: string; position?: number }) {
     if (!body?.stage_id) throw new BadRequestException('stage_id is required');
     return this.db.transaction(async (client) => {
-      const current = await this.getTaskRow(client, taskId, true);
-      if (!current.project_id) throw new BadRequestException('Only tasks in a project are on a board');
-      const { stageId, status } = await this.resolveStage(client, current.project_id, body.stage_id, current.status);
-      const next: Record<string, unknown> = { stage_id: stageId, status };
+      const { task } = await taskFor(client, taskId, ['work'], 'move this task');
+      if (!task.project_id) throw new BadRequestException('Only tasks in a project are on a board');
+      const stage = await this.stageIn(client, task.project_id, body.stage_id!);
       if (typeof body.position === 'number' && Number.isFinite(body.position)) {
         await client.query(`UPDATE tasks SET board_position = $2 WHERE id = $1`, [taskId, body.position]);
       }
-      return this.applyChanges(client, ctx, current, next);
+      await this.changeStatus(client, ctx, taskId, stage.status, { stageId: stage.id });
+      return this.after(client, ctx, taskId);
     }, ctx);
   }
 
   async setParticipants(ctx: Ctx, taskId: string, body: { helper_ids?: string[]; watcher_ids?: string[] }) {
     return this.db.transaction(async (client) => {
-      const task = await this.getTaskRow(client, taskId, true);
+      const task = await openTask(client, taskId, true);
+      const rights = await taskRights(client, taskId);
       for (const role of ['helper', 'watcher'] as const) {
         const key = role === 'helper' ? 'helper_ids' : 'watcher_ids';
         if (body?.[key] === undefined) continue;
         const ids = cleanIds(body[key], key);
-        await this.people.assertMembers(client, ids);
-        await this.people.assertProjectAccess(client, task.project_id, ids);
-        const before = await client.query(
-          `SELECT user_id FROM task_participants WHERE task_id = $1 AND role = $2 ORDER BY user_id`,
-          [taskId, role]
-        );
-        const oldIds = before.rows.map((r) => r.user_id as string);
-        if ([...oldIds].sort().join() === [...ids].sort().join()) continue;
-        await client.query(`DELETE FROM task_participants WHERE task_id = $1 AND role = $2`, [taskId, role]);
-        for (const userId of ids) {
-          await client.query(
-            `INSERT INTO task_participants (tenant_id, task_id, user_id, role) VALUES ($1, $2, $3, $4)`,
-            [ctx.tenantId, taskId, userId, role]
-          );
-        }
-        await this.addHistory(client, ctx, taskId, key, oldIds, ids);
-        await this.notifications.notify(ctx, ids.filter((u) => !oldIds.includes(u)), { type: 'task_added', title: `You were added to the task: ${task.title}`, link: `/tasks/${taskId}` }, client);
+        const oldIds = (await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1 AND role = $2 ORDER BY user_id`, [taskId, role])).rows.map((r) => r.user_id as string);
+        const added = ids.filter((u) => !oldIds.includes(u));
+        const removed = oldIds.filter((u) => !ids.includes(u));
+        if (!added.length && !removed.length) continue;
+        // Anyone who sees a task may follow it or stop following it themselves.
+        const onlyMe = role === 'watcher' && [...added, ...removed].every((u) => u === ctx.userId);
+        if (!rights.edit && !rights.responsible && !onlyMe) throw new ForbiddenException('You do not have permission to change who takes part in this task');
+        await this.people.assertMembers(client, added);
+        await this.people.assertProjectAccess(client, task.project_id, added);
+        await withCompanyWide(client, async () => {
+          await client.query(`DELETE FROM task_participants WHERE task_id = $1 AND role = $2 AND user_id = ANY($3::uuid[])`, [taskId, role, removed]);
+          await client.query(`INSERT INTO task_participants (tenant_id, task_id, user_id, role) SELECT $1, $2, u, $4 FROM unnest($3::uuid[]) u`, [ctx.tenantId, taskId, added, role]);
+          await this.addHistory(client, ctx, taskId, key, oldIds, ids);
+          await this.tell(client, ctx, taskId, added, 'task_added', `You were added to the task: ${task.title}`);
+        });
       }
-      return this.loadTask(client, taskId);
+      return this.after(client, ctx, taskId);
     }, ctx);
   }
 
+  /** Moves the task and its subtasks to the recycle bin (TSK-14). */
   async deleteTask(ctx: Ctx, taskId: string) {
-    const result = await this.db.query(`DELETE FROM tasks WHERE id = $1 RETURNING id`, [taskId], ctx);
-    if (result.rows.length === 0) throw new NotFoundException('Task not found');
-    return { deleted: true };
+    return this.db.transaction(async (client) => {
+      await taskFor(client, taskId, ['delete'], 'delete this task');
+      await this.addHistory(client, ctx, taskId, 'deleted', null, null);
+      await withCompanyWide(client, async () => {
+        await showDeleted(client);
+        await client.query(`UPDATE tasks SET deleted_at = now(), deleted_by = $2 WHERE id = $1 AND deleted_at IS NULL`, [taskId, ctx.userId]);
+      });
+      return { deleted: true };
+    }, ctx);
   }
 
-  // ---- Checklist ----
+  // ---- checklists (TSK-15) ------------------------------------------------------------------------------------------------------
 
-  async addChecklistItem(ctx: Ctx, taskId: string, body: { text?: string; assignee_id?: string | null }) {
-    const text = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (!text) throw new BadRequestException('text is required');
+  private onTask<T>(ctx: Ctx, taskId: string, need: (keyof TaskRights)[], what: string, fn: (client: PoolClient, task: Record<string, any>, rights: TaskRights) => Promise<T>) {
     return this.db.transaction(async (client) => {
-      await this.getTaskRow(client, taskId, true);
+      const { task, rights } = await taskFor(client, taskId, need, what);
+      await fn(client, task, rights);
+      return this.loadTask(client, taskId, ctx);
+    }, ctx);
+  }
+  private checklistRow = async (client: PoolClient, taskId: string, id: unknown) => {
+    const l = typeof id === 'string' && UUID.test(id) ? (await client.query(`SELECT * FROM task_checklists WHERE id = $1 AND task_id = $2`, [id, taskId])).rows[0] : null;
+    if (!l) throw new BadRequestException('Checklist not found');
+    return l;
+  };
+
+  async addChecklist(ctx: Ctx, taskId: string, body: { name?: string; copy_of?: string }) {
+    return this.onTask(ctx, taskId, ['work'], 'change the checklists of this task', async (client) => {
+      const count = (await client.query(`SELECT count(*)::int AS n FROM task_checklists WHERE task_id = $1`, [taskId])).rows[0].n as number;
+      if (count >= MAX_CHECKLISTS) throw new BadRequestException(`A task can have at most ${MAX_CHECKLISTS} checklists`);
+      const from = body?.copy_of ? await this.checklistRow(client, taskId, body.copy_of) : null;
+      const name = cleanText(body?.name, 'The checklist name', 200) ?? (from ? `${from.name as string} (copy)`.slice(0, 200) : count ? `Checklist ${count + 1}` : 'Checklist');
+      let items: ChecklistInput['items'] = [];
+      if (from) {
+        // A copy has the same items, all open.
+        const rows = (await client.query(`SELECT * FROM task_checklist_items WHERE checklist_id = $1 ORDER BY position, created_at`, [from.id])).rows;
+        const plain = (r: any) => ({ text: r.text, is_done: false, is_important: r.is_important, assignee_id: r.assignee_id });
+        items = rows.filter((r) => !r.parent_item_id).map((r) => ({ ...plain(r), items: rows.filter((s) => s.parent_item_id === r.id).map(plain) }));
+        await this.assertItemRoom(client, taskId, rows.length);
+      }
+      await this.insertChecklists(client, ctx, taskId, [{ name, items }]);
+      await this.addHistory(client, ctx, taskId, 'checklist_list_added', null, name);
+    });
+  }
+
+  private async assertItemRoom(client: PoolClient, taskId: string, more: number) {
+    const n = (await client.query(`SELECT count(*)::int AS n FROM task_checklist_items WHERE task_id = $1`, [taskId])).rows[0].n as number;
+    if (n + more > MAX_ITEMS) throw new BadRequestException(`A task can have at most ${MAX_ITEMS} checklist items`);
+  }
+
+  async updateChecklist(ctx: Ctx, taskId: string, listId: string, body: { name?: string; position?: number }) {
+    return this.onTask(ctx, taskId, ['work'], 'change the checklists of this task', async (client) => {
+      const l = await this.checklistRow(client, taskId, listId);
+      if (body?.name !== undefined) {
+        const name = cleanText(body.name, 'The checklist name', 200);
+        if (!name) throw new BadRequestException('Give the checklist a name');
+        await client.query(`UPDATE task_checklists SET name = $2 WHERE id = $1`, [listId, name]);
+        if (name !== l.name) await this.addHistory(client, ctx, taskId, 'checklist_list_name', l.name, name);
+      }
+      if (body?.position !== undefined) {
+        const to = cleanInt(body.position, 'position', 0, 1000) ?? 0;
+        const ids = (await client.query(`SELECT id FROM task_checklists WHERE task_id = $1 AND id <> $2 ORDER BY position, created_at`, [taskId, listId])).rows.map((r) => r.id as string);
+        ids.splice(to, 0, listId);
+        await client.query(`UPDATE task_checklists c SET position = o.n FROM unnest($2::uuid[]) WITH ORDINALITY o(id, n) WHERE c.id = o.id AND c.task_id = $1`, [taskId, ids]);
+      }
+    });
+  }
+
+  async deleteChecklist(ctx: Ctx, taskId: string, listId: string) {
+    return this.onTask(ctx, taskId, ['edit', 'responsible'], 'remove checklists from this task', async (client) => {
+      const l = await this.checklistRow(client, taskId, listId);
+      await client.query(`DELETE FROM task_checklists WHERE id = $1`, [listId]);
+      await this.addHistory(client, ctx, taskId, 'checklist_list_removed', l.name, null);
+    });
+  }
+
+  async addChecklistItem(ctx: Ctx, taskId: string, body: { text?: string; assignee_id?: string | null; checklist_id?: string; parent_item_id?: string | null; is_important?: boolean }) {
+    const text = cleanText(body?.text, 'A checklist item', 1000);
+    if (!text) throw new BadRequestException('text is required');
+    return this.onTask(ctx, taskId, ['work'], 'change the checklists of this task', async (client) => {
       await this.people.assertMembers(client, [body.assignee_id]);
+      await this.assertItemRoom(client, taskId, 1);
+      let listId = body.checklist_id ? ((await this.checklistRow(client, taskId, body.checklist_id)).id as string) : null;
+      let parentId: string | null = null;
+      if (body.parent_item_id) {
+        const p = UUID.test(body.parent_item_id) ? (await client.query(`SELECT id, checklist_id, parent_item_id FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [body.parent_item_id, taskId])).rows[0] : null;
+        if (!p) throw new BadRequestException('Checklist item not found');
+        // One level of sub-items: under a sub-item means beside it.
+        parentId = p.parent_item_id ?? p.id;
+        listId = p.checklist_id;
+      }
+      listId ??= (await client.query(`SELECT id FROM task_checklists WHERE task_id = $1 ORDER BY position, created_at LIMIT 1`, [taskId])).rows[0]?.id ?? null;
+      listId ??= (await client.query(`INSERT INTO task_checklists (tenant_id, task_id, name) VALUES ($1, $2, 'Checklist') RETURNING id`, [ctx.tenantId, taskId])).rows[0].id as string;
       await client.query(
-        `INSERT INTO task_checklist_items (tenant_id, task_id, text, assignee_id, position)
-         VALUES ($1, $2, $3, $4,
-                 COALESCE((SELECT max(position) + 1 FROM task_checklist_items WHERE task_id = $2), 0))`,
-        [ctx.tenantId, taskId, text, body.assignee_id || null]
+        `INSERT INTO task_checklist_items (tenant_id, task_id, checklist_id, parent_item_id, text, assignee_id, is_important, created_by, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT max(position) + 1 FROM task_checklist_items WHERE task_id = $2), 0))`,
+        [ctx.tenantId, taskId, listId, parentId, text, body.assignee_id || null, body.is_important === true, ctx.userId]
       );
       await this.addHistory(client, ctx, taskId, 'checklist_added', null, text);
-      return this.loadTask(client, taskId);
-    }, ctx);
+      // Someone given an item has to find the task among theirs.
+      if (body.assignee_id) await this.joinAsHelper(client, ctx, taskId, body.assignee_id);
+    });
+  }
+
+  private async joinAsHelper(client: PoolClient, ctx: Ctx, taskId: string, userId: string) {
+    const task = await openTask(client, taskId);
+    await this.people.assertProjectAccess(client, task.project_id, [userId]);
+    if (task.responsible_id === userId) return;
+    const added = await client.query(`INSERT INTO task_participants (tenant_id, task_id, user_id, role) VALUES ($1, $2, $3, 'helper') ON CONFLICT DO NOTHING RETURNING user_id`, [ctx.tenantId, taskId, userId]);
+    await this.tell(client, ctx, taskId, [userId], 'task_added', added.rows.length ? `You were added to the task: ${task.title}` : `You have a checklist item in: ${task.title}`);
   }
 
   async updateChecklistItem(
-    ctx: Ctx,
-    taskId: string,
-    itemId: string,
-    body: { text?: string; is_done?: boolean; assignee_id?: string | null }
+    ctx: Ctx, taskId: string, itemId: string,
+    body: { text?: string; is_done?: boolean; is_important?: boolean; assignee_id?: string | null; checklist_id?: string; position?: number; parent_item_id?: string | null }
   ) {
-    return this.db.transaction(async (client) => {
-      await this.getTaskRow(client, taskId, true);
-      const found = await client.query(
-        `SELECT id, text, is_done, assignee_id FROM task_checklist_items WHERE id = $1 AND task_id = $2`,
-        [itemId, taskId]
-      );
-      if (found.rows.length === 0) throw new NotFoundException('Checklist item not found');
-      const item = found.rows[0];
-
+    return this.onTask(ctx, taskId, ['work'], 'change the checklists of this task', async (client) => {
+      const item = UUID.test(itemId) ? (await client.query(`SELECT * FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [itemId, taskId])).rows[0] : null;
+      if (!item) throw new BadRequestException('Checklist item not found');
+      const set = (col: string, v: unknown, ids = [itemId]) => client.query(`UPDATE task_checklist_items SET ${col} = $2 WHERE id = ANY($1::uuid[])`, [ids, v]);
       if (body?.text !== undefined) {
-        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        const text = cleanText(body.text, 'A checklist item', 1000);
         if (!text) throw new BadRequestException('text cannot be empty');
         if (text !== item.text) {
-          await client.query(`UPDATE task_checklist_items SET text = $2 WHERE id = $1`, [itemId, text]);
+          await set('text', text);
           await this.addHistory(client, ctx, taskId, 'checklist_text', item.text, text);
         }
+      }
+      if (body?.is_important !== undefined) {
+        if (typeof body.is_important !== 'boolean') throw new BadRequestException('is_important must be true or false');
+        await set('is_important', body.is_important);
       }
       if (body?.is_done !== undefined) {
         if (typeof body.is_done !== 'boolean') throw new BadRequestException('is_done must be true or false');
         if (body.is_done !== item.is_done) {
-          await client.query(`UPDATE task_checklist_items SET is_done = $2 WHERE id = $1`, [itemId, body.is_done]);
-          await this.addHistory(
-            client, ctx, taskId, body.is_done ? 'checklist_done' : 'checklist_undone', null, item.text
-          );
+          // Ticking an item ticks what is under it.
+          const under = body.is_done ? (await client.query(`SELECT id FROM task_checklist_items WHERE parent_item_id = $1`, [itemId])).rows.map((r) => r.id as string) : [];
+          await set('is_done', body.is_done, [itemId, ...under]);
+          await this.addHistory(client, ctx, taskId, body.is_done ? 'checklist_done' : 'checklist_undone', null, item.text);
         }
       }
       if (body?.assignee_id !== undefined && (body.assignee_id || null) !== item.assignee_id) {
-        await this.people.assertMembers(client, [body.assignee_id]);
-        await client.query(`UPDATE task_checklist_items SET assignee_id = $2 WHERE id = $1`, [
-          itemId,
-          body.assignee_id || null,
-        ]);
-        await this.addHistory(client, ctx, taskId, 'checklist_assignee', item.text, body.assignee_id || null);
+        const who = cleanId(body.assignee_id, 'assignee_id');
+        await this.people.assertMembers(client, [who]);
+        await set('assignee_id', who);
+        await this.addHistory(client, ctx, taskId, 'checklist_assignee', item.text, who);
+        if (who) await this.joinAsHelper(client, ctx, taskId, who);
       }
-      return this.loadTask(client, taskId);
-    }, ctx);
+      if (body?.checklist_id !== undefined && body.checklist_id !== item.checklist_id) {
+        await this.checklistRow(client, taskId, body.checklist_id);
+        await client.query(`UPDATE task_checklist_items SET checklist_id = $2 WHERE id = $1 OR parent_item_id = $1`, [itemId, body.checklist_id]);
+        await set('parent_item_id', null);
+      } else if (body?.parent_item_id !== undefined) {
+        const parent = cleanId(body.parent_item_id, 'parent_item_id');
+        if (parent) {
+          const ok = await client.query(`SELECT 1 FROM task_checklist_items WHERE id = $1 AND checklist_id = $2 AND parent_item_id IS NULL AND id <> $3`, [parent, item.checklist_id, itemId]);
+          const has = await client.query(`SELECT 1 FROM task_checklist_items WHERE parent_item_id = $1`, [itemId]);
+          if (!ok.rows.length || has.rows.length) throw new BadRequestException('Checklists have one level of sub-items');
+        }
+        await set('parent_item_id', parent);
+      }
+      if (body?.position !== undefined) {
+        const to = cleanInt(body.position, 'position', 0, MAX_ITEMS) ?? 0;
+        const listId = body.checklist_id ?? item.checklist_id;
+        const now = (await client.query(`SELECT parent_item_id FROM task_checklist_items WHERE id = $1`, [itemId])).rows[0].parent_item_id;
+        const ids = (await client.query(`SELECT id FROM task_checklist_items WHERE checklist_id = $1 AND id <> $2 AND parent_item_id IS NOT DISTINCT FROM $3 ORDER BY position, created_at`, [listId, itemId, now])).rows.map((r) => r.id as string);
+        ids.splice(to, 0, itemId);
+        await client.query(`UPDATE task_checklist_items c SET position = o.n FROM unnest($1::uuid[]) WITH ORDINALITY o(id, n) WHERE c.id = o.id`, [ids]);
+      }
+    });
   }
 
   async deleteChecklistItem(ctx: Ctx, taskId: string, itemId: string) {
-    return this.db.transaction(async (client) => {
-      await this.getTaskRow(client, taskId, true);
-      const deleted = await client.query(
-        `DELETE FROM task_checklist_items WHERE id = $1 AND task_id = $2 RETURNING text`,
-        [itemId, taskId]
-      );
-      if (deleted.rows.length === 0) throw new NotFoundException('Checklist item not found');
-      await this.addHistory(client, ctx, taskId, 'checklist_removed', deleted.rows[0].text, null);
-      return this.loadTask(client, taskId);
-    }, ctx);
+    return this.onTask(ctx, taskId, ['work'], 'change the checklists of this task', async (client, _task, rights) => {
+      const item = UUID.test(itemId) ? (await client.query(`SELECT text, created_by FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [itemId, taskId])).rows[0] : null;
+      if (!item) throw new BadRequestException('Checklist item not found');
+      if (!rights.edit && !rights.responsible && item.created_by !== ctx.userId) throw new ForbiddenException('You can remove only the checklist items you added');
+      await client.query(`DELETE FROM task_checklist_items WHERE id = $1`, [itemId]);
+      await this.addHistory(client, ctx, taskId, 'checklist_removed', item.text, null);
+    });
   }
 
-  // ---- Comments and @mentions (TSK-05) ----
+  // ---- comments and @mentions (TSK-05) --------------------------------------------------------------------------------------------
 
   async addComment(ctx: Ctx, taskId: string, body: { body?: string }) {
     const text = typeof body?.body === 'string' ? body.body.trim() : '';
@@ -646,29 +734,21 @@ export class TasksService {
     if (text.length > 10000) throw new BadRequestException('Comment is too long');
 
     return this.db.transaction(async (client) => {
-      await this.getTaskRow(client, taskId);
+      const task = await openTask(client, taskId);
       // "@neha" or "@neha.kapoor" matches a colleague by first name or email name.
       const people = await this.people.listWith(client);
       const handles = [...text.matchAll(/@([\p{L}\p{N}._-]+)/gu)].map((m) => m[1].toLowerCase());
       const mentions = people
-        .filter((p) => {
-          const local = p.email.split('@')[0].toLowerCase();
-          const first = p.name.split(' ')[0].toLowerCase();
-          return handles.some((h) => h === local || h === first);
-        })
+        .filter((p) => handles.some((h) => h === p.email.split('@')[0].toLowerCase() || h === p.name.split(' ')[0].toLowerCase()))
         .map((p) => p.id);
-
-      await client.query(
-        `INSERT INTO task_comments (tenant_id, task_id, author_id, body, mentions)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [ctx.tenantId, taskId, ctx.userId, text, mentions]
-      );
+      await client.query(`INSERT INTO task_comments (tenant_id, task_id, author_id, body, mentions) VALUES ($1, $2, $3, $4, $5)`, [ctx.tenantId, taskId, ctx.userId, text, mentions]);
       await client.query(`UPDATE tasks SET updated_at = now() WHERE id = $1`, [taskId]);
-      const task = (await client.query(`SELECT title, responsible_id FROM tasks WHERE id = $1`, [taskId])).rows[0];
       const me = people.find((p) => p.id === ctx.userId)?.name ?? 'Someone';
+      // A mention reaches people even when they muted the task.
       await this.notifications.notify(ctx, mentions, { type: 'mention', title: `${me} mentioned you on “${task.title}”`, link: `/tasks/${taskId}` }, client);
-      await this.notifications.notify(ctx, [task.responsible_id].filter((u) => !mentions.includes(u)), { type: 'task_comment', title: `${me} commented on “${task.title}”`, link: `/tasks/${taskId}` }, client);
-      return this.loadTask(client, taskId);
+      const helpers = (await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1`, [taskId])).rows.map((r) => r.user_id as string);
+      await this.tell(client, ctx, taskId, [task.responsible_id, task.created_by, ...helpers].filter((u) => !mentions.includes(u)), 'task_comment', `${me} commented on “${task.title}”`);
+      return this.loadTask(client, taskId, ctx);
     }, ctx);
   }
 }

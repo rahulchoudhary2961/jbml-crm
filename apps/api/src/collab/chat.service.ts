@@ -189,7 +189,7 @@ export class ChatService {
       responsible_id: body?.responsible_id,
       deadline: body?.deadline,
       source_message_id: msg.id,
-    });
+    }, { enforceCustom: false });
     return task;
   }
 }
