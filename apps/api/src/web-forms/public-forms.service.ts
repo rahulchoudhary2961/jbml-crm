@@ -19,7 +19,7 @@ import { WebFormsService, UTM_NAMES } from './web-forms.service.js';
 import { rateLimit } from './rate-limit.js';
 import { CATALOG, cleanStandard, isEmptyAnswer, matchKeys, resolveKey, visibleKeys, type FieldEntity, type FormField, type ResolvedField, type Target } from './form-fields.js';
 import { consentHash, submissionText, type Answer, type ConsentRecord } from './submission-log.js';
-import type { Point } from '../common/contact-points.js';
+import { mergePoints, type Point } from '../common/contact-points.js';
 
 type Form = Record<string, any>;
 type Payload = Record<FieldEntity, Record<string, any>>;
@@ -396,7 +396,7 @@ export class PublicFormsService {
 
   /**
    * Updates a record from a submission. Merge fills only the fields that are empty and leaves filled ones alone; replace sets every
-   * submitted field. Returns what changed, for the timeline.
+   * submitted field. Either way a phone or an email the record does not have yet is added after its own ones: none is ever taken away. Returns what changed, for the timeline.
    */
   async patch(tenantId: string, table: 'leads' | 'contacts' | 'companies' | 'deals', id: string, entity: FieldEntity, data: Record<string, any>, how: 'merge' | 'replace'): Promise<string[]> {
     const row = (await this.db.query(`SELECT * FROM ${table} WHERE id = $1 AND tenant_id = $2`, [id, tenantId], Q(tenantId))).rows[0];
@@ -411,9 +411,8 @@ export class PublicFormsService {
     for (const [code, v] of Object.entries(data)) {
       if (code === 'custom' || code === 'name' && entity === 'contact') continue;
       if (code === 'phones' || code === 'emails') {
-        const pts = v as Point[];
         const cur = (row[code] ?? []) as Point[];
-        if (how === 'merge' && cur.length) continue;
+        const pts = mergePoints([cur, v as Point[]], code === 'phones' ? 'phone' : 'email');
         if (JSON.stringify(cur.map((p) => p.value)) === JSON.stringify(pts.map((p) => p.value))) continue;
         const [pc, nc, kc] = code === 'phones' ? ['phone', 'phone_normalized', 'phones'] : ['email', 'email_lower', 'emails'];
         put(kc, JSON.stringify(pts));

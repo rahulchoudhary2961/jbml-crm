@@ -239,6 +239,23 @@ describe('Web forms', () => {
       expect((await history('contact_id', contact))[0].body).toContain('replaced fields on this contact');
     });
 
+    it('adds a phone or email the contact does not have yet, under merge and replace, and never drops one (CRM-01)', async () => {
+      const contact = (await rows(`INSERT INTO contacts (tenant_id, first_name, phone_normalized, phone, phones, emails, email, email_lower) VALUES ($1, 'Rita', '+919811200075', '9811200075', '[{"value":"9811200075","type":"mobile"},{"value":"9811200076","type":"work"}]', '[{"value":"rita@old.in","type":"work"}]', 'rita@old.in', 'rita@old.in') RETURNING id`, [tenant]))[0].id;
+      const fields = [...personFields, f('contact.emails', 'Email')];
+      const read = async () => (await rows('SELECT phone, phones, emails FROM contacts WHERE id = $1', [contact]))[0];
+      for (const [how, phone, email, phones, emails] of [
+        ['merge', '98112 00076', 'rita@new.in', ['9811200075', '9811200076'], ['rita@old.in', 'rita@new.in']],
+        ['replace', '9811200077', 'RITA@new.in', ['9811200075', '9811200076', '9811200077'], ['rita@old.in', 'rita@new.in']],
+      ] as const) {
+        const { key } = await mk('deal', fields, { duplicate_mode: how });
+        await send(key, { 'contact.name': 'Rita', 'contact.phones': phone, 'contact.emails': email });
+        const c = await read();
+        expect(c.phones.map((p: any) => p.value)).toEqual(phones);
+        expect(c.emails.map((p: any) => p.value)).toEqual(emails);
+        expect(c.phone).toBe('9811200075');
+      }
+    });
+
     it('allow always creates new records, even for the same phone', async () => {
       const { key } = await mk('deal', personFields, { duplicate_mode: 'allow' });
       await send(key, { 'contact.name': 'Twin One', 'contact.phones': '9811200081' });

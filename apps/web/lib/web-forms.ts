@@ -122,8 +122,8 @@ export function pruneRules(fields: FormField[]): FormField[] {
 export const DUPLICATE_LABEL: Record<DuplicateMode, string> = {
   settings: 'As the company’s repeat-sales setting says',
   allow: 'Allow: always make new records',
-  replace: 'Replace: update the matching record with the new answers',
-  merge: 'Merge: fill only the empty fields of the matching record',
+  replace: 'Replace: update the matching record with the new answers; phones and emails are added',
+  merge: 'Merge: fill the empty fields of the matching record; phones and emails are added',
   open_deal: 'Add to the client’s open deal',
 };
 
