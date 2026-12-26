@@ -8,6 +8,8 @@ export interface Stage {
   required_fields: string[];
   /** A chip colour chosen for the stage (CRM-27); null means none. */
   color?: string | null;
+  /** The name a default stage came with; null for one people added. */
+  default_name?: string | null;
 }
 export interface Pipeline {
   id: string;

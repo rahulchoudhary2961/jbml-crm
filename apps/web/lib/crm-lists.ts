@@ -9,6 +9,8 @@ export interface ListItem {
   name: string;
   position: number;
   is_system: boolean;
+  /** The name it came with; null for a value people added. */
+  default_name?: string | null;
   /** How many records hold this value. */
   in_use: number;
 }

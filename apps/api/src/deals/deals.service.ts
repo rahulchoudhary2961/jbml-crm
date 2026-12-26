@@ -130,7 +130,7 @@ export class DealsService {
     const result = await this.db.query(
       `SELECT p.id, p.name, p.is_default,
               COALESCE(json_agg(json_build_object('id', s.id, 'name', s.name, 'position', s.position,
-                       'win_probability', s.win_probability, 'required_fields', s.required_fields, 'color', s.color)
+                       'win_probability', s.win_probability, 'required_fields', s.required_fields, 'color', s.color, 'default_name', s.default_name)
                        ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
        FROM pipelines p LEFT JOIN pipeline_stages s ON p.id = s.pipeline_id
        WHERE p.id = $1 GROUP BY p.id, p.name, p.is_default`,
@@ -165,12 +165,12 @@ export class DealsService {
       const name = body?.name === undefined || body.name === '' ? `${src.name} (copy)`.slice(0, 100) : cleanName(body.name, 'Pipeline name');
       await this.assertPipelineRoom(client, ctx.tenantId);
       const created = (await client.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, $2, false) RETURNING id`, [ctx.tenantId, name])).rows[0].id as string;
-      const stages = (await client.query(`SELECT id, name, position, win_probability, required_fields, color FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position`, [sourceId])).rows;
+      const stages = (await client.query(`SELECT id, name, position, win_probability, required_fields, color, default_name FROM pipeline_stages WHERE pipeline_id = $1 ORDER BY position`, [sourceId])).rows;
       const idMap = new Map<string, string>();
       for (const st of stages) {
         const r = await client.query(
-          `INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields, color) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-          [created, st.name, st.position, st.win_probability, JSON.stringify(st.required_fields ?? []), st.color]
+          `INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields, color, default_name) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+          [created, st.name, st.position, st.win_probability, JSON.stringify(st.required_fields ?? []), st.color, st.default_name]
         );
         idMap.set(st.id, r.rows[0].id);
       }
@@ -204,7 +204,7 @@ export class DealsService {
       await this.assertPipelineRoom(client, ctx.tenantId);
       const p = await client.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, $2, false) RETURNING id`, [ctx.tenantId, name]);
       for (const [i, [stage, prob]] of DEFAULT_STAGES.entries()) {
-        await client.query(`INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability) VALUES ($1, $2, $3, $4)`, [p.rows[0].id, stage, i + 1, prob]);
+        await client.query(`INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, default_name) VALUES ($1, $2, $3, $4, $5)`, [p.rows[0].id, stage, i + 1, prob, stage]);
       }
       return p.rows[0].id as string;
     }, ctx).then((id) => this.getPipelineWithStages(ctx.tenantId, id));

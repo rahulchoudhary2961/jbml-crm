@@ -37,7 +37,7 @@ export class CrmListsService {
 
   /** Every list with its values, how many records use each, and values records hold that the list lacks. */
   async list(tenantId: string) {
-    const rows = (await this.db.query(`SELECT id, list, name, position, is_system FROM crm_lists ORDER BY list, position`, [], { tenantId })).rows;
+    const rows = (await this.db.query(`SELECT id, list, name, position, is_system, default_name FROM crm_lists ORDER BY list, position`, [], { tenantId })).rows;
     const lists: Record<string, { items: Record<string, unknown>[]; unlisted: { name: string; count: number }[] }> = {};
     for (const key of Object.keys(LISTS) as ListKey[]) {
       const usage = new Map<string, { name: string; count: number }>();
