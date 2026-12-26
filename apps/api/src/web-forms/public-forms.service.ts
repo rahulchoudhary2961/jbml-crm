@@ -34,6 +34,8 @@ export type SubmitResult = {
 };
 const Q = (tenantId: string) => ({ tenantId, system: true });
 const empty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === 0);
+/** "How did we do, {{first_name}}?" opened without a personal link reads "How did we do?". A text without tags stays as written. */
+const tidy = (written: string, merged: string) => (written.includes('{{') ? merged.replace(/,\s*(?=[.!?]|$)/gm, '') : merged) || null;
 const splitName = (full: string) => {
   const n = full.trim();
   return n.includes(' ') ? { first_name: n.replace(/ [^ ]+$/, '').slice(0, 100), last_name: n.replace(/^.* /, '').slice(0, 100) } : { first_name: n.slice(0, 100) };
@@ -104,8 +106,8 @@ export class PublicFormsService {
     return {
       company,
       form_name: form.name,
-      title: form.title ? mergeSubject(form.title, names).text || null : null,
-      intro: form.intro ? mergeBody(form.intro, names).text || null : null,
+      title: form.title ? tidy(form.title, mergeSubject(form.title, names).text) : null,
+      intro: form.intro ? tidy(form.intro, mergeBody(form.intro, names).text) : null,
       personal: !!personal,
       prefill: personal ? prefillOf(personal, fields.map((f) => f.key)) : {},
       fail_message: form.fail_message,

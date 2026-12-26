@@ -54,15 +54,17 @@ export function HeaderOptions({ f, patch }: Props) {
 
 function TagField({ label, hint, value, max, multiline = false, onChange }: { label: string; hint?: string; value: string; max: number; multiline?: boolean; onChange: (v: string) => void }) {
   const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  // Until someone has put the cursor in the box, a tag goes at the end.
+  const placed = useRef(false);
   const insert = (tag: string) => {
-    const at = box.current?.selectionStart ?? value.length;
-    const end = box.current?.selectionEnd ?? at;
+    const at = (placed.current ? box.current?.selectionStart : null) ?? value.length;
+    const end = (placed.current ? box.current?.selectionEnd : null) ?? at;
     const next = value.slice(0, at) + tag + value.slice(end);
     if (next.length > max) return;
     onChange(next);
     requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(at + tag.length, at + tag.length); });
   };
-  const props = { ref: box, value, maxLength: max, placeholder: hint, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(e.target.value) };
+  const props = { ref: box, value, maxLength: max, placeholder: hint, onFocus: () => { placed.current = true; }, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(e.target.value) };
   return (
     <div className="flex flex-col gap-1">
       <Labeled label={label}>{multiline ? <textarea {...props} className={`${fieldClass} h-20 py-2`} /> : <input {...props} className={fieldClass} />}</Labeled>
