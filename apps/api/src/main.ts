@@ -22,7 +22,10 @@ async function bootstrap() {
   });
 
   const port = process.env.PORT ?? 3001;
-  await app.listen(port);
+  const server = await app.listen(port);
+  // Longer than the web app and usual proxies keep an idle connection: closing it first makes the next request fail now and then.
+  server.keepAliveTimeout = 75_000;
+  server.headersTimeout = 80_000;
   console.log(`API listening on port ${port}`);
 }
 await bootstrap();

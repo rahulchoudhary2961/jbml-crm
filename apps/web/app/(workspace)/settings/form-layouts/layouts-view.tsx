@@ -404,7 +404,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
             </Button>
           </div>
 
-          {!named && <BoxesEditor key={`${entity}:${pipelineId}:${effectiveScope}`} entity={entity} pipelineId={entity === 'deal' ? pipelineId : ''} scope={effectiveScope} onDirty={setBoxesDirty} />}
+          {!named && entity !== 'product' && <BoxesEditor key={`${entity}:${pipelineId}:${effectiveScope}`} entity={entity} pipelineId={entity === 'deal' ? pipelineId : ''} scope={effectiveScope} onDirty={setBoxesDirty} />}
         </>
       )}
     </div>
