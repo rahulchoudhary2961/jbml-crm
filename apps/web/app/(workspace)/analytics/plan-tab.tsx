@@ -15,6 +15,8 @@ interface Plan {
   from: string;
   to: string;
   can_set: boolean;
+  /** Everyone's lines, not only their own. */
+  can_view: boolean;
   rows: PlanRow[];
 }
 type Draft = Record<string, { amount: string; deals: string }>;
@@ -93,7 +95,7 @@ export function PlanTab({ people }: { people: Person[] }) {
       </div>
       <p className="text-sm text-ink-500">
         {monthName(month)} (IST). Won is the value of deals marked won in the month.
-        {canSet ? ' Leave a target empty to clear it.' : ' You can see your own plan. Ask someone with the sales plan right to set targets.'}
+        {canSet ? ' Leave a target empty to clear it.' : data?.can_view ? ' You can see everyone’s plan. Ask someone with the sales plan right to set targets.' : ' You can see your own plan. Ask someone with the sales plan right to set targets.'}
       </p>
       {note && <p role={note.tone === 'bad' ? 'alert' : 'status'} className={cn('text-sm', note.tone === 'bad' ? 'text-danger-text' : 'text-success-delta')}>{note.text}</p>}
 
@@ -106,8 +108,8 @@ export function PlanTab({ people }: { people: Person[] }) {
       ) : (
         <>
           {noneSet && (
-            <StateBox title={canSet ? 'No targets for this month yet' : 'No target or wins for you this month'}>
-              {canSet ? 'Enter a target next to each person and save. Won amounts fill in as deals are won.' : 'Your target will show here when it is set.'}
+            <StateBox title={canSet ? 'No targets for this month yet' : data.can_view ? 'No targets or wins this month' : 'No target or wins for you this month'}>
+              {canSet ? 'Enter a target next to each person and save. Won amounts fill in as deals are won.' : data.can_view ? 'Targets will show here when they are set.' : 'Your target will show here when it is set.'}
             </StateBox>
           )}
           <div className="overflow-x-auto rounded-lg border border-line bg-surface">

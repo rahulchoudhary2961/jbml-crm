@@ -106,6 +106,8 @@ export class ReportsService {
     const spanMonths = (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5)) - Number(from.slice(5)) + 1;
     if (spanMonths > 24) throw new BadRequestException('Choose at most 24 months');
     const canSet = await hasRight(this.db, who, 'sales_plan');
+    // Seeing everyone's plan is a right of its own; whoever may set it may see it.
+    const canView = await hasRight(this.db, who, 'sales_plan_view');
     const rows = (
       await this.db.query(
         `WITH months AS (SELECT to_char(g, 'YYYY-MM-DD') AS month, g AS first_day FROM generate_series($1::date, $2::date, interval '1 month') g),
@@ -124,11 +126,11 @@ export class ReportsService {
            LEFT JOIN won w ON w.owner_id = m.id AND w.month = mo.month
           WHERE m.status = 'active' AND ($3 OR m.id = $4::uuid)
           ORDER BY mo.month, COALESCE(m.full_name, m.email)`,
-        [first, last, canSet, who.userId],
+        [first, last, canView, who.userId],
         who
       )
     ).rows.map((r) => ({ ...r, month: String(r.month).slice(0, 7), target_in_paise: Number(r.target_in_paise), actual_in_paise: Number(r.actual_in_paise) })) as PlanRow[];
-    return { from, to, can_set: canSet, rows };
+    return { from, to, can_set: canSet, can_view: canView, rows };
   }
 
   /** Sets targets for one month. A line with no amount and no count removes the target. */

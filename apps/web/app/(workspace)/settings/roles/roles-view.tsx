@@ -2,16 +2,18 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, confirmAction } from '@/components/ui';
+import { RowMenu } from '@/components/crm/RowMenu';
+import { Button, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { ENTITY_LABEL, LEVEL_LABEL, refreshAccess, type Action, type Entity, type Level, type StageAction, type Switch } from '@/lib/access';
 import { isAdmin, useMe } from '@/lib/session';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
+import { AccessTable, PersonAccess, RoleNameDialog, RolesShown, matches, roleAccess, useHiddenRoles, withAll } from './access-table';
 import { Check, Extra, KindCard, LevelGrid, LevelSelect, StageRulesEditor, YesNoSelect, roleField as field, type RoleStage, type StageRules } from './role-cards';
 
-interface Role {
+export interface Role {
   id: string;
   name: string;
   system_key: string | null;
@@ -37,7 +39,7 @@ interface Person {
   active: boolean;
   role_ids: string[];
 }
-interface RolesData {
+export interface RolesData {
   roles: Role[];
   pipelines: { id: string; name: string; is_default: boolean }[];
   record_types: { id: string; name: string }[];
@@ -73,6 +75,12 @@ export function RolesView() {
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
   const [newName, setNewName] = useState('');
+  /** The role a new one starts from; '' starts with nothing allowed. */
+  const [newFrom, setNewFrom] = useState('');
+  const [tab, setTab] = useState<'edit' | 'compare' | 'person'>('edit');
+  const [query, setQuery] = useState('');
+  const [hidden, hide, showAll] = useHiddenRoles();
+  const [naming, setNaming] = useState<'rename' | 'clone' | null>(null);
   const [busy, once] = useOnce();
 
   const apply = useCallback((d: RolesData, keep?: string | null) => {
@@ -160,24 +168,31 @@ export function RolesView() {
     setMessage('');
   };
 
-  const run = async (fn: () => Promise<RolesData>, done: string, keep?: string | null) => {
+  /** Runs one change; the answer is null, or what went wrong. */
+  const run = async (fn: () => Promise<RolesData>, done: string, keep?: string | null | ((d: RolesData) => string | undefined)): Promise<string | null> => {
     setProblem('');
     try {
-      apply(await fn(), keep);
+      const d = await fn();
+      apply(d, typeof keep === 'function' ? keep(d) : keep);
       setMessage(done);
+      return null;
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : 'That did not work');
+      const text = err instanceof Error ? err.message : 'That did not work';
+      setProblem(text);
+      return text;
     }
   };
 
   const save = async () => {
     if (!draft || !active) return;
+    // “Select all” and “Unselect all” also set the general automation right, which clears the separate answers: then all of them are sent.
+    const general = (draft.rights.automation === true) !== (active.rights.automation === true);
     // Move is always sent (null: as edit). Automation and observer only when changed, so an untouched one keeps following the role's general right.
     const permissions = Object.fromEntries(
       (data?.entities ?? []).map((e) => {
         const now = draft.switches[e] ?? {};
         const was = active.switches[e] ?? {};
-        return [e, { ...draft.permissions[e], ...Object.fromEntries(Object.entries(now).filter(([k, v]) => k === 'move' || v !== was[k as Switch])) }];
+        return [e, { ...draft.permissions[e], ...Object.fromEntries(Object.entries(now).filter(([k, v]) => general || k === 'move' || v !== was[k as Switch])) }];
       }),
     );
     // Every stage that has or had a rule is sent whole; null takes a level off.
@@ -188,8 +203,9 @@ export function RolesView() {
         if (actions.size) (stageRules[e] ??= {})[key] = Object.fromEntries([...actions].map((a) => [a, draft.stage_permissions[e]?.[key]?.[a] ?? null]));
       }
     }
-    // Which kinds of record it covers is set on each card; the general right stays as it is.
-    const { automation: _general, ...rights } = draft.rights;
+    // Which kinds of record it covers is set on each card; the general right is left out while it stays as it is.
+    const { automation: _general, ...others } = draft.rights;
+    const rights = general ? draft.rights : others;
     // Every pipeline and action is sent: a level sets the override, null takes it off.
     const overrides: Record<string, Record<string, Level | null>> = {};
     for (const p of data?.pipelines ?? []) overrides[p.id] = Object.fromEntries([...(data?.actions ?? []), 'move' as const].map((a) => [a, draft.pipeline_permissions[p.id]?.[a] ?? null]));
@@ -198,17 +214,30 @@ export function RolesView() {
     for (const t of data?.record_types ?? []) {
       typeOverrides[t.id] = Object.fromEntries([...(data?.actions ?? []), 'move' as const].map((a) => [a, draft.type_permissions[t.id]?.[a] ?? null]));
       const automation = draft.type_permissions[t.id]?.automation;
-      if (automation !== active.type_permissions[t.id]?.automation) typeOverrides[t.id].automation = automation ?? null;
+      if (general || automation !== active.type_permissions[t.id]?.automation) typeOverrides[t.id].automation = automation ?? null;
     }
     await run(
       () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions, rights, stage_permissions: stageRules, pipeline_permissions: overrides, type_permissions: typeOverrides } }),
       'Saved. It applies to everyone in this role on their next click.',
     );
   };
-  const create = (copy?: string) =>
-    run(() => api<RolesData>('/access/roles', { method: 'POST', body: { name: newName, copy_from: copy } }), 'Role added.').then(() => setNewName(''));
+  const create = (name: string, copy?: string) =>
+    run(() => api<RolesData>('/access/roles', { method: 'POST', body: { name, copy_from: copy || undefined } }), 'Role added.', (d) => d.roles.find((r) => r.name === name.trim())?.id);
+  const bulk = (on: boolean) => {
+    setDraft((d) => (d && data ? withAll(d, data, on) : d));
+    touched();
+  };
   const people = data?.people ?? [];
   const holders = useMemo(() => (active ? people.filter((p) => p.role_ids.includes(active.id)) : []), [people, active]);
+
+  const q = query.trim();
+  /** Whether a card holds a setting that matches the search, by the names shown on it. */
+  const kindMatches = (title: string, switches: string[], staged: boolean) =>
+    !q ||
+    ['View', 'Edit', 'Delete', 'Add new ones', 'Import from a file', 'Export to a file', 'Manage automation', ...(switches.includes('move') ? ['Move to another stage'] : []), ...(switches.includes('observer') ? ['Observe a lead'] : []), ...(staged ? ['Different at single stages'] : []), ...(title === 'Deals' ? ['Different in single pipelines'] : [])]
+      .some((name) => matches(q, `${title} ${name}`));
+  /** Whoever may change the exceptions or the sales plan may also see them, so "see" is ticked and fixed while "change" is on. */
+  const editRightOn = (key: string) => key.endsWith('_view') && draft?.rights[key.slice(0, -5)] === true;
 
   const toggleMember = (p: Person, roleId: string, on: boolean) =>
     run(() => api<RolesData>(`/access/members/${p.id}`, { method: 'PUT', body: { role_ids: on ? [...p.role_ids, roleId] : p.role_ids.filter((r) => r !== roleId) } }), 'Saved.', activeId);
@@ -236,10 +265,29 @@ export function RolesView() {
           Loading the roles…
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
+        <>
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <Tabs idPrefix="roles" label="Roles and permissions" value={tab} onChange={(id) => setTab(id as typeof tab)} tabs={[{ id: 'edit', label: 'Edit roles' }, { id: 'compare', label: 'Compare roles' }, { id: 'person', label: 'Check a person' }]} />
+          <div className="flex flex-wrap items-center gap-2">
+            <input type="search" aria-label="Search permissions" placeholder="Search permissions" className={cn(field, 'w-56')} value={query} onChange={(e) => setQuery(e.target.value)} />
+            {tab !== 'person' && <RolesShown roles={data.roles} hidden={hidden} onChange={hide} onShowAll={showAll} />}
+          </div>
+        </div>
+        {tab === 'compare' && (
+          <div role="tabpanel" aria-labelledby="roles-compare" className="flex flex-col gap-2">
+            {dirty && <p className="text-sm text-ink-500">Your changes to {active.name} are not saved yet, so they are not shown here.</p>}
+            <AccessTable data={data} query={query.trim()} label="Roles compared" columns={data.roles.filter((r) => !hidden.has(r.id)).map((r) => ({ id: r.id, name: r.name, note: r.is_default ? 'Default' : undefined, access: roleAccess(r) }))} />
+          </div>
+        )}
+        {tab === 'person' && (
+          <div role="tabpanel" aria-labelledby="roles-person">
+            <PersonAccess data={data} query={query.trim()} />
+          </div>
+        )}
+        <div role="tabpanel" aria-labelledby="roles-edit" className={cn('grid-cols-1 gap-4 md:grid-cols-[15rem_minmax(0,1fr)]', tab === 'edit' ? 'grid' : 'hidden')}>
           <nav aria-label="Roles" className="flex flex-col gap-2">
             <div className="flex flex-row flex-wrap gap-1 md:flex-col">
-              {data.roles.map((r) => (
+              {data.roles.filter((r) => r.id === activeId || !hidden.has(r.id)).map((r) => (
                 <button
                   key={r.id}
                   type="button"
@@ -264,13 +312,19 @@ export function RolesView() {
               className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                void once(() => create(active.id));
+                void once(() => create(newName, newFrom)).then((problem) => problem === null && setNewName(''));
               }}
             >
               <label className="text-sm text-ink-500" htmlFor="new-role">
-                New role (a copy of {active.name})
+                New role
               </label>
               <input id="new-role" className={field} value={newName} maxLength={60} placeholder="Role name" onChange={(e) => setNewName(e.target.value)} />
+              <select aria-label="Start from" className={field} value={newFrom} onChange={(e) => setNewFrom(e.target.value)}>
+                <option value="">Start with nothing allowed</option>
+                {data.roles.map((r) => (
+                  <option key={r.id} value={r.id}>Copy of {r.name}</option>
+                ))}
+              </select>
               <Button type="submit" disabled={!newName.trim() || busy}>
                 Add role
               </Button>
@@ -299,7 +353,27 @@ export function RolesView() {
                   Delete role
                 </Button>
               )}
+              <RowMenu
+                name={active.name}
+                actions={[
+                  ...(locked ? [] : [{ label: 'Select all permissions', onSelect: () => bulk(true) }, { label: 'Unselect all permissions', onSelect: () => bulk(false) }]),
+                  ...(active.system_key ? [] : [{ label: 'Rename', onSelect: () => setNaming('rename') }]),
+                  { label: 'Clone', onSelect: () => setNaming('clone') },
+                ]}
+              />
             </div>
+            {naming && (
+              <RoleNameDialog
+                title={naming === 'clone' ? `Clone ${active.name}` : `Rename ${active.name}`}
+                start={naming === 'clone' ? `Copy of ${active.name}`.slice(0, 60) : active.name}
+                action={naming === 'clone' ? 'Clone' : 'Rename'}
+                onClose={() => setNaming(null)}
+                onSave={async (name) => {
+                  if (dirty && !(await confirmAction('Discard the changes to this role?'))) return 'Save or discard the changes to this role first.';
+                  return naming === 'clone' ? create(name, active.id) : run(() => api<RolesData>(`/access/roles/${active.id}`, { method: 'PUT', body: { name } }), 'Renamed.');
+                }}
+              />
+            )}
             {locked && <p className="rounded-md border border-line bg-surface-subtle p-3 text-base text-ink-700">The Administrator role always allows everything and cannot be changed.</p>}
 
             <div className="flex flex-col gap-2">
@@ -309,8 +383,9 @@ export function RolesView() {
                 const s = draft.switches[e] ?? {};
                 const stages = data.stages[e] ?? [];
                 const pipelineSet = (id: string) => Object.keys(draft.pipeline_permissions[id] ?? {}).length > 0;
+                if (!kindMatches(ENTITY_LABEL[e], Object.keys(s), stages.length > 0)) return null;
                 return (
-                  <KindCard key={`${active.id}:${e}`} title={ENTITY_LABEL[e]} summary={summaryOf(p, s.move)} open={i === 0}>
+                  <KindCard key={`${active.id}:${e}:${q !== ''}`} title={ENTITY_LABEL[e]} summary={summaryOf(p, s.move)} open={i === 0 || q !== ''}>
                     <LevelGrid>
                       {LEVEL_ACTIONS.slice(0, 2).map(([a, name]) => (
                         <LevelSelect key={a} label={name} about={label} disabled={locked} value={p[a]} onChange={(l) => set(e, a, l ?? 'none')} />
@@ -360,8 +435,9 @@ export function RolesView() {
               {(data.record_types ?? []).map((t) => {
                 const p = draft.type_permissions[t.id] ?? {};
                 const about = t.name.toLowerCase();
+                if (!kindMatches(t.name, ['move', 'automation'], false)) return null;
                 return (
-                  <KindCard key={`${active.id}:${t.id}`} title={t.name} summary={`Your own record type · ${summaryOf(p, p.move)}`}>
+                  <KindCard key={`${active.id}:${t.id}:${q !== ''}`} open={q !== ''} title={t.name} summary={`Your own record type · ${summaryOf(p, p.move)}`}>
                     <LevelGrid>
                       {LEVEL_ACTIONS.slice(0, 2).map(([a, name]) => (
                         <LevelSelect key={a} label={name} about={about} disabled={locked} value={p[a] ?? 'none'} onChange={(l) => setType(t.id, a, l === 'none' ? null : l)} />
@@ -386,9 +462,9 @@ export function RolesView() {
             <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
               <legend className="px-1 text-base font-medium">Settings this role may change</legend>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {Object.entries(data.rights).filter(([key]) => key !== 'automation').map(([key, label]) => (
+                {Object.entries(data.rights).filter(([key, label]) => key !== 'automation' && (!q || matches(q, `settings ${label}`))).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 text-base">
-                    <input type="checkbox" checked={locked || draft.rights[key] === true} onChange={(e) => setRight(key, e.target.checked)} />
+                    <input type="checkbox" checked={locked || draft.rights[key] === true || editRightOn(key)} disabled={editRightOn(key)} onChange={(e) => setRight(key, e.target.checked)} />
                     {label}
                   </label>
                 ))}
@@ -444,6 +520,7 @@ export function RolesView() {
             </section>
           </section>
         </div>
+        </>
       )}
     </div>
   );
