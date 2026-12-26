@@ -361,6 +361,22 @@ export class CustomFieldsService {
   }
 
   /**
+   * The custom values a new record takes from the one it is made from: a deal from a quote, a quote or an invoice from a deal, an invoice from
+   * a quote. With `create` the fields the new kind lacks are made first (the caller has checked the right).
+   */
+  async carry(ctx: Who, from: unknown, id: unknown, to: unknown, create = false): Promise<{ custom: Record<string, unknown>; unmatched: string[] }> {
+    const paths = ['quote>deal', 'deal>quote', 'deal>invoice', 'quote>invoice'];
+    if (!paths.includes(`${String(from)}>${String(to)}`)) throw new BadRequestException('Fields cannot be carried between these records');
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new BadRequestException('Choose the record to carry from');
+    return this.db.transaction(async (client) => {
+      const sql = from === 'deal' ? 'SELECT custom FROM deals WHERE id = $1' : "SELECT custom FROM invoices WHERE id = $1 AND invoice_type = 'quote'";
+      const row = (await client.query(sql, [id])).rows[0];
+      if (!row) throw new NotFoundException('That record does not exist or you cannot see it');
+      return this.copy(ctx, from as Entity, to as Entity, row.custom ?? {}, { create, q: client });
+    }, ctx);
+  }
+
+  /**
    * Carries custom values from one kind of record to another, as when a lead converts: a value goes to the field with the
    * same name and type on the other kind. With create, a missing field is made on the other kind (copying its choices).
    * Returns the values for the new record, and the names of fields that had nowhere to go.

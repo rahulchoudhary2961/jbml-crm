@@ -32,6 +32,7 @@ import { PersonFilter } from '@/components/crm/PersonFilter';
 import { HoverCard } from '@/components/crm/HoverCard';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
+import { RestartProgress, RestartRules } from '@/components/crm/RestartRules';
 import { BulkObserversDialog } from '@/components/crm/Observers';
 
 type View = 'open' | 'won' | 'lost';
@@ -710,6 +711,7 @@ export function DealsView() {
           {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
           <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
           <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>
+          {canEditDeals && <RestartRules entity="deal" count={bulkCount} {...(allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: visibleSelected })} onStarted={() => { setSelected(new Set()); setAllMatching(false); }} />}
           <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
           <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
@@ -1022,6 +1024,7 @@ export function DealsView() {
         </>
       )}
 
+      <RestartProgress entity="deal" />
       {newOpen && pipeline && (
         <NewDealDialog
           pipelines={pipelines.filter((p) => (p.access?.add ?? 'all') !== 'none')}

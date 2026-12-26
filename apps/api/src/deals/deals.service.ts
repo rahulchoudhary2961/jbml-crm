@@ -1,4 +1,6 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import { lineAmounts } from '../common/gst.js';
+import { lockDocument } from '../invoices/status-rules.js';
 import { focusSql } from '../common/focus.js';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
@@ -589,14 +591,73 @@ export class DealsService {
     };
   }
 
+  /** A quote's items as product lines of a deal, with the total they give there (CRM-09). */
+  private async quoteLines(client: PoolClient, quoteId: string) {
+    const rows = (await client.query(
+      `SELECT l.product_id, l.description AS name, l.unit, l.hsn_sac_code, l.quantity, l.unit_price_in_paise, l.discount_percent, l.gst_rate AS tax_rate,
+              l.discount_in_paise, l.line_total_in_paise, p.purchase_price_in_paise
+         FROM invoice_line_items l LEFT JOIN products p ON p.id = l.product_id WHERE l.invoice_id = $1 ORDER BY l.position, l.created_at, l.id`,
+      [quoteId]
+    )).rows as Record<string, unknown>[];
+    const lines = rows.map((l) => ({ ...l, tax_in_paise: lineAmounts({ quantity: 1, unit_price_in_paise: Number(l.line_total_in_paise), tax_rate: Number(l.tax_rate) }).tax }));
+    return { lines, total: linesTotal(lines) };
+  }
+
+  /** Whether a quote belongs to a deal that is not in the recycle bin. The person may not see that deal, so the whole company is looked at. */
+  private async quoteHasDeal(client: PoolClient, dealId: string | null) {
+    if (!dealId) return false;
+    return (await withCompanyWide(client, () => client.query('SELECT 1 FROM deals WHERE id = $1 AND deleted_at IS NULL', [dealId]))).rows.length > 0;
+  }
+
+  /** What the form for a deal made from a quote starts with: the customer, a name and the amount. The items come along when it is saved. */
+  async quoteStart(ctx: Ctx, quoteId: string) {
+    if (!UUID.test(quoteId)) throw new NotFoundException('Quote not found');
+    return this.db.transaction(async (client) => {
+      const quote = (await client.query(
+        `SELECT i.id, i.invoice_type, i.invoice_number, i.deal_id, i.contact_id, i.bill_to_name, i.bill_to_gstin, NULLIF(btrim(concat_ws(' ', c.first_name, c.last_name)), '') AS contact_name, c.company_id
+           FROM invoices i LEFT JOIN contacts c ON c.id = i.contact_id WHERE i.id = $1`, [quoteId])).rows[0];
+      if (!quote || quote.invoice_type !== 'quote') throw new NotFoundException('Quote not found');
+      if (await this.quoteHasDeal(client, quote.deal_id)) throw new BadRequestException('This quote already belongs to a deal');
+      // A quote billed straight to a company keeps only what it printed: the company is found by its GSTIN, else by a name only one has.
+      const firms = quote.contact_id
+        ? (await client.query('SELECT id, name FROM companies WHERE id = $1', [quote.company_id])).rows
+        : (await client.query('SELECT id, name FROM companies WHERE CASE WHEN $1::text IS NOT NULL THEN gstin = $1 ELSE lower(name) = lower($2::text) END LIMIT 2', [quote.bill_to_gstin, quote.bill_to_name])).rows;
+      const { lines, total } = await this.quoteLines(client, quoteId);
+      return {
+        quote_id: quote.id as string,
+        quote_number: quote.invoice_number as string,
+        name: `${quote.bill_to_name ?? quote.contact_name ?? 'Deal'} · ${quote.invoice_number}`.slice(0, 200),
+        contact: quote.contact_name ? { id: quote.contact_id as string, name: quote.contact_name as string } : null,
+        company: firms.length === 1 ? (firms[0] as { id: string; name: string }) : null,
+        items: lines.length,
+        value: total,
+      };
+    }, ctx);
+  }
+
+  /** A quote as the source of a new deal. Making something from a record needs the right to change that record. */
+  private async quoteSource(client: PoolClient, id: string, typed: number | null) {
+    if (!UUID.test(String(id))) throw new BadRequestException('That quote does not exist');
+    const doc = await lockDocument(client, id);
+    if (!doc || doc.invoice_type !== 'quote') throw new BadRequestException('That quote does not exist');
+    const quote = (await client.query('SELECT invoice_number, deal_id, visible_to_all FROM invoices WHERE id = $1', [id])).rows[0];
+    if (await this.quoteHasDeal(client, quote.deal_id)) throw new BadRequestException('This quote already belongs to a deal');
+    const { lines, total } = await this.quoteLines(client, id);
+    // An amount other than the items' is the person's own, and stays when the products change.
+    const manual = typed !== null && typed !== total;
+    return { id, name: quote.invoice_number as string, currency: 'INR', visible: quote.visible_to_all !== false, lines, total, manual, value: manual || !lines.length ? typed : total };
+  }
+
   /**
    * Adds a deal. With `copyOf` it is automation's copy of another deal (CRM-36, CRM-42): the amount, currency, product lines, "amount set by hand"
    * flag and visibility come from that deal, and the timeline links back to it. All of it is part of the creation, so automation and workflows
    * hear "created" and never "changed". Only the server passes `copyOf`; a request's body cannot.
+   *
+   * With `quote_id` the deal is made from that quote: it takes the quote's items and amount, and the quote (and any invoice made from it) belongs to it.
    */
   async createDeal(
     ctx: Ctx,
-    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown>; currency?: string; start_date?: string; contact_ids?: string[] },
+    data: { name?: string; pipeline_id?: string; stage_id?: string; value?: number; win_probability?: number; owner_id?: string; expected_close_date?: string; contact_id?: string; company_id?: string; source?: string; deal_type?: string; description?: string; custom?: Record<string, unknown>; currency?: string; start_date?: string; contact_ids?: string[]; quote_id?: string },
     copyOf?: string
   ) {
     const contactIds = data?.contact_ids === undefined ? null : this.cleanContactIds(data.contact_ids);
@@ -624,7 +685,7 @@ export class DealsService {
         if (data.stage_id && !stage) throw new BadRequestException('That stage is not in this pipeline');
         stage = stage ?? { id: null, win_probability: 0 };
         const owner = data.owner_id || ctx.userId || null;
-        const source = copyOf ? await this.copySource(client, copyOf) : null;
+        const source = copyOf ? await this.copySource(client, copyOf) : data.quote_id ? await this.quoteSource(client, data.quote_id, typed) : null;
         const value = source ? source.value : typed;
         // The deal's amount is in this currency's minor units (CRM-42); INR unless another of the company's currencies is chosen. A copy
         // keeps its original's currency, also one that is switched off for new deals by now.
@@ -654,7 +715,7 @@ export class DealsService {
           if (source) {
             await client.query(`SELECT set_config('app.products_sync', '', true)`);
             await copyLinesToDeal(client, ctx, r.rows[0].id, source.lines);
-            await client.query(
+            if (copyOf) await client.query(
               `INSERT INTO deal_contacts (tenant_id, deal_id, contact_id, position) SELECT tenant_id, $2, contact_id, position FROM deal_contacts WHERE deal_id = $1 AND contact_id IS DISTINCT FROM $3`,
               [source.id, r.rows[0].id, data.contact_id || null]
             );
@@ -663,7 +724,12 @@ export class DealsService {
         });
         if (contactIds && contactIds.length > 1) await this.saveExtraContacts(client, ctx, id, contactIds[0], contactIds);
         await this.log(client, ctx, id, 'created', null, name);
-        if (source) await this.log(client, ctx, id, 'copied', source.id, source.name, `Copied by automation from “${source.name.slice(0, 120)}”`);
+        if (source && !copyOf) {
+          await client.query('UPDATE invoices SET deal_id = $2, updated_at = now() WHERE id = $1', [source.id, id]);
+          await withCompanyWide(client, () => client.query('UPDATE invoices SET deal_id = $2 WHERE source_quote_id = $1 AND deal_id IS NULL', [source.id, id]));
+          await this.log(client, ctx, id, 'activity', null, null, `Created from quote ${source.name}`);
+        }
+        if (source && copyOf) await this.log(client, ctx, id, 'copied', source.id, source.name, `Copied by automation from “${source.name.slice(0, 120)}”`);
         return id;
       }, ctx)
       // What the person just created is shown back to them even if they gave it to someone else.

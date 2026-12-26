@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { CarriedFields } from '@/components/crm/CarriedFields';
 import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
 import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
@@ -232,6 +233,7 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
           }}
         />
 
+        {deal && <CarriedFields key={kind} source={{ from: 'deal', id: deal.id, to: kind }} onValues={(v) => setCustom((c) => ({ ...v, ...c }))} />}
         <section aria-label="Items" className="flex flex-col gap-2">
           <h3 className="border-b border-line pb-1 text-sm font-medium text-ink-700">Items</h3>
           {deal && (

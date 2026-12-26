@@ -15,16 +15,19 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { downloadExport, waNumber, type ExportFormat } from '@/lib/csv';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
-import { formatDay, parseRupees, rupees } from '@/lib/deals';
+import { formatDay, parseRupees, rupees, type Pipeline, type Stage } from '@/lib/deals';
 import { useFormLayout } from '@/lib/form-layouts';
 import { formatCompactINR, plural } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, SEMANTIC_TONE, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type DocumentStage, type Invoice, type InvoiceSummary } from '@/lib/invoices';
 import { stageTone } from '@/components/crm/StageColor';
 import { MoveSelect } from '@/components/crm/MoveSelect';
+import { NewDealDialog, type QuoteStart } from '../deals/new-deal';
 import { NewDocumentDialog, type DocumentStart } from './new-document';
 import { InvoiceBoard, InvoiceDeadlines, confirmCancelStage } from './invoice-views';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
+import { createCarried, loadCarried } from '@/components/crm/CarriedFields';
+import { RestartProgress, RestartRules } from '@/components/crm/RestartRules';
 import { BulkObserversDialog, Observers } from '@/components/crm/Observers';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
@@ -468,6 +471,7 @@ export function InvoicesView() {
 
       <CustomFilters key={`custom-${tab}`} fields={fields ?? []} value={custom} onChange={(c) => { setCustom(c); setPage(0); }} />
 
+      <RestartProgress key={`restart-${tab}`} entity={tab} />
       {pageTicked.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-ink p-2 text-sm text-white">
           <span className="px-2">{allMatching ? `All ${total.toLocaleString('en-IN')} matching selected` : `${pageTicked.length} selected`}</span>
@@ -476,6 +480,7 @@ export function InvoicesView() {
           )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
           {tab === 'invoice' && <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>}
+          {canEditList && <RestartRules entity={tab} count={bulkCount} {...(allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked })} onStarted={() => { setTicked(new Set()); setAllMatching(false); }} />}
           {tab === 'quote' && <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>}
           <Button size="sm" onClick={() => { setTicked(new Set()); setAllMatching(false); }}>Clear selection</Button>
           {bulk && (
@@ -732,6 +737,10 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
   const [pay, setPay] = useState<{ amount: string; method: string; ref: string; date: string } | null>(null);
   const [origin] = useState(() => (typeof window === 'undefined' ? '' : window.location.origin));
+  const router = useRouter();
+  /** The form for a deal made from this quote, once what it needs has loaded. */
+  const [making, setMaking] = useState<{ quote: QuoteStart; pipelines: Pipeline[]; first: Pipeline & { stages: Stage[] }; people: Person[] } | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [docTick, setDocTick] = useState(0);
 
   const load = useCallback(async () => {
@@ -749,6 +758,30 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
     api<{ products: Product[] }>('/products').then((d) => setProducts(d.products)).catch(() => {});
     api<{ states: Record<string, string> }>('/company').then((d) => setStates(d.states)).catch(() => {});
   }, [load]);
+
+  const makeDeal = async () => {
+    if (preparing) return;
+    setPreparing(true);
+    setError('');
+    try {
+      const [quote, all, team] = await Promise.all([api<QuoteStart>(`/deals/from-quote/${id}`), api<Pipeline[]>('/deals/pipelines'), api<{ people: Person[] }>('/people')]);
+      const pipelines = all.filter((p) => (p.access?.add ?? 'all') !== 'none');
+      const chosen = pipelines.find((p) => p.is_default) ?? pipelines[0];
+      if (!chosen) throw new Error('There is no pipeline where your role may add deals.');
+      setMaking({ quote, pipelines, first: await api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${chosen.id}`), people: team.people });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open the deal form');
+    } finally {
+      setPreparing(false);
+    }
+  };
+  /** Before the invoice is made: the quote's custom fields that invoices lack can be made too (ADM-13). */
+  const offerFields = async (quoteId: string) => {
+    const source = { from: 'quote', id: quoteId, to: 'invoice' } as const;
+    const { unmatched } = await loadCarried(source);
+    if (!unmatched.length || !hasRight(access, 'fields')) return;
+    if (await confirmAction(`Invoices have no field for ${unmatched.join(', ')}. Create ${unmatched.length === 1 ? 'it' : 'them'} so the values come along?`, { confirmLabel: 'Create and continue', cancelLabel: 'Continue without' })) await createCarried(source);
+  };
 
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const acting = useRef(false);
@@ -880,12 +913,14 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         {!isQuote && mayEdit && due > 0 && inv.status !== 'cancelled' && (
           <Button variant="primary" onClick={() => setPay({ amount: (due / 100).toFixed(2), method: 'upi', ref: '', date: new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) })}>Record payment</Button>
         )}
+        {isQuote && !inv.deal_id && mayEdit && can(access, 'deal', 'add') && <Button loading={preparing} onClick={() => void makeDeal()}>Make a deal</Button>}
         {isQuote && !inv.has_invoice && mayEdit && can(access, 'invoice', 'add') && (
-          <Button variant="primary" onClick={() => void run(async () => { const n = await api<Invoice>(`/invoices/${inv.id}/convert`, { method: 'POST' }); onChanged(`Invoice ${n.invoice_number} created from the quote.`, n.id); })}>
+          <Button variant="primary" onClick={() => void run(async () => { await offerFields(inv.id); const n = await api<Invoice>(`/invoices/${inv.id}/convert`, { method: 'POST' }); onChanged(`Invoice ${n.invoice_number} created from the quote.`, n.id); })}>
             Turn into invoice
           </Button>
         )}
       </div>
+      {making && <NewDealDialog {...making} onClose={() => setMaking(null)} onCreated={(d) => router.push(`/deals/${d.id}`)} />}
       {!isQuote && <Observers key={`o-${inv.id}`} kind="invoice" id={inv.id} canEdit={mayEdit} />}
       {!inv.seller.state && (
         <p className="rounded-md border border-warning-line bg-warning-faint p-2 text-sm text-warning-strong">

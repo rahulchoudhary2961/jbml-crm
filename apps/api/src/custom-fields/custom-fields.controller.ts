@@ -41,6 +41,19 @@ export class CustomFieldsController {
     return this.fields.recordNames(req.tenantId, target, ids);
   }
 
+  /** What a record's custom fields give a new record of another kind, and the names of those it has no field for (ADM-13). */
+  @Get('carry')
+  async carry(@NestRequest() req: any, @Query('from') from: string, @Query('id') id: string, @Query('to') to: string) {
+    return this.fields.carry(this.ctx(req), from, id, to);
+  }
+
+  /** The same, after making the fields the other kind lacks. */
+  @Post('carry')
+  async carryAll(@NestRequest() req: any, @Body() body: any) {
+    await this.admin(req, 'add custom fields');
+    return this.fields.carry(this.ctx(req), body?.from, body?.id, body?.to, true);
+  }
+
   @Get(':id/usage')
   async usage(@NestRequest() req: any, @Param('id') id: string) {
     await this.admin(req, 'manage custom fields');

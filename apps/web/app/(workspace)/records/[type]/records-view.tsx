@@ -10,6 +10,7 @@ import { cn } from '@/components/ui/cn';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { NewItemDialog } from '@/components/crm/ItemForm';
+import { RestartProgress, RestartRules } from '@/components/crm/RestartRules';
 import { BulkObserversDialog } from '@/components/crm/Observers';
 import { ItemImport } from '@/components/crm/ItemImport';
 import { SavedViewsBar, type ColumnSpec, type SavedView, type ViewState } from '@/components/crm/SavedViews';
@@ -332,6 +333,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
           {notice}
         </p>
       )}
+      <RestartProgress entity="item" recordTypeId={typeId} />
       {watchFor && (
         <BulkObserversDialog
           path={`/record-types/${typeId}/items/bulk`}
@@ -395,6 +397,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
               <Button size="sm" disabled={busy} onClick={() => setWatchFor(true)}>
                 Observers…
               </Button>
+              <RestartRules entity="item" recordTypeId={typeId} count={count} {...(allMatching ? { filter: { ...filters, ...custom } } : { ids: [...selected] })} onStarted={() => { setSelected(new Set()); setAllMatching(false); }} />
               {canDelete && (
                 <Button size="sm" variant="danger" disabled={busy} onClick={() => bulk('delete', {})}>
                   Delete

@@ -97,6 +97,12 @@ export class DealsController {
     return this.deals.saveStages(ctx(req), pipelineId, body);
   }
 
+  /** What a deal made from this quote starts with (CRM-06, CRM-09). */
+  @Get('from-quote/:quoteId')
+  async quoteStart(@NestRequest() req: any, @Param('quoteId') quoteId: string) {
+    return this.deals.quoteStart(ctx(req), quoteId);
+  }
+
   @Get('pipeline/:pipelineId')
   async getDealsByPipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Query('status') status?: string, @Query('repeat') repeat?: string) {
     return this.deals.getDealsByPipeline(req.tenantId, pipelineId, ['open', 'won', 'lost', 'all'].includes(status ?? '') ? status : 'open', repeat);

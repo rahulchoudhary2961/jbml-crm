@@ -17,6 +17,7 @@ import { formatMoney, formatPhone, plural } from '@/lib/format';
 import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { ExportMenu } from '@/components/crm/ExportMenu';
 import { BulkProgress } from '@/components/crm/BulkProgress';
+import { confirmRestart, restartJob } from '@/components/crm/RestartRules';
 import { useBulkRun, type BulkJob, type LeftAlone } from '@/lib/bulk-run';
 import { downloadExport, downloadText, otherPoints, rowsToObjects, toCsv, waNumber, type ExportFormat } from '@/lib/csv';
 import { readSheet } from '@/lib/sheet';
@@ -581,6 +582,12 @@ function LeadsScreen() {
     setAllMatching(false);
     return true;
   };
+  /** Runs the automation rules of each lead's stage again (CRM-44). */
+  const restartRules = async () => {
+    if (!(await confirmRestart(allMatching ? total : selected.size, 'lead'))) return;
+    const { label, doneText, run, repeatable } = restartJob({ entity: 'lead' });
+    startGroup({ label, doneText, run, repeatable });
+  };
   /** One batch of an action that changes leads. */
   const bulkBatch = (action: Record<string, unknown>): BulkJob['run'] => async (ids, run) => {
     const r = await api<{ updated: number; skipped?: LeftAlone[] }>('/leads/bulk', { method: 'POST', body: { ids, run, ...action } });
@@ -976,6 +983,7 @@ function LeadsScreen() {
           <Button size="sm" onClick={() => setBulkDialog('observers')}>
             Add observers…
           </Button>
+          {canEditLeads && <Button size="sm" onClick={() => void restartRules()}>Restart automation rules</Button>}
           <Button size="sm" onClick={() => void runDirect('exclude')}>
             Do not contact
           </Button>

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Pool } from 'pg';
 import { ForbiddenException } from '@nestjs/common';
 import { DatabaseService } from '../src/database/database.service.js';
+import { DealsService } from '../src/deals/deals.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { TeamService } from '../src/team/team.service.js';
@@ -77,6 +78,47 @@ describe('Quotes and invoices: customer, rights and messages', () => {
     const next = await make({});
     const n = (x: any) => Number(/(\d+)$/.exec(x.invoice_number)![1]);
     expect(n(next)).toBe(n(first) + 1);
+  });
+
+  it('makes a deal from a quote: customer, items, amount and custom fields come along, and the quote and its invoice belong to it (CRM-06, CRM-09)', async () => {
+    const cf = new CustomFieldsService(db);
+    const deals = new DealsService(db, { notifyPerson: async () => {}, notify: async () => {} } as any);
+    const who = { tenantId: tenant, userId: ann };
+    const q1 = async (sql: string, p: unknown[] = []) => (await admin.query(sql, p)).rows[0];
+    const pipe = (await q1("INSERT INTO pipelines (tenant_id, name) VALUES ($1, 'From quotes') RETURNING id", [tenant])).id;
+    await admin.query("INSERT INTO pipeline_stages (pipeline_id, name, position) VALUES ($1, 'New', 0)", [pipe]);
+    const field = await as(ann, () => cf.create(who, { entity: 'quote', label: 'Fabric', type: 'text' } as any)) as any;
+    const id = (await as(ann, () => invoices.createInvoice(tenant, {
+      invoice_type: 'quote', company_id: company, custom: { [field.code]: 'Silk' },
+      line_items: [{ description: 'Cloth', quantity: 2, unit_price_in_paise: 10000, gst_rate: 18 }, { description: 'Thread', unit_price_in_paise: 5000, gst_rate: 0 }],
+    } as any, ann))).id as string;
+    const inv = await as(ann, () => invoices.convertQuote(tenant, id, ann)) as any;
+
+    const start = await as(ann, () => deals.quoteStart(who, id));
+    expect(start).toMatchObject({ contact: null, company: { id: company, name: 'Acme Traders' }, items: 2, value: 28600 });
+    // Deals have no such field yet: it is named, and made only when asked for.
+    expect(await as(ann, () => cf.carry(who, 'quote', id, 'deal'))).toEqual({ custom: {}, unmatched: ['Fabric'] });
+    const carried = await as(ann, () => cf.carry(who, 'quote', id, 'deal', true));
+    expect(Object.values(carried.custom)).toEqual(['Silk']);
+    await expect(as(ann, () => cf.carry(who, 'invoice', inv.id, 'deal'))).rejects.toThrow('cannot be carried');
+
+    // Someone who may only look at quotes cannot make a deal from one, and nothing is left behind.
+    const body = { name: start.name, pipeline_id: pipe, company_id: company, quote_id: id, custom: carried.custom };
+    await expect(as(vic, () => deals.createDeal({ tenantId: tenant, userId: vic }, body))).rejects.toBeInstanceOf(ForbiddenException);
+    expect((await q1('SELECT count(*)::int AS n FROM deals WHERE pipeline_id = $1', [pipe])).n).toBe(0);
+
+    const d = await as(ann, () => deals.createDeal(who, { ...body, value: 28600 })) as any;
+    expect(await q1('SELECT value, value_manual, products_count, company_id, custom FROM deals WHERE id = $1', [d.id])).toMatchObject({ value: 28600, value_manual: false, products_count: 2, company_id: company, custom: carried.custom });
+    expect((await admin.query('SELECT name, quantity, line_total_in_paise, tax_in_paise FROM record_products WHERE deal_id = $1 ORDER BY position', [d.id])).rows)
+      .toEqual([{ name: 'Cloth', quantity: '2.00', line_total_in_paise: 20000, tax_in_paise: 3600 }, { name: 'Thread', quantity: '1.00', line_total_in_paise: 5000, tax_in_paise: 0 }]);
+    for (const x of [id, inv.id]) expect((await q1('SELECT deal_id FROM invoices WHERE id = $1', [x])).deal_id).toBe(d.id);
+    await expect(as(ann, () => deals.createDeal(who, body))).rejects.toThrow('already belongs to a deal');
+    await expect(as(ann, () => deals.createDeal(who, { ...body, quote_id: inv.id }))).rejects.toThrow('That quote does not exist');
+
+    // With another amount typed, that amount stays.
+    const second = await quote();
+    const e = await as(ann, () => deals.createDeal(who, { ...body, quote_id: second, value: 100000 })) as any;
+    expect(await q1('SELECT value, value_manual FROM deals WHERE id = $1', [e.id])).toMatchObject({ value: 100000, value_manual: true });
   });
 
   it('adds the items after the ones a deal brings', async () => {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { CarriedFields } from '@/components/crm/CarriedFields';
 import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
 import { ContactList, contactsOfCompany, joinContacts } from '@/components/crm/ContactList';
 import type { ContactChoice } from '@/components/crm/ContactSelect';
@@ -19,23 +20,35 @@ import { useOnce } from '@/lib/use-once';
 
 type FullPipeline = Pipeline & { stages: Stage[] };
 
+/** What a deal made from a quote starts with (GET /deals/from-quote/:id). */
+export interface QuoteStart {
+  quote_id: string;
+  quote_number: string;
+  name: string;
+  contact: ContactChoice | null;
+  company: CompanyChoice | null;
+  items: number;
+  value: number;
+}
+
 /** A stage's required field, as the form names it. */
 const formKey = (k: string) => (k === 'owner_id' ? 'owner' : k);
 
 /**
  * New deal (CRM-06). Pipeline and stage come first, because they decide the rest: the fields follow the chosen pipeline's form layout
- * (ADM-13). Fields the stage requires always show, and so does everything already filled in when the layout changes.
+ * (ADM-13). Fields the stage requires always show, and so does everything already filled in when the layout changes. With `quote` the deal is made
+ * from that quote: the form starts with its customer and amount, and its items come along when it is saved.
  */
-export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: { pipelines: Pipeline[]; first: FullPipeline; people: Person[]; onClose: () => void; onCreated: (d: Deal) => void }) {
+export function NewDealDialog({ pipelines, first, people, quote, onClose, onCreated }: { pipelines: Pipeline[]; first: FullPipeline; people: Person[]; quote?: QuoteStart; onClose: () => void; onCreated: (d: Deal) => void }) {
   const [pipeline, setPipeline] = useState(first);
   const [pipelineId, setPipelineId] = useState(first.id);
   const [stageId, setStageId] = useState(first.stages[0]?.id ?? '');
-  const [f, setF] = useState({ name: '', value: '', currency: 'INR', win_probability: '', start_date: '', expected_close_date: '', owner_id: '', source: '', deal_type: '', description: '' });
-  const [contacts, setContacts] = useState<ContactChoice[]>([]);
-  const [company, setCompany] = useState<CompanyChoice | null>(null);
+  const [f, setF] = useState({ name: quote?.name ?? '', value: quote?.items ? String(quote.value / 100) : '', currency: 'INR', win_probability: '', start_date: '', expected_close_date: '', owner_id: '', source: '', deal_type: '', description: '' });
+  const [contacts, setContacts] = useState<ContactChoice[]>(quote?.contact ? [quote.contact] : []);
+  const [company, setCompany] = useState<CompanyChoice | null>(quote?.company ?? null);
   const [custom, setCustom] = useState<Record<string, unknown>>({});
   /** Fields the person has filled in or changed: a new arrangement never hides them. */
-  const [touched, setTouched] = useState<string[]>([]);
+  const [touched, setTouched] = useState<string[]>(quote ? ['value', 'contact_id', 'company_id'] : []);
   const [error, setError] = useState('');
   // One save at a time: a double click must not create two records.
   const [busy, once] = useOnce();
@@ -101,6 +114,7 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
         await api<Deal>('/deals', {
           method: 'POST',
           body: {
+            quote_id: quote?.quote_id,
             name: f.name,
             value,
             currency: f.currency === 'INR' ? undefined : f.currency,
@@ -125,7 +139,7 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
   };
 
   return (
-    <Modal title="New deal" onClose={onClose} wide>
+    <Modal title={quote ? `New deal from quote ${quote.quote_number}` : 'New deal'} onClose={onClose} wide>
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => {
@@ -167,7 +181,7 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
                   <Labeled label={star('value', `Value (${currency.symbol})`)} className="min-w-0 flex-1">
                     <input inputMode="decimal" required={required.has('value')} className={fieldClass} value={f.value} onChange={set('value')} placeholder={f.currency === 'INR' ? '1,50,000' : '1,500'} />
                   </Labeled>
-                  {usable.length > 1 && (
+                  {!quote && usable.length > 1 && (
                     <Labeled label="Currency">
                       <select className={cn(fieldBase, 'w-24')} value={f.currency} onChange={set('currency')}>
                         {usable.map((c) => (
@@ -217,6 +231,8 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
             description: { wide: true, node: <Labeled label="Description"><textarea className="min-h-16 w-full rounded-md border border-line bg-surface px-3 py-2 text-base" value={f.description} onChange={set('description')} /></Labeled> },
           }}
         />
+        {quote && quote.items > 0 && <p className="text-sm text-ink-500">{quote.items === 1 ? 'The item' : `The ${quote.items} items`} of the quote become{quote.items === 1 ? 's' : ''} the products of the deal. An amount you change here stays as you typed it.</p>}
+        {quote && <CarriedFields source={{ from: 'quote', id: quote.quote_id, to: 'deal' }} onValues={(v) => setCustom((c) => ({ ...v, ...c }))} />}
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>Cancel</Button>
