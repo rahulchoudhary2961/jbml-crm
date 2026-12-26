@@ -70,7 +70,7 @@ export function FieldsView({ initialEntity }: { initialEntity?: string } = {}) {
   useEffect(() => {
     if (!admin) return;
     api<{ people: Person[] }>('/people').then((d) => setPeople(d.people)).catch(() => {});
-    // Stages a field can be required at: lead stages, and each deal pipeline's stages.
+    // Stages a field can be required at: lead stages, each deal pipeline's stages, and those of quotes and invoices (an invoice becomes paid by its payments).
     void (async () => {
       const out: Record<string, StageChoice[]> = {};
       try {
@@ -82,6 +82,7 @@ export function FieldsView({ initialEntity }: { initialEntity?: string } = {}) {
           for (const s of full.stages) out2.push({ key: s.id, label: pipelines.length > 1 ? `${p.name}: ${s.name}` : s.name });
         }
         out.deal = out2;
+        for (const kind of ['quote', 'invoice'] as const) out[kind] = (await api<{ stages: { id: string; name: string; semantic?: string }[] }>(`/document-stages?kind=${kind}`)).stages.filter((s) => kind === 'quote' || s.semantic !== 'won').map((s) => ({ key: s.id, label: s.name }));
       } catch {
         /* the dialog still works for "on every save" */
       }

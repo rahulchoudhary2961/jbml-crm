@@ -159,8 +159,12 @@ export class CustomFieldsService {
       if (found !== keys.length) throw new BadRequestException('One of the stages no longer exists');
     } else if (entity === 'deal') {
       if (keys.some((k) => !UUID.test(k))) throw new BadRequestException('One of the stages is not valid');
+    } else if (entity === 'quote' || entity === 'invoice') {
+      if (keys.some((k) => !UUID.test(k))) throw new BadRequestException('One of the stages is not valid');
+      const found = (await this.tq(tenantId).query(`SELECT id FROM document_stages WHERE kind = $1 AND id = ANY($2::uuid[])`, [entity, keys])).rows.length;
+      if (found !== keys.length) throw new BadRequestException('One of the stages no longer exists');
     } else {
-      throw new BadRequestException('Only leads and deals have stages: choose “on every save”');
+      throw new BadRequestException('This kind of record has no stages: choose “on every save”');
     }
     return keys;
   }

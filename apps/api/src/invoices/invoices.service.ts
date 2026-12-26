@@ -8,7 +8,7 @@ import { formatMoney } from '../common/money.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, hasRight, requireCan, requireRightIn, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
-import { canSee } from '../custom-fields/custom-fields.service.js';
+import { canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE } from '../common/list-sql.js';
 import { DEADLINE, DEADLINE_BUCKETS, cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
 import { checkMove, cleanStatus, hasInvoice, lockDocument, outcomeOf, type DocumentKind } from './status-rules.js';
@@ -223,6 +223,15 @@ export class InvoicesService {
     return { columns };
   }
 
+  /** Refuses a stage while custom fields that must be filled there are empty (ADM-13). Asked of people; a payment or the customer's own answer is never held back. */
+  private async checkRequired(client: PoolClient, ctx: { tenantId: string; userId?: string }, invoiceId: string) {
+    if (!ctx.userId) return;
+    const d = (await client.query(`SELECT i.invoice_type, i.custom, i.stage_id, s.name FROM invoices i JOIN document_stages s ON s.id = i.stage_id WHERE i.id = $1`, [invoiceId])).rows[0];
+    if (!d) return;
+    const missing = requiredLabels(await this.cf.defs(ctx.tenantId, d.invoice_type, client), d.custom, d.stage_id, ctx.userId);
+    if (missing.length) throw new BadRequestException(`Fill in ${missing.join(', ')} before moving to “${d.name}”`);
+  }
+
   /**
    * Moves a document to a stage (CRM-39), from the board, the list, the editor, a rule or a workflow. The stage sets the status through the
    * database's trigger; checkMove holds the rules, the same ones as for setting the status by name.
@@ -238,6 +247,7 @@ export class InvoicesService {
       await checkMove(client, doc, st.semantic);
       const before = (await client.query(`SELECT name FROM document_stages WHERE id = $1`, [doc.stage_id])).rows[0]?.name as string | undefined;
       const r = await client.query(`UPDATE invoices SET stage_id = $2, updated_at = now() WHERE id = $1 RETURNING status`, [invoiceId, st.id]);
+      await this.checkRequired(client, ctx, invoiceId);
       // A move between stages that stand for the same status leaves no status line in the history; write the stage line.
       if (r.rows[0].status === doc.status) {
         await client.query(
@@ -631,6 +641,7 @@ export class InvoicesService {
           `UPDATE invoices SET status = $2::text, sent_at = CASE WHEN $2::text = 'sent' THEN COALESCE(sent_at, now()) ELSE sent_at END, updated_at = now() WHERE id = $1`,
           [invoiceId, next]
         );
+        await this.checkRequired(client, { tenantId, userId }, invoiceId);
       }
       return (await client.query(`SELECT id, invoice_number, status, payment_status FROM invoices WHERE id = $1`, [invoiceId])).rows[0] as { id: string; invoice_number: string; status: string; payment_status: string };
     }, { tenantId, userId });

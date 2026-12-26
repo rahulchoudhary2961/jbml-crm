@@ -138,6 +138,22 @@ describe('Quote and invoice stages', () => {
     await expect(as(zed, async () => invoices.moveToStage(ctx(zed, other), hers.id, (await stage('quote', 'sent', other)).id), other)).rejects.toThrow(/not found/i);
   });
 
+  it('asks for the custom fields a stage needs, also when the status is set by name, and forgets a removed stage (ADM-13)', async () => {
+    const cf = new CustomFieldsService(db);
+    const [sent, rejected] = [await stage('quote', 'sent'), await stage('quote', 'rejected')];
+    await expect(as(ann, () => cf.create(ctx(ann), { entity: 'quote', label: 'Wrong', type: 'text', required_stages: [(sent.id as string).replace(/^./, (c) => (c === 'a' ? 'b' : 'a'))] }))).rejects.toThrow(/no longer exists/);
+    const f = await as(ann, () => cf.create(ctx(ann), { entity: 'quote', label: 'Why not', type: 'text', required_stages: [rejected.id] }));
+    const id = (await make(ann, 'quote')).id as string;
+    await as(ann, () => invoices.moveToStage(ctx(ann), id, sent.id));
+    await expect(as(ann, () => invoices.moveToStage(ctx(ann), id, rejected.id))).rejects.toThrow(/Fill in Why not before moving to/);
+    await expect(as(ann, () => invoices.updateInvoiceStatus(tenant, id, 'rejected', ann))).rejects.toThrow(/Fill in Why not/);
+    expect((await row(id)).status).toBe('sent');
+    await as(ann, () => invoices.updateInvoice(tenant, id, { custom: { [f.code]: 'Too dear' } } as any, ann));
+    await as(ann, () => invoices.moveToStage(ctx(ann), id, rejected.id));
+    expect((await row(id)).status).toBe('rejected');
+    await as(ann, () => cf.remove(ctx(ann), f.id));
+  });
+
   it('adds, renames, reorders, recolours and removes stages, moving documents out of a removed one', async () => {
     const before = (await stages.list(tenant, 'quote')).stages as any[];
     const body = (extra: any[], moveTo?: Record<string, string>) => ({

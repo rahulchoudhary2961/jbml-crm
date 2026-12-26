@@ -58,7 +58,7 @@ describe('Custom fields', () => {
     await expect(cf.create(A(), { entity: 'nope', label: 'X', type: 'text' })).rejects.toThrow(/kind of record/);
     await expect(make({ label: 'T', type: 'text', tooltip: 'x'.repeat(251) })).rejects.toThrow(/too long/);
     await expect(make({ label: 'Q', type: 'text', required_stages: ['no_such_stage'] })).rejects.toThrow(/no longer exists/);
-    await expect(cf.create(A(), { entity: 'contact', label: 'Q', type: 'text', required_stages: ['new'] })).rejects.toThrow(/only leads and deals have stages/i);
+    await expect(cf.create(A(), { entity: 'contact', label: 'Q', type: 'text', required_stages: ['new'] })).rejects.toThrow(/has no stages/i);
     await expect(make({ label: 'V', type: 'text', visible_to: [bea] })).rejects.toThrow(/active member of this company/);
     const order = (await cf.list(A(), 'lead', true)).fields.map((f) => f.label);
     expect(order).toEqual(['Budget', 'Grade']);

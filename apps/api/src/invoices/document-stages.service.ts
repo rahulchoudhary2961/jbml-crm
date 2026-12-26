@@ -107,6 +107,8 @@ export class DocumentStagesService {
         if (!target) throw new BadRequestException('Save the new stage first, then move the documents to it');
         await client.query(`UPDATE invoices SET stage_id = $2, updated_at = now() WHERE stage_id = $1`, [gone.id, target.id]);
       }
+      // A custom field required at a removed stage is no longer required there.
+      for (const code of removed) await client.query(`UPDATE custom_fields SET required_stages = array_remove(required_stages, $2) WHERE entity = $1 AND $2 = ANY(required_stages)`, [kind, existing.get(code)!.id]);
       if (removed.length) await client.query(`DELETE FROM document_stages WHERE kind = $1 AND code = ANY($2::text[])`, [kind, removed]);
 
       // Names move through a temporary value first, so two stages can swap names.
