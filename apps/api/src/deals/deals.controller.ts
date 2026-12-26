@@ -2,6 +2,7 @@ import { RecordTasksService } from '../tasks/record-tasks.service.js';
 import { recordIds } from '../common/bulk.js';
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { DealsService } from './deals.service.js';
+import { DealImportService } from './deal-import.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
 import { requireRight } from '../common/access.js';
@@ -13,7 +14,13 @@ const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userI
 @Controller('deals')
 @UseGuards(AuthGuard)
 export class DealsController {
-  constructor(private deals: DealsService, private db: DatabaseService, private recordTasks: RecordTasksService) {}
+  constructor(private deals: DealsService, private db: DatabaseService, private recordTasks: RecordTasksService, private dealImport: DealImportService) {}
+
+  /** Deals from a sheet (CRM-01, CRM-34). */
+  @Post('import')
+  async importRows(@NestRequest() req: any, @Body() body: any) {
+    return this.dealImport.importRows(ctx(req), body ?? {});
+  }
 
   /** One filtered, sorted page of deals with the chips' counts (CRM-34). */
   @Get()

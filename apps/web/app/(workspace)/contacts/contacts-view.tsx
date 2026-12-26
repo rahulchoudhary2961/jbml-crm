@@ -32,6 +32,7 @@ import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
+import { ImportCompanies } from './import-companies';
 import { ImportContacts } from './import-contacts';
 
 export interface Contact {
@@ -579,7 +580,7 @@ export function ContactsView() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
+          {can(access, tab === 'people' ? 'contact' : 'company', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
           {can(access, tab === 'people' ? 'contact' : 'company', 'export') && <ExportMenu onExport={exportList} disabled={total === 0} />}
           {can(access, 'company', 'add') && <Button onClick={() => setEditing({ type: 'company' })}>New company</Button>}
           {can(access, 'contact', 'add') && (
@@ -708,7 +709,7 @@ export function ContactsView() {
                   {tab === 'people' ? 'New contact' : 'New company'}
                 </Button>
               )}
-              {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import a sheet</Button>}
+              {can(access, tab === 'people' ? 'contact' : 'company', 'import') && <Button onClick={() => setImportOpen(true)}>Import a sheet</Button>}
             </span>
           }
         >
@@ -864,9 +865,8 @@ export function ContactsView() {
           }}
         />
       )}
-      {importOpen && (
-        <ImportContacts onClose={() => setImportOpen(false)} onAdded={changed} />
-      )}
+      {importOpen && tab === 'people' && <ImportContacts onClose={() => setImportOpen(false)} onAdded={changed} />}
+      {importOpen && tab !== 'people' && <ImportCompanies onClose={() => setImportOpen(false)} onAdded={changed} />}
     </div>
   );
 }

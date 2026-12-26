@@ -47,7 +47,7 @@ function cleanPhones(input: unknown): Point[] {
 }
 
 /** Checks the fields and fills the state from the GSTIN (CRM-08). */
-function clean(data: CompanyInput, partial: boolean): Record<string, unknown> {
+export function cleanCompany(data: CompanyInput, partial: boolean): Record<string, unknown> {
   const unknown = Object.keys(data ?? {}).filter((k) => !EDITABLE.includes(k));
   if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
   const out: Record<string, unknown> = {};
@@ -145,7 +145,7 @@ export class CompaniesService {
   async createCompany(tenantId: string, data: CompanyInput, userId?: string) {
     await requireCan(this.db, { tenantId, userId }, 'company', 'add');
     const { custom, ...rest } = data ?? {};
-    const fields = clean(rest, false);
+    const fields = cleanCompany(rest, false);
     fields.custom = JSON.stringify((await this.cf.clean({ tenantId, userId }, 'company', custom, { enforce: true })).custom);
     const keys = Object.keys(fields);
     const result = await this.db.query(
@@ -211,7 +211,7 @@ export class CompaniesService {
 
   async updateCompany(tenantId: string, companyId: string, data: CompanyInput, userId?: string) {
     const { custom, ...rest } = data ?? {};
-    const fields = clean(rest, true);
+    const fields = cleanCompany(rest, true);
     if (custom !== undefined) {
       const cur = (await this.db.query(`SELECT custom FROM companies WHERE id = $1`, [companyId], { tenantId })).rows[0];
       if (!cur) return null;
