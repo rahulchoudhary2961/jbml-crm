@@ -13,6 +13,7 @@ import { isAdmin, useMe } from '@/lib/session';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../../tasks/task-ui';
 import { BoxesEditor } from './boxes-editor';
+import { NamedLayouts, type NamedLayout } from './named-layouts';
 
 const control = 'h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring';
 const ENTITIES = Object.keys(FORM_ENTITY_LABEL) as RecordKind[];
@@ -44,6 +45,8 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
   const [pipelines, setPipelines] = useState<{ id: string; name: string }[]>([]);
   const [pipelineId, setPipelineId] = useState('');
   const [scope, setScope] = useState<'standard' | 'me'>('standard');
+  /** The layout for chosen people that is open in the editor, instead of the company's. */
+  const [named, setNamed] = useState<NamedLayout | null>(null);
   const [answer, setAnswer] = useState<LayoutAnswer | null>(null);
   const [custom, setCustom] = useState<CustomField[]>([]);
   const [work, setWork] = useState<Working | null>(null);
@@ -87,8 +90,8 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
   );
 
   const load = useCallback(() => {
-    const qs = `entity=${entity}${entity === 'deal' && pipelineId ? `&pipeline_id=${pipelineId}` : ''}&scope=${effectiveScope}`;
-    Promise.all([api<LayoutAnswer>(`/form-layouts?${qs}`), api<{ fields: CustomField[] }>(`/custom-fields?entity=${entity}${admin ? '&manage=1' : ''}`)])
+    const path = named ? `/form-layouts/named/${named.id}` : `/form-layouts?entity=${entity}${entity === 'deal' && pipelineId ? `&pipeline_id=${pipelineId}` : ''}&scope=${effectiveScope}`;
+    Promise.all([api<LayoutAnswer>(path), api<{ fields: CustomField[] }>(`/custom-fields?entity=${entity}${admin ? '&manage=1' : ''}`)])
       .then(([a, c]) => {
         setAnswer(a);
         setCustom(c.fields);
@@ -97,7 +100,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
         setError(null);
       })
       .catch(setError);
-  }, [entity, pipelineId, effectiveScope, admin, toWorking]);
+  }, [entity, pipelineId, effectiveScope, admin, toWorking, named]);
   useEffect(() => {
     // Loading the layout when the choices change is what this effect is for.
     if (me) load();
@@ -150,6 +153,13 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
   const save = async () => {
     setProblem('');
     try {
+      if (named) {
+        await api(`/form-layouts/named/${named.id}`, { method: 'PUT', body: { layout: work } });
+        setDirty(false);
+        setNotice(`The layout “${named.name}” is saved.`);
+        refreshFormLayouts();
+        return;
+      }
       const body = { entity, pipeline_id: entity === 'deal' && pipelineId ? pipelineId : undefined, layout: work };
       const a = await api<LayoutAnswer>(effectiveScope === 'me' ? '/form-layouts/me' : '/form-layouts/standard', { method: 'PUT', body });
       setAnswer(a);
@@ -213,6 +223,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                 onClick={async () => {
                   if ((dirty || boxesDirty) && !(await confirmAction('Discard the changes to this layout?'))) return;
                   setEntity(e);
+                  setNamed(null);
                   setPipelineId('');
                 }}
                 className={cn('-mb-px border-b-2 px-3 py-2 text-base', e === entity ? 'border-ink font-medium' : 'border-transparent text-ink-500 hover:text-ink')}
@@ -233,6 +244,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
                     onClick={async () => {
                       if ((dirty || boxesDirty) && !(await confirmAction('Discard the changes to this layout?'))) return;
                       setScope(s);
+                      setNamed(null);
                     }}
                     className={cn('h-8 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : '-ml-px rounded-r', scope === s ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
                   >
@@ -244,7 +256,16 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
             {entity === 'deal' && pipelines.length > 1 && (
               <label className="flex items-center gap-2 text-sm">
                 Pipeline
-                <select className={control} value={pipelineId} onChange={(e) => setPipelineId(e.target.value)}>
+                <select
+                  className={control}
+                  value={pipelineId}
+                  onChange={async (e) => {
+                    const next = e.target.value;
+                    if ((dirty || boxesDirty) && !(await confirmAction('Discard the changes to this layout?'))) return;
+                    setPipelineId(next);
+                    setNamed(null);
+                  }}
+                >
                   <option value="">Every pipeline</option>
                   {pipelines.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -261,6 +282,22 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
               </label>
             )}
           </div>
+
+          {admin && scope === 'standard' && (
+            <NamedLayouts
+              key={entity}
+              entity={entity}
+              pipelines={pipelines}
+              pipelineId={pipelineId}
+              openId={named?.id ?? null}
+              onOpen={async (l) => {
+                if ((dirty || boxesDirty) && !(await confirmAction('Discard the changes to this layout?'))) return;
+                setNamed(l);
+                setNotice('');
+              }}
+            />
+          )}
+          {named && <h2 className="text-lg font-semibold">Fields of “{named.name}”</h2>}
 
           {notice && (
             <p role="status" className="rounded-md border border-success-line bg-success-faint p-2 text-sm text-success-strong">
@@ -359,7 +396,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
           </section>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => void reset()}>{effectiveScope === 'me' ? 'Use the company layout' : 'Reset to the built-in layout'}</Button>
+            {!named && <Button onClick={() => void reset()}>{effectiveScope === 'me' ? 'Use the company layout' : 'Reset to the built-in layout'}</Button>}
             <span className="flex-1" />
             {answer.source === 'default' && !dirty && <span className="text-sm text-ink-500">Using the built-in layout.</span>}
             <Button variant="primary" disabled={!dirty || busy} onClick={() => void once(save)}>
@@ -367,7 +404,7 @@ export function LayoutsView({ initialEntity }: { initialEntity?: string } = {}) 
             </Button>
           </div>
 
-          <BoxesEditor key={`${entity}:${pipelineId}:${effectiveScope}`} entity={entity} pipelineId={entity === 'deal' ? pipelineId : ''} scope={effectiveScope} onDirty={setBoxesDirty} />
+          {!named && <BoxesEditor key={`${entity}:${pipelineId}:${effectiveScope}`} entity={entity} pipelineId={entity === 'deal' ? pipelineId : ''} scope={effectiveScope} onDirty={setBoxesDirty} />}
         </>
       )}
     </div>

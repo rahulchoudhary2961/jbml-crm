@@ -64,22 +64,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SECTIONS = 12;
 
 type Who = { tenantId: string; userId: string };
+/** What a person can switch between: 'standard', 'personal' or a named layout's id. */
+export type LayoutOption = { id: string; name: string };
 
 /**
  * Form layouts (ADM-13): sections, shown and hidden fields, and their order, for leads, deals, contacts, companies, quotes and invoices.
- * Which one applies: the person's own (when the company allows it), then the deal's pipeline, then the company's standard,
- * then the built-in arrangement.
+ * Which one applies: what the person switched to while it is still open to them, else a named layout given to them (203), else their own
+ * (when the company allows it), then the deal's pipeline, then the company's standard, then the built-in arrangement.
  */
 @Injectable()
 export class FormLayoutsService {
   constructor(private db: DatabaseService) {}
 
-  private entity(v: unknown): LayoutEntity {
+  entity(v: unknown): LayoutEntity {
     const kind = typeof v === 'string' ? kindOf(v as LayoutEntity) : '';
     if (!kind || !(Object.hasOwn(FORM_FIELDS, kind) || TYPE_ENTITY.test(kind))) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes, invoices or a record type');
     return v as LayoutEntity;
   }
-  private pipeline(entity: LayoutEntity, v: unknown): string | null {
+  pipeline(entity: LayoutEntity, v: unknown): string | null {
     if (v === undefined || v === null || v === '') return null;
     if (kindOf(entity) !== 'deal') throw new BadRequestException('Only deals have a layout per pipeline');
     if (typeof v !== 'string' || !UUID.test(v)) throw new BadRequestException('That pipeline does not exist');
@@ -142,16 +144,42 @@ export class FormLayoutsService {
     // The editor asks for one specific layout: the company's (this pipeline's, else the company-wide one) or the person's own.
     if (scope === 'standard') {
       const row = (pipelineId ? standard(pipelineId) : undefined) ?? standard(null);
-      return { layout: row?.layout ?? null, source: row ? (row.pipeline_id ? 'pipeline' : 'standard') : 'default', allow_personal: allow, fields: fieldsOf(entity) };
+      return { layout: row?.layout ?? null, source: row ? (row.pipeline_id ? 'pipeline' : 'standard') : 'default', allow_personal: allow, fields: fieldsOf(entity), options: [] as LayoutOption[], current: 'standard' };
     }
     if (scope === 'me') {
       const row = pipelineId ? (mine(pipelineId) ?? mine(null)) : mine(null);
-      return { layout: row?.layout ?? null, source: row ? 'personal' : 'default', allow_personal: allow, fields: fieldsOf(entity) };
+      return { layout: row?.layout ?? null, source: row ? 'personal' : 'default', allow_personal: allow, fields: fieldsOf(entity), options: [] as LayoutOption[], current: 'personal' };
     }
     const forPipeline = pipelineId ? standard(pipelineId) : undefined;
     const forCompany = standard(null);
-    const [row, source] = personal ? ([personal, 'personal'] as const) : forPipeline ? ([forPipeline, 'pipeline'] as const) : forCompany ? ([forCompany, 'standard'] as const) : ([undefined, 'default'] as const);
-    return { layout: row?.layout ?? null, source, allow_personal: allow, fields: fieldsOf(entity) };
+    // The layouts given to this person that fit the form, and what they switched to (203).
+    const named = entity.startsWith(BOXES) ? [] : ((await this.db.query(
+      `SELECT l.id, l.name, l.layout FROM crm_named_layouts l
+        WHERE l.entity = $1 AND (l.pipeline_id IS NULL OR l.pipeline_id = $2)
+          AND (l.for_everyone OR EXISTS (SELECT 1 FROM crm_named_layout_people p WHERE p.layout_id = l.id AND p.user_id = $3))
+        ORDER BY (l.pipeline_id IS NULL), l.name, l.id`,
+      [entity, pipelineId, ctx.userId], ctx)).rows as { id: string; name: string; layout: Layout | null }[]);
+    const options: LayoutOption[] = [{ id: 'standard', name: 'Standard layout' }, ...(personal ? [{ id: 'personal', name: 'My own layout' }] : []), ...named.map((l) => ({ id: l.id, name: l.name }))];
+    let current: string | undefined;
+    if (options.length > 1) {
+      // The choice made for this pipeline, else one made for every pipeline; one that is no longer open to them is passed over.
+      const made = (await this.db.query(`SELECT COALESCE(layout_id::text, choice) AS id FROM crm_layout_choices WHERE user_id = $1 AND entity = $2 AND (pipeline_id IS NULL OR pipeline_id = $3) ORDER BY pipeline_id IS NULL`, [ctx.userId, entity, pipelineId], ctx)).rows;
+      current = made.find((c) => options.some((o) => o.id === c.id))?.id;
+    }
+    current ??= named[0]?.id ?? (personal ? 'personal' : 'standard');
+    const chosen = named.find((l) => l.id === current);
+    if (chosen) return { layout: chosen.layout, source: 'named', allow_personal: allow, fields: fieldsOf(entity), options, current };
+    const [row, source] = personal && current === 'personal' ? ([personal, 'personal'] as const) : forPipeline ? ([forPipeline, 'pipeline'] as const) : forCompany ? ([forCompany, 'standard'] as const) : ([undefined, 'default'] as const);
+    return { layout: row?.layout ?? null, source, allow_personal: allow, fields: fieldsOf(entity), options, current };
+  }
+
+  /** Keeps what a person switched to. The caller has checked that it is open to them. */
+  async setChoice(ctx: Who, entity: LayoutEntity, pipelineId: string | null, choice: string) {
+    const kind = choice === 'standard' || choice === 'personal' ? choice : 'named';
+    await this.db.query(
+      `INSERT INTO crm_layout_choices (tenant_id, user_id, entity, pipeline_id, choice, layout_id) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (tenant_id, user_id, entity, COALESCE(pipeline_id, '00000000-0000-0000-0000-000000000000'::uuid)) DO UPDATE SET choice = EXCLUDED.choice, layout_id = EXCLUDED.layout_id, updated_at = now()`,
+      [ctx.tenantId, ctx.userId, entity, pipelineId, kind, kind === 'named' ? choice : null], ctx);
   }
 
   /** The company's layout for a kind of record, or for one deal pipeline. Owner and admins only (the controller checks). */
@@ -170,6 +198,8 @@ export class FormLayoutsService {
     if (!(await this.get(ctx, entity, pipelineId)).allow_personal) throw new ForbiddenException('Your company has switched off personal form layouts');
     const layout = await this.clean(ctx.tenantId, entity, body?.layout);
     await this.upsert(ctx, entity, pipelineId, ctx.userId, layout);
+    // What someone has just arranged is what they want to see, also when they were on another layout.
+    await this.setChoice(ctx, entity, pipelineId, 'personal');
     return this.get(ctx, entity, pipelineId);
   }
 
