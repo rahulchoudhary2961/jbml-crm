@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ACTIONS, ENTITIES, LEVELS, RIGHTS, STAGED, STAGE_ACTIONS, switchesOf, type Action, type Entity, type Level, type Staged, type Switch } from '../common/access.js';
+import { ACTIONS, ENTITIES, LEVELS, RIGHTS, STAGED, STAGE_ACTIONS, VIEW_OF, switchesOf, type Action, type Entity, type Level, type Staged, type Switch } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -76,7 +76,7 @@ export class AccessService {
         name: r.name as string,
         system_key: (r.system_key as string | null) ?? null,
         is_default: r.is_default as boolean,
-        rights: { ...(r.rights as Record<string, boolean>), own_layout: (r.rights as Record<string, boolean>).own_layout !== false },
+        rights: this.rightsNow(r.rights as Record<string, boolean>),
         // move: null when it follows "edit"; automation and observer: what holds now.
         switches: Object.fromEntries(ENTITIES.map((e) => [e, Object.fromEntries(switchesOf(e).map((a) => {
           const own = (perms.find((p) => p.role_id === r.id && p.entity === e && p.action === a)?.level ?? null) as Level | null;
@@ -105,6 +105,61 @@ export class AccessService {
       actions: ACTIONS,
       levels: LEVELS,
       rights: RIGHTS,
+    };
+  }
+
+  /** A role's rights as they hold: people arrange their own forms unless told not to, and whoever may change something may see it. */
+  private rightsNow(stored: Record<string, boolean>): Record<string, boolean> {
+    const views = Object.fromEntries(Object.entries(VIEW_OF).map(([view, edit]) => [view, stored[view] === true || stored[edit] === true]));
+    return { ...stored, own_layout: stored.own_layout !== false, ...views };
+  }
+
+  /**
+   * What one person of the company may do with all their roles added up (the "All employees" look of the roles page). The database answers
+   * as that person, with the same functions that guard their own requests, so it cannot differ from what they really get.
+   */
+  async effective(ctx: Who, userId: string) {
+    if (!UUID.test(String(userId))) throw new NotFoundException('Person not found');
+    const person = (await this.db.query(`SELECT id, COALESCE(full_name, email) AS name, role, status FROM tenant_members() WHERE id = $1`, [userId], ctx)).rows[0];
+    if (!person) throw new NotFoundException('Person not found');
+    const everything = person.role === 'owner' || person.role === 'admin';
+    const held = (await this.db.query(`SELECT r.id, r.name FROM crm_roles r JOIN crm_role_members m ON m.role_id = r.id WHERE m.user_id = $1 ORDER BY r.name`, [userId], ctx)).rows;
+    const roles = held.length ? held : (await this.db.query(`SELECT id, name FROM crm_roles WHERE is_default`, [], ctx)).rows;
+    const as: Who = { tenantId: ctx.tenantId, userId };
+    const pairs = ENTITIES.flatMap((e) => [...ACTIONS, ...switchesOf(e)].map((a) => [e, a] as const));
+    const base = (
+      await this.db.query(`SELECT e AS entity, a AS action, crm_base_level(e, a) AS level FROM unnest($1::text[], $2::text[]) AS x(e, a)`, [pairs.map((p) => p[0]), pairs.map((p) => p[1])], as)
+    ).rows;
+    const levels: Record<string, Record<string, Level>> = {};
+    for (const r of base) (levels[r.entity] ??= {})[r.action] = r.level as Level;
+    const rights = (await this.db.query(`SELECT r AS key, crm_right(r) AS ok FROM unnest($1::text[]) r`, [Object.keys(RIGHTS)], as)).rows;
+    const groups = async (fn: 'crm_deal_levels' | 'crm_item_levels', col: 'pipeline_id' | 'record_type_id', actions: string[]) =>
+      this.groupOverrides((await this.db.query(`SELECT a AS action, l.${col}, l.level FROM unnest($1::text[]) a CROSS JOIN LATERAL ${fn}(a) l`, [actions], as)).rows, col);
+    const pipelines = await groups('crm_deal_levels', 'pipeline_id', PIPELINE_ACTIONS);
+    const types = await groups('crm_item_levels', 'record_type_id', TYPE_ACTIONS);
+    // Only the stages where one of the roles differs; everywhere else the levels above hold.
+    const kinds = ['lead', 'deal', 'document'].flatMap((k) => STAGE_ACTIONS.map((a) => [k, a] as const));
+    const byStage = (await this.db.query(`SELECT a AS action, crm_stage_levels(k, a) AS levels FROM unnest($1::text[], $2::text[]) AS x(k, a)`, [kinds.map((k) => k[0]), kinds.map((k) => k[1])], as)).rows;
+    const known = await this.stages(this.dbClient(ctx));
+    const stages: Record<string, Record<string, Record<string, Level>>> = {};
+    for (const entity of STAGED) {
+      for (const s of known[entity]) {
+        for (const [i, r] of byStage.entries()) {
+          const level = (kinds[i][0] === entity || (kinds[i][0] === 'document' && (entity === 'quote' || entity === 'invoice'))) && (r.levels as Record<string, Level> | null)?.[s.key];
+          if (level) ((stages[entity] ??= {})[s.key] ??= {})[r.action as string] = level;
+        }
+      }
+    }
+    return {
+      person: { id: person.id as string, name: person.name as string, company_role: person.role as string, active: person.status === 'active' },
+      everything,
+      from_default: held.length === 0 && !everything,
+      roles: roles.map((r) => ({ id: r.id as string, name: r.name as string })),
+      levels,
+      rights: Object.fromEntries(rights.map((r) => [r.key as string, r.ok as boolean])),
+      pipelines,
+      types,
+      stages,
     };
   }
 
@@ -203,6 +258,23 @@ export class AccessService {
           if (role.system_key) throw new BadRequestException('The starting roles keep their names');
           await client.query(`UPDATE crm_roles SET name = $2, updated_at = now() WHERE id = $1`, [id, this.cleanName(body.name)]);
         }
+        // Before the levels: changing the general automation right clears the separate answers, which the levels below may then set again.
+        if (body?.rights !== undefined) {
+          const clean: Record<string, boolean> = {};
+          for (const [k, v] of cleanMap<unknown>(body.rights, 'Rights are not valid')) {
+            if (!(k in RIGHTS)) throw new BadRequestException(`Unknown right: ${k}`);
+            clean[k] = v === true;
+          }
+          const stored = (await client.query(`SELECT rights FROM crm_roles WHERE id = $1`, [id])).rows[0].rights as Record<string, boolean>;
+          // A right left out is off, except these, which must not change behind the back of a caller that does not name them.
+          for (const k of ['own_layout', 'automation', ...Object.keys(VIEW_OF)]) if (!(k in clean) && k in stored) clean[k] = stored[k];
+          // The general automation right answers for every kind of record that has no answer of its own. Changing it is meant for all of them.
+          if ((clean.automation === true) !== (stored.automation === true)) {
+            await client.query(`DELETE FROM crm_role_permissions WHERE role_id = $1 AND action = 'automation'`, [id]);
+            await client.query(`DELETE FROM crm_role_type_permissions WHERE role_id = $1 AND action = 'automation'`, [id]);
+          }
+          await client.query(`UPDATE crm_roles SET rights = $2::jsonb, updated_at = now() WHERE id = $1`, [id, JSON.stringify(clean)]);
+        }
         if (body?.permissions !== undefined) {
           for (const [entity, actions] of cleanMap<Record<string, unknown>>(body.permissions, 'Permissions are not valid')) {
             if (!(ENTITIES as readonly string[]).includes(entity)) throw new BadRequestException(`Unknown kind of record: ${entity}`);
@@ -291,22 +363,6 @@ export class AccessService {
             }
           }
           await client.query(`UPDATE crm_roles SET updated_at = now() WHERE id = $1`, [id]);
-        }
-        if (body?.rights !== undefined) {
-          const clean: Record<string, boolean> = {};
-          for (const [k, v] of cleanMap<unknown>(body.rights, 'Rights are not valid')) {
-            if (!(k in RIGHTS)) throw new BadRequestException(`Unknown right: ${k}`);
-            clean[k] = v === true;
-          }
-          const stored = (await client.query(`SELECT rights FROM crm_roles WHERE id = $1`, [id])).rows[0].rights as Record<string, boolean>;
-          // A right left out is off, except these two, which must not change behind the back of a caller that does not name them.
-          for (const k of ['own_layout', 'automation'] as const) if (!(k in clean) && k in stored) clean[k] = stored[k];
-          // The general automation right answers for every kind of record that has no answer of its own. Changing it is meant for all of them.
-          if ((clean.automation === true) !== (stored.automation === true)) {
-            await client.query(`DELETE FROM crm_role_permissions WHERE role_id = $1 AND action = 'automation'`, [id]);
-            await client.query(`DELETE FROM crm_role_type_permissions WHERE role_id = $1 AND action = 'automation'`, [id]);
-          }
-          await client.query(`UPDATE crm_roles SET rights = $2::jsonb, updated_at = now() WHERE id = $1`, [id, JSON.stringify(clean)]);
         }
       }, ctx)
       .catch((e) => {

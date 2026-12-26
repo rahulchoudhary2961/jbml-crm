@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { normalizePhone } from '../common/db-helpers.js';
+import { logOnClient, repeatPlace } from '../leads/repeat-scenario.js';
 import { LeadsService } from '../leads/leads.service.js';
 import { ContactsService } from '../contacts/contacts.service.js';
 import { DealsService } from '../deals/deals.service.js';
@@ -17,8 +18,10 @@ export type Routed = {
   deal_id: string | null;
   contact_id: string | null;
   owner_id: string | null;
-  /** What happened: a known record was found, a new one was made, or the sender is on the exceptions list. */
-  outcome: 'known_deal' | 'known_lead' | 'repeat_lead' | 'new_lead' | 'new_deal' | 'blocked' | 'none';
+  /** The company, when the enquiry went onto a company alone. */
+  company_id?: string | null;
+  /** What happened: a known record was found (known_client: only the contact or company, with no lead or deal), a new one was made, or the sender is on the exceptions list. */
+  outcome: 'known_deal' | 'known_lead' | 'known_client' | 'repeat_lead' | 'new_lead' | 'new_deal' | 'blocked' | 'none';
 };
 
 /** A customer's details, cleaned: a valid Indian phone number in +91 form, a lower-case email. */
@@ -33,6 +36,7 @@ export function cleanCustomer(c: Customer): { name: string | null; phone: string
  *     them (with leads) or a new deal for them (without leads);
  *  2. an open lead with the same phone or email: that lead;
  *  3. otherwise, unless the channel is blocked for this sender (the exceptions list): a new lead, or without leads a contact and a deal.
+ * While repeat leads are off, a company that works with leads may have chosen another way for 1 and 2 (leads/repeat-scenario.ts).
  * New records get their owner from the assignment rules. Everything runs company-wide: nobody is signed in behind a customer message.
  */
 @Injectable()
@@ -54,10 +58,18 @@ export class RecordRouter {
     const none: Routed = { lead_id: null, deal_id: null, contact_id: null, owner_id: null, outcome: 'none' };
     const phones = c.phone ? [c.phone] : [];
     const emails = c.email ? [c.email] : [];
-    const settings = (await this.db.query(`SELECT crm_mode, repeat_sales FROM crm_settings`, [], sys(tenantId))).rows[0] ?? {};
+    const settings = (await this.db.query(`SELECT crm_mode, repeat_sales, repeat_scenario FROM crm_settings`, [], sys(tenantId))).rows[0] ?? {};
     const simple = settings.crm_mode === 'simple';
 
-    if (phones.length || emails.length) {
+    if (!simple && settings.repeat_sales === false && settings.repeat_scenario !== 'open') {
+      const place = await repeatPlace(this.db, tenantId, { phones, emails }, settings.repeat_scenario);
+      if (place) {
+        const at = { ...none, contact_id: place.contact_id, owner_id: place.owner_id };
+        if (place.type === 'deal') return { ...at, deal_id: place.id, outcome: 'known_deal' };
+        if (place.type === 'lead') return { ...at, lead_id: place.id, outcome: 'known_lead' };
+        return { ...at, company_id: place.type === 'company' ? place.id : null, outcome: 'known_client' };
+      }
+    } else if (phones.length || emails.length) {
       const contact = (await this.db.query(
         `SELECT c.id, c.company_id, c.owner_id FROM contacts c
           WHERE c.tenant_id = $1 AND c.deleted_at IS NULL
@@ -122,6 +134,20 @@ export class RecordRouter {
     await this.rules.assignDeal(tenantId, deal.id, opts.source).catch((e) => this.log.warn(`Assignment rules: ${e instanceof Error ? e.message : e}`));
     const owner = (await this.db.query(`SELECT owner_id FROM deals WHERE id = $1`, [deal.id], sys(tenantId))).rows[0]?.owner_id ?? null;
     return { lead_id: null, deal_id: deal.id, contact_id: contactId, owner_id: owner, outcome: 'new_deal' };
+  }
+
+  /** A line in the timeline of the contact (or company) an enquiry went onto, when it has no lead or deal. */
+  async logOnClient(tenantId: string, r: Routed, kind: 'note' | 'email' | 'whatsapp' | 'call', body: string): Promise<void> {
+    if (r.outcome !== 'known_client') return;
+    if (r.company_id) await logOnClient(this.db, tenantId, { type: 'company', id: r.company_id }, kind, body);
+    else if (r.contact_id) await logOnClient(this.db, tenantId, { type: 'contact', id: r.contact_id }, kind, body);
+  }
+
+  /** Tells someone about an enquiry that went onto a contact or company. */
+  async tell(tenantId: string, person: string | null, title: string, r: Routed): Promise<void> {
+    if (!person) return;
+    const link = r.company_id ? `/contacts?company=${r.company_id}` : `/contacts?open=${r.contact_id}`;
+    await this.notifications.notify({ tenantId }, [person], { type: 'channel_incoming', title: title.slice(0, 200), link }).catch(() => undefined);
   }
 
   /** The person an incoming item goes to: the record's owner while still in the company, else the company owner. */

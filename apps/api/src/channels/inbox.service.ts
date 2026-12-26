@@ -79,7 +79,7 @@ export class InboxService {
         source: CHANNEL_LABEL[channel], blockable: !conv && BLOCKABLE.has(channel), fallbackName: c.name ?? c.email ?? c.phone ?? `${CHANNEL_LABEL[channel]} visitor`,
       });
       outcome = routed.outcome;
-      const owner = routed.lead_id || routed.deal_id ? await this.router.responsible(tenantId, routed.owner_id) : null;
+      const owner = routed.lead_id || routed.deal_id || routed.outcome === 'known_client' ? await this.router.responsible(tenantId, routed.owner_id) : null;
       if (!conv) {
         conv = (await this.db.query(
           `INSERT INTO conversations (tenant_id, channel, external_id, widget_id, visitor_token_hash, customer_name, customer_phone, customer_email, subject,
@@ -89,6 +89,8 @@ export class InboxService {
           [tenantId, channel, threadKey, extra.widgetId ?? null, extra.visitorTokenHash ?? null, c.name, c.phone, c.email, m.subject?.slice(0, 300) ?? null,
            routed.lead_id, routed.deal_id, routed.contact_id, owner, routed.outcome === 'blocked'], sys(tenantId))).rows[0];
         created = true;
+        // A thread is one line on the client; its later messages stay in the inbox.
+        await this.router.logOnClient(tenantId, routed, channel === 'email' ? 'email' : channel === 'whatsapp' ? 'whatsapp' : 'note', `${CHANNEL_LABEL[channel]} message: ${text.slice(0, 1000)}`);
       } else {
         conv = (await this.db.query(`UPDATE conversations SET lead_id = $2, deal_id = $3, contact_id = COALESCE($4, contact_id), assigned_to = COALESCE(assigned_to, $5) WHERE id = $1 RETURNING *`,
           [conv.id, routed.lead_id, routed.deal_id, routed.contact_id, owner], sys(tenantId))).rows[0];

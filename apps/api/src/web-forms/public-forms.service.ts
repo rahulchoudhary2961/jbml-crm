@@ -5,12 +5,16 @@ import { ContactsService } from '../contacts/contacts.service.js';
 import { CompaniesService } from '../contacts/companies.service.js';
 import { DealsService } from '../deals/deals.service.js';
 import { LeadsService } from '../leads/leads.service.js';
+import { repeatPlace, type RepeatPlace, type RepeatScenario } from '../leads/repeat-scenario.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { InvoicesService } from '../invoices/invoices.service.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { CAPTCHA_VERIFIER, type CaptchaVerifier } from './recaptcha.js';
 import { PublicFormsController as LegacyFormsController } from '../leads/lead-forms.controller.js';
+import { ItemsService } from '../record-types/items.service.js';
+import { mergeBody, mergeSubject, rupeeText } from '../email-templates/merge.js';
+import { PersonalLinksService, prefillOf, type Personal } from './personal-links.service.js';
 import { WebFormsService, UTM_NAMES } from './web-forms.service.js';
 import { rateLimit } from './rate-limit.js';
 import { CATALOG, cleanStandard, isEmptyAnswer, matchKeys, resolveKey, visibleKeys, type FieldEntity, type FormField, type ResolvedField, type Target } from './form-fields.js';
@@ -21,7 +25,7 @@ type Form = Record<string, any>;
 type Payload = Record<FieldEntity, Record<string, any>>;
 export type SubmitResult = {
   kind: string;
-  record_type: 'lead' | 'deal' | 'quote';
+  record_type: 'lead' | 'deal' | 'quote' | 'contact' | 'company' | 'item';
   record_id: string | null;
   contact_id?: string | null;
   company_id?: string | null;
@@ -50,7 +54,9 @@ export class PublicFormsService {
     private rules: AssignmentRulesService,
     private notifications: NotificationsService,
     private webForms: WebFormsService,
-    @Inject(CAPTCHA_VERIFIER) private captcha: CaptchaVerifier
+    @Inject(CAPTCHA_VERIFIER) private captcha: CaptchaVerifier,
+    private items: ItemsService,
+    private links: PersonalLinksService
   ) {
     this.cfs = new CustomFieldsService(db);
   }
@@ -69,7 +75,7 @@ export class PublicFormsService {
   }
 
   private async resolve(tenantId: string, form: Form): Promise<ResolvedField[]> {
-    const customs = await this.webForms.customs(tenantId);
+    const customs = await this.webForms.customs(tenantId, form.record_type_id);
     const out: ResolvedField[] = [];
     for (const f of (form.fields ?? []) as FormField[]) {
       // A field that became staff-only, or was deleted, drops out: the public never gets it.
@@ -79,15 +85,36 @@ export class PublicFormsService {
     return out;
   }
 
-  /** What the page needs to draw the form. */
-  async info(key: string) {
+  /** Closed by the company, or its record type was deleted and no other chosen yet. */
+  private assertOpen(form: Form) {
+    if (!form.is_active || (form.target === 'item' && !form.record_type_id)) throw new GoneException('This form is closed');
+  }
+
+  /** What the page needs to draw the form. With the secret of a personal link it also greets the client and fills in their name. */
+  async info(key: string, token?: unknown, ip = 'unknown') {
     const { tenantId, company, form } = await this.load(key);
-    if (!form.is_active) throw new GoneException('This form is closed');
+    this.assertOpen(form);
     const fields = await this.resolve(tenantId, form);
+    let personal: Personal | null = null;
+    if (token) {
+      rateLimit(`personal:${ip}`, 30);
+      if (!form.legacy) personal = await this.links.find(tenantId, form.id, token);
+    }
+    const names = personal?.names ?? {};
     return {
       company,
       form_name: form.name,
-      intro: form.intro,
+      title: form.title ? mergeSubject(form.title, names).text || null : null,
+      intro: form.intro ? mergeBody(form.intro, names).text || null : null,
+      personal: !!personal,
+      prefill: personal ? prefillOf(personal, fields.map((f) => f.key)) : {},
+      fail_message: form.fail_message,
+      redirect_delay: form.after_action === 'redirect' ? form.redirect_delay : 0,
+      analytics_id: form.analytics_id,
+      field_style: form.field_style,
+      shadow: form.shadow,
+      border_sides: form.border_sides,
+      page_color: form.page_color,
       thank_you: form.thank_you,
       button_text: form.button_text,
       language: form.language,
@@ -99,7 +126,7 @@ export class PublicFormsService {
       hidden_names: [...UTM_NAMES, ...(form.hidden_names ?? [])],
       recaptcha_site_key: this.siteKey(form),
       consent: form.consent_required && form.consent_text ? { text: form.consent_text, hash: consentHash(form.consent_text) } : null,
-      fields: fields.map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, multiple: f.multiple, default: f.default, hint: f.hint, show: f.show, options: f.options })),
+      fields: fields.map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, multiple: f.multiple, default: f.default, hint: f.hint, hint_on_focus: f.hint_on_focus === true, autocomplete: f.autocomplete, show: f.show, options: f.options })),
     };
   }
 
@@ -110,7 +137,7 @@ export class PublicFormsService {
   /** A submission. `values` are the answers by field key; the old four-field body (name, email, phone, message) still works. */
   async submit(key: string, body: Record<string, any>, ip = 'unknown'): Promise<SubmitResult | { received: true }> {
     const { tenantId, form } = await this.load(key);
-    if (!form.is_active) throw new GoneException('This form is closed');
+    this.assertOpen(form);
     // "website" is a hidden field people never see; bots fill it in.
     if (body?.website) return { received: true };
     rateLimit(`${ip}:${key}`);
@@ -127,7 +154,7 @@ export class PublicFormsService {
 
   // ---- Old forms: the four classic fields, through the original handler and public_form_submit exactly as before ----
 
-  private async legacy(_tenantId: string, form: Form, body: Record<string, any>, ip: string): Promise<{ received: true; after: SubmitResult['after'] }> {
+  private async legacy(tenantId: string, form: Form, body: Record<string, any>, ip: string): Promise<{ received: true; after: SubmitResult['after'] }> {
     const v = (body?.values ?? {}) as Record<string, any>;
     const first = (x: unknown) => String(Array.isArray(x) ? (x[0] ?? '') : (x ?? ''));
     const old = {
@@ -138,19 +165,55 @@ export class PublicFormsService {
       message: body?.message ?? first(v['lead.notes']),
       ...((body?.hidden && typeof body.hidden === 'object') ? body.hidden : {}),
     };
+    if (await this.legacyRepeat(tenantId, form, old)) return { received: true, after: this.after(form) };
     await new LegacyFormsController(this.db, this.rules, this.notifications).submit({ headers: {}, ip }, form.key, old);
     return { received: true, after: this.after(form) };
+  }
+
+  /**
+   * An old form while the company chose one of the two other ways to treat a known client (repeat-scenario.ts): the enquiry goes where that
+   * says. False when it is to become an ordinary new lead, or a new setting is not in play; then the original handler does it all, and
+   * for these cases it links the lead to nobody.
+   */
+  private async legacyRepeat(tenantId: string, form: Form, old: Record<string, any>): Promise<boolean> {
+    const s = await this.settings(tenantId);
+    if (s.crmMode !== 'classic' || s.repeatSales || s.scenario === 'open') return false;
+    const given = (k: string, max: number) => String(old[k] ?? '').trim().slice(0, max);
+    const [name, phone, email, message] = [given('name', 200), given('phone', 50), given('email', 254), given('message', 2000)];
+    const key = normalizePhone(phone);
+    // Anything the original handler would refuse, it refuses.
+    if (!name || (!phone && !email) || (phone && !key) || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return false;
+    const place = await repeatPlace(this.db, tenantId, { phones: key ? [key] : [], emails: email ? [email.toLowerCase()] : [] }, s.scenario);
+    if (!place) return false;
+    const answers = ([['lead.name', 'Name', name], ['lead.phones', 'Phone', phone], ['lead.emails', 'Email', email], ['lead.notes', 'Message', message]] as const).filter(([, , v]) => v).map(([k, label, value]) => ({ key: k, label, value }));
+    const hidden = Object.fromEntries(UTM_NAMES.map((n) => [n, given(n, 200)]).filter(([, v]) => v));
+    const c: Ctx = { tenantId, form, dup: 'settings', ...s, source: `Web form: ${form.name}`.slice(0, 200), customs: {} as Ctx['customs'], hidden, consent: null, answers, personal: null };
+    await this.keep(c, await this.addEnquiry(c, place, name));
+    return true;
+  }
+
+  private async settings(tenantId: string): Promise<{ crmMode: string; repeatSales: boolean; scenario: RepeatScenario }> {
+    const s = (await this.db.query(`SELECT crm_mode, repeat_sales, repeat_scenario FROM crm_settings`, [], Q(tenantId))).rows[0] ?? {};
+    return { crmMode: s.crm_mode ?? 'classic', repeatSales: s.repeat_sales ?? true, scenario: s.repeat_scenario ?? 'open' };
+  }
+
+  /** Counts the submission and keeps it, as it was sent. */
+  private async keep(c: Ctx, result: SubmitResult) {
+    await this.db.query(`UPDATE lead_forms SET submissions = submissions + 1 WHERE id = $1 AND tenant_id = $2`, [c.form.id, c.tenantId], Q(c.tenantId));
+    await this.db.query(
+      `INSERT INTO form_submissions (tenant_id, form_id, form_name, record_type, record_id, outcome, answers, hidden, consent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [c.tenantId, c.form.id, c.form.name, result.record_type, result.record_id, result.kind, JSON.stringify(c.answers), JSON.stringify(c.hidden), c.consent ? JSON.stringify(c.consent) : null], Q(c.tenantId));
   }
 
   // ---- New forms ----
 
   private async run(tenantId: string, form: Form, body: Record<string, any>): Promise<SubmitResult> {
-    const settings = (await this.db.query(`SELECT crm_mode, repeat_sales FROM crm_settings`, [], Q(tenantId))).rows[0] ?? {};
-    const crmMode: string = settings.crm_mode ?? 'classic';
-    const repeatSales: boolean = settings.repeat_sales ?? true;
+    const { crmMode, repeatSales, scenario } = await this.settings(tenantId);
     const dup: string = form.duplicate_mode;
     const fields = await this.resolve(tenantId, form);
-    const customs = await this.webForms.customs(tenantId);
+    const customs = await this.webForms.customs(tenantId, form.record_type_id);
+    // Sent from a personal link: the answers belong to that client, whatever name or number was typed.
+    const personal = body?.personal ? await this.links.find(tenantId, form.id, body.personal) : null;
 
     // What the visitor answered, with the form's defaults for anything not sent.
     const sent = (body?.values && typeof body.values === 'object' ? body.values : {}) as Record<string, unknown>;
@@ -159,7 +222,7 @@ export class PublicFormsService {
     // A field the rules hide is ignored whatever was sent.
     const shown = visibleKeys(fields, raw);
 
-    const payload: Payload = { lead: {}, contact: {}, company: {}, deal: {}, quote: {} };
+    const payload: Payload = { lead: {}, contact: {}, company: {}, deal: {}, quote: {}, item: {} };
     const customRaw: Partial<Record<FieldEntity, Record<string, unknown>>> = {};
     const answers: Answer[] = [];
     let pointsAsked = false;
@@ -190,11 +253,11 @@ export class PublicFormsService {
       payload[f.entity][f.code] = clean;
       answers.push({ key: f.key, label: f.label, value: this.show(f, clean) });
     }
-    if (pointsAsked && !pointsGiven) throw new BadRequestException('Please give a mobile number or an email so we can reply.');
+    if (pointsAsked && !pointsGiven && !personal) throw new BadRequestException('Please give a mobile number or an email so we can reply.');
     // Custom answers are checked by the company's own rules; a staff-only field is refused here whatever the page sent.
     for (const e of Object.keys(customRaw) as FieldEntity[]) {
       try {
-        payload[e].custom = (await this.cf().clean({ tenantId }, e, customRaw[e], {})).custom;
+        payload[e].custom = (await this.cf().clean({ tenantId }, e === 'item' ? `type:${form.record_type_id}` : e, customRaw[e], {})).custom;
       } catch (err) {
         if ((err as { status?: number }).status === 403) throw new BadRequestException('One of the answers is not accepted by this form');
         throw err;
@@ -220,13 +283,17 @@ export class PublicFormsService {
 
     const source = `Web form: ${form.name}`.slice(0, 200);
     const target: Target = form.target === 'lead' && crmMode === 'simple' ? 'deal' : form.target;
-    const ctx: Ctx = { tenantId, form, dup, repeatSales, source, customs, hidden, consent, answers, crmMode };
-    const result = target === 'lead' ? await this.forLead(ctx, payload) : target === 'deal' ? await this.forDeal(ctx, form.target === 'lead' ? this.leadAsDeal(payload) : payload) : await this.forQuote(ctx, payload);
+    const ctx: Ctx = { tenantId, form, dup, repeatSales, scenario, source, customs, hidden, consent, answers, crmMode, personal };
+    const asDeal = form.target === 'lead' ? this.leadAsDeal(payload) : payload;
+    const result =
+      personal?.deal && (target === 'lead' || target === 'deal') ? await this.ontoDeal(ctx, asDeal, personal.deal)
+      : target === 'lead' ? await this.forLead(ctx, payload)
+      : target === 'deal' ? await this.forDeal(ctx, asDeal)
+      : target === 'client' ? await this.forClient(ctx, payload)
+      : target === 'item' ? await this.forItem(ctx, payload)
+      : await this.forQuote(ctx, payload);
 
-    await this.db.query(`UPDATE lead_forms SET submissions = submissions + 1 WHERE id = $1 AND tenant_id = $2`, [form.id, tenantId], Q(tenantId));
-    await this.db.query(
-      `INSERT INTO form_submissions (tenant_id, form_id, form_name, record_type, record_id, outcome, answers, hidden, consent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [tenantId, form.id, form.name, result.record_type, result.record_id, result.kind, JSON.stringify(answers), JSON.stringify(hidden), consent ? JSON.stringify(consent) : null], Q(tenantId));
+    await this.keep(ctx, result);
     return { ...result, after: this.after(form) };
   }
 
@@ -251,7 +318,7 @@ export class PublicFormsService {
     for (const k of ['first_name', 'last_name', 'salutation', 'title', 'phones', 'emails']) if (L[k] !== undefined) contact[k] = L[k];
     if (L.name && !contact.first_name) Object.assign(contact, splitName(L.name));
     if (L.address) contact.billing_address = L.address;
-    return { lead: {}, contact, company: {}, deal: L.notes ? { description: L.notes } : {}, quote: {} };
+    return { lead: {}, contact, company: {}, deal: L.notes ? { description: L.notes } : {}, quote: {}, item: {} };
   }
 
   // ---- Owners ----
@@ -301,11 +368,11 @@ export class PublicFormsService {
         ORDER BY l.updated_at DESC, l.id LIMIT 1`, [tenantId, m.phones, m.emails], Q(tenantId));
     return r.rows[0]?.id ?? null;
   }
-  private async openDeal(tenantId: string, contactId: string | null, companyId: string | null): Promise<{ id: string; owner_id: string | null } | null> {
+  private async openDeal(tenantId: string, contactId: string | null, companyId: string | null, newest = false): Promise<{ id: string; owner_id: string | null } | null> {
     if (!contactId && !companyId) return null;
     const r = await this.db.query(
       `SELECT d.id, d.owner_id FROM deals d WHERE d.tenant_id = $1 AND d.deleted_at IS NULL AND d.status = 'open'
-          AND (d.contact_id = $2 OR ($3::uuid IS NOT NULL AND d.company_id = $3)) ORDER BY d.updated_at DESC, d.id LIMIT 1`, [tenantId, contactId, companyId], Q(tenantId));
+          AND (d.contact_id = $2 OR ($3::uuid IS NOT NULL AND d.company_id = $3)) ORDER BY ${newest ? 'd.created_at' : 'd.updated_at'} DESC, d.id LIMIT 1`, [tenantId, contactId, companyId], Q(tenantId));
     return r.rows[0] ?? null;
   }
   private async openLead(tenantId: string, contactId: string | null, companyId: string | null): Promise<{ id: string; owner_id: string | null } | null> {
@@ -329,6 +396,8 @@ export class PublicFormsService {
     const changes: string[] = [];
     const put = (col: string, v: unknown) => sets.push(`${col} = $${vals.push(v)}`);
     const label = (code: string) => CATALOG[entity][code]?.label ?? code;
+    const money = (code: string) => CATALOG[entity][code]?.type === 'money';
+    const read = (code: string, v: unknown) => (money(code) ? rupeeText(v) : String(v).slice(0, 80));
     for (const [code, v] of Object.entries(data)) {
       if (code === 'custom' || code === 'name' && entity === 'contact') continue;
       if (code === 'phones' || code === 'emails') {
@@ -344,10 +413,14 @@ export class PublicFormsService {
         continue;
       }
       if (!(code in row)) continue;
-      if (how === 'merge' && !empty(row[code])) continue;
+      // An amount of nothing is an empty one.
+      const none = empty(row[code]) || (money(code) && Number(row[code]) === 0);
+      if (how === 'merge' && !none) continue;
       if (String(row[code] ?? '') === String(v)) continue;
       put(code, v);
-      changes.push(`${label(code)}: ${empty(row[code]) ? 'empty' : String(row[code]).slice(0, 80)} → ${String(v).slice(0, 80)}`);
+      // An amount someone gives stays, instead of following the product lines.
+      if (table === 'deals' && code === 'value') put('value_manual', true);
+      changes.push(`${label(code)}: ${none ? 'empty' : read(code, row[code])} → ${read(code, v)}`);
       if (code === 'gstin' && table !== 'deals') {
         const st = String(v).slice(0, 2);
         if (!row.state_code || how === 'replace') put('state_code', st);
@@ -375,21 +448,26 @@ export class PublicFormsService {
   private text(c: Ctx, outcome: string, changes?: string[]) {
     return submissionText({ formName: c.form.name, outcome, answers: c.answers, hidden: c.hidden, consent: c.consent, at: new Date(), changes });
   }
-  private async logOn(c: Ctx, type: 'lead' | 'deal' | 'contact' | 'company' | 'quote', id: string, outcome: string, changes?: string[]) {
+  private async logOn(c: Ctx, type: SubmitResult['record_type'], id: string, outcome: string, changes?: string[]) {
     const body = this.text(c, outcome, changes);
     if (type === 'lead') await this.db.query(`INSERT INTO lead_activities (tenant_id, lead_id, activity_type, new_value, body) VALUES ($1, $2, 'enquiry', $3, $4)`, [c.tenantId, id, c.source, body], Q(c.tenantId));
     else if (type === 'deal') await this.db.query(`INSERT INTO deal_activities (tenant_id, deal_id, activity_type, new_value, body) VALUES ($1, $2, 'enquiry', $3, $4)`, [c.tenantId, id, c.source, body], Q(c.tenantId));
     else {
-      const col = { contact: 'contact_id', company: 'company_id', quote: 'invoice_id' }[type];
+      const col = { contact: 'contact_id', company: 'company_id', quote: 'invoice_id', item: 'item_id' }[type];
       await this.db.query(`INSERT INTO crm_history (tenant_id, ${col}, kind, body) VALUES ($1, $2, 'note', $3)`, [c.tenantId, id, body], Q(c.tenantId));
     }
   }
 
+  /** The record's owner while still in the company, else the company's owner. */
+  private async answerable(tenantId: string, owner: string | null): Promise<string | undefined> {
+    return (await this.db.query(
+      `SELECT id FROM tenant_members() WHERE status = 'active' AND ($1::uuid IS NULL OR id = $1) ORDER BY ($1::uuid IS NOT NULL) DESC, (role = 'owner') DESC, id LIMIT 1`, [owner], Q(tenantId))).rows[0]?.id
+      ?? (await this.db.query(`SELECT id FROM tenant_members() WHERE status = 'active' ORDER BY (role = 'owner') DESC, id LIMIT 1`, [], Q(tenantId))).rows[0]?.id;
+  }
+
   /** An incoming enquiry item for the owner, as a repeat enquiry on an open deal or lead makes. */
   private async incoming(c: Ctx, type: 'deal' | 'lead', id: string, owner: string | null, who: string) {
-    const resp = (await this.db.query(
-      `SELECT id FROM tenant_members() WHERE status = 'active' AND ($1::uuid IS NULL OR id = $1) ORDER BY ($1::uuid IS NOT NULL) DESC, (role = 'owner') DESC, id LIMIT 1`, [owner], Q(c.tenantId))).rows[0]?.id
-      ?? (await this.db.query(`SELECT id FROM tenant_members() WHERE status = 'active' ORDER BY (role = 'owner') DESC, id LIMIT 1`, [], Q(c.tenantId))).rows[0]?.id;
+    const resp = await this.answerable(c.tenantId, owner);
     if (!resp) return null;
     await this.db.query(
       `INSERT INTO crm_activities (tenant_id, ${type}_id, kind, incoming_kind, subject, description, responsible_id) VALUES ($1, $2, 'incoming', 'enquiry', $3, $4, $5)`,
@@ -401,6 +479,16 @@ export class PublicFormsService {
   private who(p: Payload) {
     const n = p.lead.name ?? p.contact.name ?? [p.lead.first_name ?? p.contact.first_name, p.lead.last_name ?? p.contact.last_name].filter(Boolean).join(' ') ?? p.company.name;
     return String(n || p.company.name || 'a visitor').slice(0, 100);
+  }
+
+  /** An enquiry that goes onto a record already there: into its timeline, with an incoming item on a lead or deal, and its owner is told. */
+  private async addEnquiry(c: Ctx, place: RepeatPlace, who: string): Promise<SubmitResult> {
+    const { type, id } = place;
+    const link = { deal: `/deals/${id}`, lead: `/leads?open=${id}`, contact: `/contacts?open=${id}`, company: `/contacts?company=${id}` }[type];
+    const owner = type === 'deal' || type === 'lead' ? await this.incoming(c, type, id, place.owner_id, who) : await this.answerable(c.tenantId, place.owner_id);
+    await this.logOn(c, type, id, type === 'deal' ? 'added to this open deal as an enquiry' : `added to this ${type} as an enquiry`);
+    await this.notifyOwner(c, owner ?? place.owner_id, `${type}_enquiry`, `New enquiry from ${who} on your ${type}`, link);
+    return { kind: `${type}_enquiry`, record_type: type, record_id: id, ...(place.contact_id ? { contact_id: place.contact_id } : {}), after: { action: '', message: null, redirect_url: null } };
   }
 
   // ---- Leads ----
@@ -420,26 +508,20 @@ export class PublicFormsService {
     }
     let contactId: string | null = null;
     let companyId: string | null = null;
-    if (c.dup === 'settings' || c.dup === 'open_deal') {
-      const known = await this.findContact(c.tenantId, L.phones ?? [], L.emails ?? []);
-      const repeat = c.dup === 'open_deal' ? false : c.repeatSales;
+    // Repeat leads are off and the company chose one of the two other ways to treat a known client (CRM-30).
+    if (!c.personal && c.dup === 'settings' && !c.repeatSales && c.scenario !== 'open') {
+      const place = await repeatPlace(this.db, c.tenantId, matchKeys(L.phones ?? [], L.emails ?? []), c.scenario);
+      if (place) return this.addEnquiry(c, place, who);
+    } else if (c.dup === 'settings' || c.dup === 'open_deal' || c.personal) {
+      const known = c.personal ? { id: c.personal.contactId, company_id: c.personal.companyId } : await this.findContact(c.tenantId, L.phones ?? [], L.emails ?? []);
+      const repeat = c.dup === 'open_deal' ? false : c.dup === 'settings' ? c.repeatSales : true;
       if (known) {
         companyId = known.company_id;
         if (!repeat) {
           const d = await this.openDeal(c.tenantId, known.id, companyId);
-          if (d) {
-            const owner = await this.incoming(c, 'deal', d.id, d.owner_id, who);
-            await this.logOn(c, 'deal', d.id, 'added to this open deal as an enquiry');
-            await this.notifyOwner(c, owner ?? d.owner_id, 'deal_enquiry', `New enquiry from ${who} on your deal`, `/deals/${d.id}`);
-            return { ...done('deal_enquiry', d.id), record_type: 'deal', contact_id: known.id };
-          }
+          if (d) return this.addEnquiry(c, { type: 'deal', id: d.id, owner_id: d.owner_id, contact_id: known.id, company_id: null }, who);
           const l = await this.openLead(c.tenantId, known.id, companyId);
-          if (l) {
-            const owner = await this.incoming(c, 'lead', l.id, l.owner_id, who);
-            await this.logOn(c, 'lead', l.id, 'added to this open lead as an enquiry');
-            await this.notifyOwner(c, owner ?? l.owner_id, 'lead_enquiry', `New enquiry from ${who} on your lead`, `/leads?open=${l.id}`);
-            return done('lead_enquiry', l.id, { contact_id: known.id });
-          }
+          if (l) return this.addEnquiry(c, { type: 'lead', id: l.id, owner_id: l.owner_id, contact_id: known.id, company_id: null }, who);
         } else contactId = known.id;
       }
     }
@@ -474,17 +556,18 @@ export class PublicFormsService {
     const C = { ...p.contact };
     if (C.name) { Object.assign(C, C.first_name ? {} : splitName(C.name)); delete C.name; }
     const K = p.company;
-    const out = { contactId: null as string | null, companyId: null as string | null, known: false, touched: [] as { type: 'contact' | 'company'; id: string; changes: string[]; outcome: string }[] };
+    const out = { contactId: null as string | null, companyId: null as string | null, known: false, knownCompany: false, touched: [] as { type: 'contact' | 'company'; id: string; changes: string[]; outcome: string }[] };
     const how = c.dup === 'merge' || c.dup === 'replace' ? c.dup : null;
     const hasPoints = !!(C.phones?.length || C.emails?.length);
     if (!C.first_name && (C.last_name || hasPoints) && K.name) C.first_name = K.name.slice(0, 100);
-    const found = c.dup === 'allow' ? null : await this.findContact(c.tenantId, C.phones ?? [], C.emails ?? []);
+    const found = c.personal ? { id: c.personal.contactId, company_id: c.personal.companyId } : c.dup === 'allow' ? null : await this.findContact(c.tenantId, C.phones ?? [], C.emails ?? []);
     // A company is matched by its GSTIN, else it is the matched person's company.
     let companyId: string | null = null;
     if (c.dup !== 'allow' && K.gstin) {
       companyId = (await this.db.query(`SELECT id FROM companies WHERE tenant_id = $1 AND deleted_at IS NULL AND gstin = $2 ORDER BY updated_at DESC LIMIT 1`, [c.tenantId, K.gstin], Q(c.tenantId))).rows[0]?.id ?? null;
     }
-    if (!companyId && found?.company_id && c.dup !== 'allow') companyId = found.company_id;
+    if (!companyId && found?.company_id) companyId = found.company_id;
+    out.knownCompany = !!companyId;
     const hasCompanyData = Object.keys(K).length > 0;
     if (companyId) {
       if (how && hasCompanyData) out.touched.push({ type: 'company', id: companyId, changes: await this.patch(c.tenantId, 'companies', companyId, 'company', K, how), outcome: how === 'merge' ? 'merged into this company (empty fields filled)' : 'replaced fields on this company' });
@@ -515,12 +598,84 @@ export class PublicFormsService {
     for (const t of cl.touched) if (t.type !== skipType) await this.logOn(c, t.type, t.id, t.outcome, t.changes);
   }
 
+  /** The person or the queue's next one, for a client made here; one the CRM knew keeps its owner. */
+  private async giveClient(c: Ctx, cl: Awaited<ReturnType<PublicFormsService['client']>>, owner: string | null) {
+    for (const [table, id, known] of [['contacts', cl.contactId, cl.known], ['companies', cl.companyId, cl.knownCompany]] as const) {
+      if (owner && id && !known) await this.db.query(`UPDATE ${table} SET owner_id = $3 WHERE id = $1 AND tenant_id = $2`, [id, c.tenantId, owner], Q(c.tenantId));
+    }
+  }
+
+  // ---- Only the client ----
+
+  /** The contact, the company or both, and nothing else. Someone the CRM knows gets the answers on their timeline whatever the duplicate setting. */
+  private async forClient(c: Ctx, p: Payload): Promise<SubmitResult> {
+    const who = this.who(p);
+    const cl = await this.client(c, p);
+    const type = cl.contactId ? 'contact' : 'company';
+    const id = cl.contactId ?? cl.companyId;
+    if (!id) throw new BadRequestException('Please give your name so we know who to reply to.');
+    const known = cl.contactId ? cl.known : cl.knownCompany;
+    const picked = known ? null : await this.pickOwner(c.tenantId, c.form);
+    await this.giveClient(c, cl, picked);
+    await this.logClient(c, cl);
+    if (!cl.touched.some((t) => t.type === type)) await this.logOn(c, type, id, `added to this ${type}`);
+    if (c.personal?.deal) await this.logOn(c, 'deal', c.personal.deal.id, 'answered from the personal link of this deal');
+    const owner = picked ?? (await this.db.query(`SELECT owner_id FROM ${type === 'contact' ? 'contacts' : 'companies'} WHERE id = $1 AND tenant_id = $2`, [id, c.tenantId], Q(c.tenantId))).rows[0]?.owner_id ?? null;
+    await this.notifyOwner(c, owner, `${type}_enquiry`, known ? `${who} sent the form “${c.form.name}”` : `New ${type} for you: ${who} (form “${c.form.name}”)`, type === 'contact' ? `/contacts?open=${id}` : `/contacts?company=${id}`);
+    const kind = known ? `${type}_${c.dup === 'merge' ? 'merged' : c.dup === 'replace' ? 'replaced' : 'enquiry'}` : type;
+    return { kind, record_type: type, record_id: id, contact_id: cl.contactId, company_id: cl.companyId, owner_id: owner, after: { action: '', message: null, redirect_url: null } };
+  }
+
+  // ---- An item of one of the company's own record types ----
+
+  /** Always a new item, linked to its client when the form asks for one. */
+  private async forItem(c: Ctx, p: Payload): Promise<SubmitResult> {
+    const who = this.who(p);
+    const asked = c.personal || Object.keys(p.contact).length > 0 || Object.keys(p.company).length > 0;
+    const cl = asked ? await this.client(c, p) : null;
+    const type = (await this.db.query(`SELECT name, link_contacts, link_companies, link_deals FROM crm_record_types WHERE id = $1`, [c.form.record_type_id], Q(c.tenantId))).rows[0];
+    if (!type) throw new GoneException('This form is closed');
+    const owner = await this.pickOwner(c.tenantId, c.form);
+    const links = [
+      cl?.contactId && type.link_contacts ? { kind: 'contact', id: cl.contactId } : null,
+      cl?.companyId && type.link_companies ? { kind: 'company', id: cl.companyId } : null,
+      c.personal?.deal && type.link_deals ? { kind: 'deal', id: c.personal.deal.id } : null,
+    ].filter(Boolean);
+    const data: Record<string, any> = { title: p.item.title ?? `${c.form.name}: ${who}`.slice(0, 200), owner_id: owner, links, ...(p.item.custom ? { custom: p.item.custom } : {}), ...(p.item.amount !== undefined ? { amount_in_paise: p.item.amount } : {}) };
+    this.hiddenIntoCustom(c, 'item', data);
+    const item = await this.items.create({ tenantId: c.tenantId }, c.form.record_type_id, data);
+    await this.logOn(c, 'item', item.id, 'created this item');
+    if (cl) {
+      await this.giveClient(c, cl, owner);
+      await this.logClient(c, cl);
+    }
+    await this.notifyOwner(c, owner, 'item_assigned', `New item for you in ${type.name}: ${data.title} (form “${c.form.name}”)`, `/records/item/${item.id}`);
+    return { kind: 'item', record_type: 'item', record_id: item.id, contact_id: cl?.contactId ?? null, company_id: cl?.companyId ?? null, owner_id: owner, after: { action: '', message: null, redirect_url: null } };
+  }
+
   // ---- Deals ----
+
+  /** The answers go onto a deal already there: its fields by the form's duplicate setting (only empty ones unless it says replace), and the whole submission on its timeline. */
+  private async ontoDeal(c: Ctx, p: Payload, deal: { id: string; owner_id: string | null }, client?: Awaited<ReturnType<PublicFormsService['client']>>): Promise<SubmitResult> {
+    const cl = client ?? (await this.client(c, p));
+    const who = this.who(p);
+    const changes = await this.patch(c.tenantId, 'deals', deal.id, 'deal', p.deal, c.dup === 'replace' ? 'replace' : 'merge');
+    const owner = await this.incoming(c, 'deal', deal.id, deal.owner_id, who);
+    await this.logOn(c, 'deal', deal.id, c.personal ? 'answered from a personal link, saved on this deal' : 'added to this active deal', changes);
+    await this.notifyOwner(c, owner ?? deal.owner_id, 'deal_enquiry', `New answer from ${who} on your deal (form “${c.form.name}”)`, `/deals/${deal.id}`);
+    await this.logClient(c, cl);
+    return { kind: 'deal_enquiry', record_type: 'deal', record_id: deal.id, contact_id: cl.contactId, company_id: cl.companyId, after: { action: '', message: null, redirect_url: null } };
+  }
 
   private async forDeal(c: Ctx, p: Payload): Promise<SubmitResult> {
     const who = this.who(p);
     const cl = await this.client(c, p);
     if (!cl.contactId && !cl.companyId) throw new BadRequestException('Please give your name so we know who to reply to.');
+    // "Use an active deal, don't create a new one": a choice next to replace and merge. The deal made last takes the answers.
+    if (c.form.use_active_deal && (c.dup === 'replace' || c.dup === 'merge') && (cl.known || cl.knownCompany)) {
+      const d = await this.openDeal(c.tenantId, cl.known ? cl.contactId : null, cl.knownCompany ? cl.companyId : null, true);
+      if (d) return this.ontoDeal(c, p, d, cl);
+    }
     const repeat = c.dup === 'open_deal' ? false : c.repeatSales;
     if (cl.known && !repeat && (c.dup === 'settings' || c.dup === 'open_deal')) {
       const d = await this.openDeal(c.tenantId, cl.contactId, cl.companyId);
@@ -533,7 +688,7 @@ export class PublicFormsService {
       }
     }
     const pipe = (await this.db.query(
-      `SELECT p.id AS pipeline_id, s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id = p.id WHERE p.tenant_id = $1 ORDER BY p.is_default DESC, p.created_at, s.position LIMIT 1`, [c.tenantId], Q(c.tenantId))).rows[0];
+      `SELECT p.id AS pipeline_id, s.id AS stage_id FROM pipelines p JOIN pipeline_stages s ON s.pipeline_id = p.id WHERE p.tenant_id = $1 ORDER BY (p.id = $2) DESC NULLS LAST, p.is_default DESC, p.created_at, s.position LIMIT 1`, [c.tenantId, c.form.pipeline_id ?? null], Q(c.tenantId))).rows[0];
     if (!pipe) throw new BadRequestException('This form cannot take enquiries yet. Please contact the company another way.');
     const owner = await this.pickOwner(c.tenantId, c.form);
     const D = p.deal;
@@ -557,7 +712,7 @@ export class PublicFormsService {
     const cl = await this.client(c, p);
     if (!cl.contactId && !cl.companyId) throw new BadRequestException('Please give your name or your company name so we can prepare the quote.');
     const owner = await this.pickOwner(c.tenantId, c.form);
-    const open = c.dup === 'open_deal' ? await this.openDeal(c.tenantId, cl.contactId, cl.companyId) : null;
+    const open = c.personal?.deal ?? (c.dup === 'open_deal' ? await this.openDeal(c.tenantId, cl.contactId, cl.companyId) : null);
     const Qd = p.quote;
     const data: Record<string, any> = { ...Qd, invoice_type: 'quote', contact_id: cl.contactId ?? undefined, company_id: cl.companyId ?? undefined, deal_id: open?.id, from_deal: false, ...(owner ? { owner_id: owner } : {}) };
     this.hiddenIntoCustom(c, 'quote', data);
@@ -570,6 +725,6 @@ export class PublicFormsService {
 }
 
 type Ctx = {
-  tenantId: string; form: Form; dup: string; repeatSales: boolean; source: string; crmMode: string;
-  customs: Awaited<ReturnType<WebFormsService['customs']>>; hidden: Record<string, string>; consent: ConsentRecord | null; answers: Answer[];
+  tenantId: string; form: Form; dup: string; repeatSales: boolean; scenario: RepeatScenario; source: string; crmMode: string;
+  customs: Awaited<ReturnType<WebFormsService['customs']>>; hidden: Record<string, string>; consent: ConsentRecord | null; answers: Answer[]; personal: Personal | null;
 };

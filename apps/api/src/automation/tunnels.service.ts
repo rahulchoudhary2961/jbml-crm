@@ -25,10 +25,10 @@ export class TunnelsService {
            FROM pipelines p LEFT JOIN pipeline_stages s ON s.pipeline_id = p.id GROUP BY p.id ORDER BY p.is_default DESC, p.name`, [], ctx),
       this.db.query(`SELECT id, pipeline_id, stage, name, settings, conditions, enabled FROM automation_rules WHERE entity = 'deal' AND kind = 'rule' AND type = 'tunnel' ORDER BY position, created_at`, [], ctx),
     ]);
-    type Stage = { key: string; name: string };
+    type Stage = { key: string; name: string; final?: boolean };
     const all = pipelines.rows as { id: string; name: string; is_default: boolean; won_name: string; lost_name: string; lost_stages: Stage[]; stages: Stage[] }[];
     // The final stages under their own names, a pipeline's further lost ones too (180).
-    const finals = (p: (typeof all)[number]): Stage[] => [{ key: 'won', name: p.won_name }, { key: 'lost', name: p.lost_name }, ...p.lost_stages];
+    const finals = (p: (typeof all)[number]): Stage[] => [{ key: 'won', name: p.won_name }, { key: 'lost', name: p.lost_name }, ...p.lost_stages].map((s) => ({ ...s, final: true }));
     return {
       pipelines: all.map((p) => ({ id: p.id, name: p.name, is_default: p.is_default, stages: [...p.stages, ...finals(p)] })),
       tunnels: (rules.rows as Row[]).map((r) => {

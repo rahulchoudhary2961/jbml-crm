@@ -25,6 +25,7 @@ import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView, type ViewLayout } from '@/components/crm/SavedViews';
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
 import { useOnce } from '@/lib/use-once';
+import { RestoreName } from '@/components/crm/RestoreName';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
 import { HoverCard } from '@/components/crm/HoverCard';
@@ -1150,6 +1151,7 @@ function PipelineEditor({ pipeline, pipelines, mayArrange, onClose, onSaved }: {
               <li key={s.id ?? `new-${i}`} className="flex flex-col gap-2 rounded-md border border-line p-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <input aria-label="Stage name" className={cn(fieldBase, 'w-48')} value={s.name ?? ''} onChange={(e) => update(i, { name: e.target.value })} />
+                  <RestoreName name={s.name ?? ''} original={s.default_name} onRestore={(name) => update(i, { name })} />
                   <label className="flex items-center gap-1 text-sm">
                     Win %
                     <input aria-label="Win probability" type="number" min={0} max={100} className={cn(fieldBase, 'w-20')} value={s.win_probability ?? ''} onChange={(e) => update(i, { win_probability: e.target.value === '' ? null : Number(e.target.value) })} />

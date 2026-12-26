@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, confirmAction } from '@/components/ui';
+import { RestoreName } from '@/components/crm/RestoreName';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { LIST_INFO, setCrmLists, type CrmLists, type ListKey } from '@/lib/crm-lists';
@@ -16,6 +17,7 @@ interface Row {
   key: string;
   name: string;
   is_system: boolean;
+  default_name?: string | null;
   in_use: number;
 }
 
@@ -40,7 +42,7 @@ export function ListsView() {
   const [filter, setFilter] = useState('');
   const [busy, once] = useOnce();
 
-  const toRows = (d: CrmLists, key: ListKey): Row[] => d.lists[key].items.map((i) => ({ id: i.id, key: i.id, name: i.name, is_system: i.is_system, in_use: i.in_use }));
+  const toRows = (d: CrmLists, key: ListKey): Row[] => d.lists[key].items.map((i) => ({ id: i.id, key: i.id, name: i.name, is_system: i.is_system, default_name: i.default_name, in_use: i.in_use }));
 
   const load = useCallback(() => {
     api<CrmLists>('/crm-lists')
@@ -184,6 +186,7 @@ export function ListsView() {
                         placeholder="Value"
                         onChange={(e) => change(r.key, e.target.value)}
                       />
+                      <RestoreName name={r.name} original={r.default_name} onRestore={(n) => change(r.key, n)} />
                       {r.is_system && <span className="text-sm text-ink-500">Default</span>}
                       {r.id && <span className="text-sm text-ink-500">{r.in_use === 0 ? 'Not used' : `Used on ${r.in_use} record${r.in_use === 1 ? '' : 's'}`}</span>}
                       <Button size="sm" aria-label={`Move ${r.name || 'value'} up`} disabled={i === 0 || !!filter} onClick={() => shift(r.key, -1)}>

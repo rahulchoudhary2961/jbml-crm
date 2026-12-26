@@ -51,7 +51,8 @@ export class CallsService {
       if (dup) return { callId: dup.id as string, duplicate: true };
     }
     const routed = await this.router.route(tenantId, { phone: from }, { source: 'Phone call', blockable: true, fallbackName: `Caller ${from}` });
-    const responsible = routed.lead_id || routed.deal_id ? await this.router.responsible(tenantId, routed.owner_id) : null;
+    const client = routed.outcome === 'known_client';
+    const responsible = routed.lead_id || routed.deal_id || client ? await this.router.responsible(tenantId, routed.owner_id) : null;
     const call = (await this.db.query(
       `INSERT INTO calls (tenant_id, direction, status, from_number, to_number, user_id, duration_seconds, recording_url, lead_id, deal_id, contact_id, blocked, provider, external_id, started_at)
        VALUES ($1, 'inbound', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
@@ -61,6 +62,11 @@ export class CallsService {
     let activityId: string | null = null;
     if (e.status === 'missed') activityId = await this.router.incomingItem(tenantId, { ...routed }, 'missed_call', `Missed call from ${from}`, null);
     else activityId = await this.logCall(tenantId, routed, responsible, `Incoming call from ${from}`, `Answered · ${mmss(duration)}${e.recordingUrl ? `\nRecording: ${e.recordingUrl}` : ''}`);
+    if (client) {
+      const missed = e.status === 'missed';
+      await this.router.logOnClient(tenantId, routed, 'call', missed ? `Missed call from ${from}` : `Incoming call from ${from} · ${mmss(duration)}`);
+      if (missed) await this.router.tell(tenantId, responsible, `Missed call from ${from}`, routed);
+    }
     if (activityId) await this.db.query(`UPDATE calls SET activity_id = $2 WHERE id = $1`, [call.id, activityId], sys(tenantId));
     await this.events.onInboundCall({ tenantId, callId: call.id, from, to, status: e.status, durationSeconds: call.duration_seconds, record });
     if (e.status === 'missed') await this.events.onMissedCall({ tenantId, callId: call.id, from, to, record });

@@ -6,11 +6,12 @@ import { BoardFieldsController } from './board-fields.controller.js';
 import { BoardFieldsService } from './board-fields.service.js';
 import { CustomFieldsModule } from '../custom-fields/custom-fields.module.js';
 import { FormLayoutsService } from './form-layouts.service.js';
+import { NamedLayoutsService } from './named-layouts.service.js';
 
 @Module({
   imports: [DatabaseModule, AuthModule, CustomFieldsModule],
   controllers: [FormLayoutsController, BoardFieldsController],
-  providers: [FormLayoutsService, BoardFieldsService],
+  providers: [FormLayoutsService, BoardFieldsService, NamedLayoutsService],
   exports: [FormLayoutsService],
 })
 export class FormLayoutsModule {}

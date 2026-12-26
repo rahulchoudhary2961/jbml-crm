@@ -49,6 +49,12 @@ export class AccessController {
     return this.access.setDefault(ctx(req), id);
   }
 
+  @Get('members/:userId/effective')
+  async effective(@NestRequest() req: any, @Param('userId') userId: string) {
+    await this.admin(req);
+    return this.access.effective(ctx(req), userId);
+  }
+
   @Put('members/:userId')
   async setMemberRoles(@NestRequest() req: any, @Param('userId') userId: string, @Body() body: { role_ids?: unknown }) {
     await this.admin(req);

@@ -11,6 +11,9 @@ import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { AssignmentRulesService } from '../src/assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../src/collab/notifications.service.js';
 import { WebFormsService } from '../src/web-forms/web-forms.service.js';
+import { ItemsService } from '../src/record-types/items.service.js';
+import { RecordTypesService } from '../src/record-types/record-types.service.js';
+import { PersonalLinksService } from '../src/web-forms/personal-links.service.js';
 import { PublicFormsService } from '../src/web-forms/public-forms.service.js';
 import { TestCaptchaVerifier } from '../src/web-forms/recaptcha.js';
 import { resetRateLimit } from '../src/web-forms/rate-limit.js';
@@ -70,7 +73,7 @@ describe('Web forms', () => {
     forms = new WebFormsService(db, verifier);
     pub = new PublicFormsService(
       db, new ContactsService(db, cf), new CompaniesService(db, cf), new DealsService(db, notif, cf),
-      new LeadsService(db, rules, notif, new LeadStagesService(db), cf), new InvoicesService(db, cf), rules, notif, forms, verifier
+      new LeadsService(db, rules, notif, new LeadStagesService(db), cf), new InvoicesService(db, cf), rules, notif, forms, verifier, new ItemsService(db, cf, new RecordTypesService(db)), new PersonalLinksService(db)
     );
   });
   beforeEach(() => resetRateLimit());
@@ -286,7 +289,7 @@ describe('Web forms', () => {
       await setMode('simple');
       try {
         const meta = await forms.meta(A());
-        expect(meta.targets).toEqual(['deal', 'quote']);
+        expect(meta.targets).toEqual(['deal', 'quote', 'client']);
         await expect(forms.update(A(), id, { target: 'lead' })).rejects.toThrow(/Leads are turned off/);
         const leadsBefore = await count('leads');
         const r = await send(key, { 'lead.name': 'Simple Visitor', 'lead.phones': '9811200121', 'lead.notes': 'Need info' });
@@ -437,7 +440,7 @@ describe('Web forms', () => {
       await send(key, { 'lead.name': 'Human', 'lead.phones': '9811200722' }, { captcha: 'pass' });
       expect(await rows(`SELECT 1 FROM leads WHERE name = 'Human' AND tenant_id = $1`, [tenant])).toHaveLength(1);
       // With no secret configured the check is skipped, and the page is not given a site key.
-      const off = new PublicFormsService((pub as any).db, (pub as any).contacts, (pub as any).companies, (pub as any).deals, (pub as any).leads, (pub as any).invoices, (pub as any).rules, (pub as any).notifications, forms, new TestCaptchaVerifier(false));
+      const off = new PublicFormsService((pub as any).db, (pub as any).contacts, (pub as any).companies, (pub as any).deals, (pub as any).leads, (pub as any).invoices, (pub as any).rules, (pub as any).notifications, forms, new TestCaptchaVerifier(false), (pub as any).items, (pub as any).links);
       expect((await off.info(key)).recaptcha_site_key).toBeNull();
       await off.submit(key, { values: { 'lead.name': 'No Secret', 'lead.phones': '9811200723' } }, ip());
       expect((await forms.meta(A())).recaptcha_configured).toBe(true);

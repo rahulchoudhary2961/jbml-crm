@@ -9,22 +9,31 @@ type State = { kind: 'loading' } | { kind: 'ready'; info: PublicInfo } | { kind:
 /** The public page of a web form (CRM-01). Anyone with the link can send an answer; what it creates is set in Settings → Web forms. */
 export function PublicForm({ formKey }: { formKey: string }) {
   const [state, setState] = useState<State>({ kind: 'loading' });
+  // The secret of a personal link. It goes to our server in a header; an old or unknown one simply gives the plain form.
+  const [personal] = useState(() => (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('personal')));
   const load = useCallback(() => {
     setState({ kind: 'loading' });
-    fetch(`/api/public/forms/${encodeURIComponent(formKey)}`)
+    fetch(`/api/public/forms/${encodeURIComponent(formKey)}`, { cache: 'no-store', headers: personal ? { 'X-Form-Personal': personal.slice(0, 100) } : {} })
       .then(async (r) => {
         if (r.status === 410) return setState({ kind: 'closed' });
         if (r.status === 404) return setState({ kind: 'gone' });
         if (!r.ok) throw new Error();
-        setState({ kind: 'ready', info: await r.json() });
+        const info: PublicInfo = await r.json();
+        // Google's scripts can read the page's address, so the secret leaves it before any of them load.
+        if (personal && (info.analytics_id || info.recaptcha_site_key)) {
+          const u = new URL(window.location.href);
+          u.searchParams.delete('personal');
+          window.history.replaceState(window.history.state, '', u);
+        }
+        setState({ kind: 'ready', info });
       })
       .catch(() => setState({ kind: 'error' }));
-  }, [formKey]);
+  }, [formKey, personal]);
   useEffect(() => {
     load();
   }, [load]);
 
-  if (state.kind === 'ready') return <WebFormView info={state.info} formKey={formKey} />;
+  if (state.kind === 'ready') return <WebFormView info={state.info} formKey={formKey} personal={state.info.personal ? personal : null} />;
   return (
     <div className="flex min-h-screen items-center justify-center bg-surface-subtle p-4">
       <div className="w-full max-w-md rounded-lg border border-line bg-surface p-6">

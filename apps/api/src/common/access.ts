@@ -34,13 +34,17 @@ export const RIGHTS = {
   own_layout: 'Arrange their own forms',
   automation: 'Manage automation rules',
   crm_settings: 'Change other CRM settings',
+  exceptions_view: 'See the exceptions list',
   exceptions: 'Manage exclusions and exceptions',
+  sales_plan_view: 'See everyone’s sales plan',
   sales_plan: 'Set the sales plan',
   history: 'See the full change history',
   stage_totals: 'See stage totals',
   purchase_price: "See and set the products' purchase price",
 } as const;
 export type Right = keyof typeof RIGHTS;
+/** Rights that only show something, and the right to change the same thing: whoever may change it may see it (200). */
+export const VIEW_OF: Partial<Record<Right, Right>> = { exceptions_view: 'exceptions', sales_plan_view: 'sales_plan' };
 
 type Who = { tenantId: string; userId?: string };
 

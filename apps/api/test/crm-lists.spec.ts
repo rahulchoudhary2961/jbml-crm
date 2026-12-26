@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Pool } from 'pg';
 import { DatabaseService } from '../src/database/database.service.js';
 import { CrmListsService } from '../src/crm-lists/crm-lists.service.js';
+import { DealsService } from '../src/deals/deals.service.js';
 import { LeadsService } from '../src/leads/leads.service.js';
 import { LeadStagesService } from '../src/leads/lead-stages.service.js';
 import { isAdmin, requireAdmin } from '../src/common/admin.js';
@@ -113,6 +114,42 @@ describe('Dropdown lists', () => {
     await expect(
       db.query(`INSERT INTO crm_lists (tenant_id, list, name, position) VALUES ($1, 'deal_type', 'Sneaky', 9)`, [tenantA], { tenantId: tenantB })
     ).rejects.toThrow(/row-level security/);
+  });
+
+  it('remembers the name a default value came with through a rename, and going back reaches every record again', async () => {
+    const lead = await leads.createLead(tenantA, { name: 'Restore me', source: 'Advertising' }, ann);
+    const find = async (list: string, name: string) => ((await items(list)) as any[]).find((i) => i.name === name);
+    await resend('source', (rows) => rows.map((r) => (r.name === 'Advertising' ? { ...r, name: 'Hoardings' } : r)));
+    expect((await leads.getLead(tenantA, lead.id)).source).toBe('Hoardings');
+    const renamed = await find('source', 'Hoardings');
+    expect(renamed.default_name).toBe('Advertising');
+    // What the button does: the old name in the same row, then the ordinary save.
+    await resend('source', (rows) => rows.map((r) => (r.id === renamed.id ? { ...r, name: renamed.default_name } : r)));
+    expect((await leads.getLead(tenantA, lead.id)).source).toBe('Advertising');
+    await resend('deal_type', (rows) => [...rows, { name: 'Hire purchase' }]);
+    expect((await find('deal_type', 'Hire purchase')).default_name).toBeNull();
+    expect((await find('salutation', 'Dr.')).default_name).toBe('Dr.');
+  });
+
+  it('remembers the names of default pipeline stages, in new and copied pipelines too', async () => {
+    const deals = new DealsService(db, {} as any);
+    await admin.query(`UPDATE tenants SET plan = 'standard' WHERE id = $1`, [tenantA]);
+    const p = await deals.createPipeline(A(), { name: 'Exports' });
+    expect(p.stages.map((s: any) => s.default_name)).toEqual(['New', 'Qualified', 'Proposal sent', 'Negotiation']);
+    const saved = await deals.saveStages(A(), p.id, { stages: [{ ...p.stages[0], name: 'Enquiry' }, ...p.stages.slice(1), { name: 'Shipping' }] });
+    expect(saved.stages[0]).toMatchObject({ name: 'Enquiry', default_name: 'New' });
+    expect(saved.stages[4]).toMatchObject({ name: 'Shipping', default_name: null });
+    const copy = await deals.copyPipeline(A(), p.id, {});
+    expect(copy.stages.map((s: any) => s.default_name)).toEqual(['New', 'Qualified', 'Proposal sent', 'Negotiation', null]);
+  });
+
+  it('the stage names the settings pages offer to restore are the ones companies start with', async () => {
+    const lead = (await admin.query(`SELECT code, name FROM lead_stages WHERE tenant_id = $1`, [tenantB])).rows;
+    expect(Object.fromEntries(lead.map((s) => [s.code, s.name]))).toEqual({ new: 'New', contacted: 'Contacted', qualified: 'Qualified', unqualified: 'Not a fit', converted: 'Converted' });
+    const docs = (await admin.query(`SELECT kind, code, name FROM document_stages WHERE tenant_id = $1`, [tenantB])).rows;
+    const of = (kind: string) => Object.fromEntries(docs.filter((d) => d.kind === kind).map((d) => [d.code, d.name]));
+    expect(of('quote')).toEqual({ draft: 'Draft', sent: 'Sent', viewed: 'Viewed', accepted: 'Accepted', rejected: 'Rejected' });
+    expect(of('invoice')).toEqual({ draft: 'Draft', sent: 'Sent', viewed: 'Viewed', paid: 'Paid', overdue: 'Overdue', cancelled: 'Cancelled' });
   });
 
   it('lets only the owner or an admin through the settings check', async () => {

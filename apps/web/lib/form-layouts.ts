@@ -19,9 +19,12 @@ export interface Layout {
 }
 export interface LayoutAnswer {
   layout: Layout | null;
-  source: 'personal' | 'pipeline' | 'standard' | 'default';
+  source: 'personal' | 'named' | 'pipeline' | 'standard' | 'default';
   allow_personal: boolean;
   fields: { keys: string[]; locked: string[] };
+  /** What this person can switch between ('standard', 'personal', or a named layout's id), and what they are on. */
+  options?: { id: string; name: string }[];
+  current?: string;
 }
 
 export const FORM_ENTITY_LABEL: Record<Exclude<RecordKind, `type:${string}`>, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies', quote: 'Quotes', invoice: 'Invoices' };
@@ -75,6 +78,15 @@ function load(entity: FormEntity, pipelineId?: string | null) {
     inflight.set(key, p);
   }
   return p;
+}
+
+/** Switches this person's form to another layout they can use; every form of this kind on the page follows. */
+export async function chooseLayout(entity: FormEntity, pipelineId: string | null | undefined, choice: string) {
+  const a = await api<LayoutAnswer>('/form-layouts/choice', { method: 'PUT', body: { entity, pipeline_id: pipelineId ?? undefined, choice } });
+  // A choice for one pipeline says nothing about the others, but one for every pipeline may: those are asked for again when next opened.
+  if (!pipelineId) for (const k of [...cache.keys()]) if (k.startsWith(`${entity}:`)) cache.delete(k);
+  cache.set(keyOf(entity, pipelineId), a);
+  listeners.forEach((l) => l());
 }
 
 export function refreshFormLayouts() {

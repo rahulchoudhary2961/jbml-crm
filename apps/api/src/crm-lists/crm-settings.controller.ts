@@ -1,11 +1,12 @@
 import { BadRequestException, Body, Controller, Get, Put, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { requireRight } from '../common/access.js';
+import { REPEAT_SCENARIOS } from '../leads/repeat-scenario.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The company's CRM settings. Everyone reads them; people with the "CRM settings" right change them. */
-export const CRM_SETTING_DEFAULTS = { repeat_sales: true, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null };
-const COLUMNS = 'repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days';
+export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null };
+const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days';
 
 @Controller('crm-settings')
 @UseGuards(AuthGuard)
@@ -24,6 +25,9 @@ export class CrmSettingsController {
     // repeat_sales (CRM-30): a known client's new enquiry becomes a repeat lead, or goes to their open deal or lead.
     // planned_window_minutes (CRM-32): how soon a to-do must be due to count as "planned" (due now).
     const repeat = body?.repeat_sales;
+    // repeat_scenario: what happens while repeat_sales is off (see leads/repeat-scenario.ts).
+    const scenario = body?.repeat_scenario;
+    if (scenario !== undefined && !(REPEAT_SCENARIOS as readonly unknown[]).includes(scenario)) throw new BadRequestException('repeat_scenario must be open, legacy or off');
     const window = body?.planned_window_minutes;
     // crm_mode (CRM-38): work with leads (classic), or without them, where every enquiry becomes a deal with a contact (simple).
     const mode = body?.crm_mode;
@@ -32,7 +36,7 @@ export class CrmSettingsController {
     if (free !== undefined && typeof free !== 'boolean') throw new BadRequestException('allow_free_product_lines must be true or false');
     // quote_valid_days (CRM-39): a new quote is valid until its date plus this many days. Null means no date.
     const valid = body?.quote_valid_days;
-    if (repeat === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined) throw new BadRequestException('Nothing to change');
+    if (repeat === undefined && scenario === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined) throw new BadRequestException('Nothing to change');
     if (valid !== undefined && valid !== null && (!Number.isInteger(valid) || valid < 1 || valid > 365)) {
       throw new BadRequestException('quote_valid_days must be a whole number of days from 1 to 365, or null for no date');
     }
@@ -42,15 +46,15 @@ export class CrmSettingsController {
       throw new BadRequestException('planned_window_minutes must be a whole number of minutes from 1 to 1440');
     }
     const r = await this.db.query(
-      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days)
-       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int)
-       ON CONFLICT (tenant_id) DO UPDATE SET repeat_sales = COALESCE($2, crm_settings.repeat_sales),
+      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, repeat_scenario)
+       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int, COALESCE($8, 'open'))
+       ON CONFLICT (tenant_id) DO UPDATE SET repeat_sales = COALESCE($2, crm_settings.repeat_sales), repeat_scenario = COALESCE($8, crm_settings.repeat_scenario),
          planned_window_minutes = COALESCE($3, crm_settings.planned_window_minutes), crm_mode = COALESCE($4, crm_settings.crm_mode),
          allow_free_product_lines = COALESCE($5, crm_settings.allow_free_product_lines),
          quote_valid_days = CASE WHEN $7::boolean THEN $6::int ELSE crm_settings.quote_valid_days END, updated_at = now()
        RETURNING ${COLUMNS}`,
       // The last value says whether the validity was sent at all: sent as null, it is cleared.
-      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined],
+      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined, scenario ?? null],
       { tenantId: req.tenantId, userId: req.userId }
     );
     return { ...CRM_SETTING_DEFAULTS, ...r.rows[0] };

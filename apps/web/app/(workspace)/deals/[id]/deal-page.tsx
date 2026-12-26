@@ -30,6 +30,7 @@ import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { useCustomFields } from '@/lib/custom-fields';
 import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
+import { DealMenu } from './deal-menu';
 
 interface Timeline {
   deal: Deal;
@@ -244,6 +245,7 @@ export function DealPage({ id }: { id: string }) {
           ) : (
             <Button onClick={() => void update({ status: 'open' }, 'Deal reopened.')}>Reopen</Button>
           )}
+          <DealMenu deal={deal} onNotice={setNotice} />
         </div>
       </div>
       {notice && <p role="status" className="rounded-lg border border-line bg-surface-subtle p-3 text-base">{notice}</p>}

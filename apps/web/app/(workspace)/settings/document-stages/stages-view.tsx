@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { StageColorSelect } from '@/components/crm/StageColor';
+import { DOCUMENT_STAGE_NAMES, RestoreName } from '@/components/crm/RestoreName';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import type { DocumentStage } from '@/lib/invoices';
@@ -166,6 +167,7 @@ export function DocumentStagesView() {
                       onChange={(e) => change(r.key, { name: e.target.value })}
                       placeholder="Stage name"
                     />
+                    {r.code && !r.removed && <RestoreName name={r.name} original={DOCUMENT_STAGE_NAMES[kind][r.code]} onRestore={(name) => change(r.key, { name })} />}
                     {r.code ? (
                       <StatusChip tone={r.semantic === 'won' ? 'success' : r.semantic === 'lost' ? 'danger' : 'info'}>{labels[r.semantic]}</StatusChip>
                     ) : (

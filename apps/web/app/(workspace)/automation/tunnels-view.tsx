@@ -154,7 +154,7 @@ function TunnelDialog({ draft, pipelines, cat, onClose, onSaved }: { draft: Draf
   const from = pipelines.find((p) => p.id === t.from_pipeline_id);
   const others = pipelines.filter((p) => p.id !== t.from_pipeline_id);
   const to = others.find((p) => p.id === t.to_pipeline_id);
-  const open = (p?: Pipeline) => (p?.stages ?? []).filter((s) => s.key !== 'won' && s.key !== 'lost');
+  const open = (p?: Pipeline) => (p?.stages ?? []).filter((s) => !s.final);
   const lostStage = t.to_stage && !open(to).some((s) => s.key === t.to_stage);
   const save = async () => {
     setBusy(true);

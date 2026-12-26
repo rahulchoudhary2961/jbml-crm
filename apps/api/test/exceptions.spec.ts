@@ -43,6 +43,40 @@ describe('Exceptions list', () => {
     await db.onModuleDestroy();
   });
 
+  it('takes a comment after ";" as well as "|", whichever comes first, and filters by type', async () => {
+    const r = await as(ann, () => ex.add(ctx(ann), { text: '98765 11111; Night calls | again\nsemi@example.in | Mail; daily' }));
+    expect(r).toMatchObject({ added: 2, rejected: [] });
+    const phones = await as(ann, () => ex.list(ctx(ann), { kind: 'phone' }));
+    expect(phones.entries.map((e: any) => [e.value, e.comment])).toEqual([['98765 11111', 'Night calls | again']]);
+    expect(phones).toMatchObject({ total: 1, all_count: 2 });
+    const emails = await as(ann, () => ex.list(ctx(ann), { kind: 'email', search: 'daily' }));
+    expect(emails.entries.map((e: any) => [e.value, e.comment])).toEqual([['semi@example.in', 'Mail; daily']]);
+    await as(ann, () => ex.remove(ctx(ann), [phones.entries[0].id, emails.entries[0].id]));
+  });
+
+  it('adds the numbers and emails of a deal and keeps the deal', async () => {
+    const q = (s: string, p: unknown[]) => admin.query(s, p).then((r) => r.rows[0]);
+    await q(`SELECT create_default_pipeline($1)`, [tenant]);
+    const stage = await q(`SELECT s.id, s.pipeline_id FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id WHERE p.tenant_id = $1 ORDER BY s.position LIMIT 1`, [tenant]);
+    const contact = (await q(`INSERT INTO contacts (tenant_id, first_name, phone, email, phones, owner_id) VALUES ($1, 'Deal Person', '9876522222', 'person@example.in', '[{"value":"9876522222","type":"mobile"},{"value":"9876533333","type":"work"}]', $2) RETURNING id`, [tenant, ann])).id;
+    const company = (await q(`INSERT INTO companies (tenant_id, name, phone, owner_id) VALUES ($1, 'Deal Firm', '02212345', $2) RETURNING id`, [tenant, ann])).id;
+    const deal = (await q(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, contact_id, company_id, owner_id, value) VALUES ($1, 'Unwanted', $2, $3, $4, $5, $6, 0) RETURNING id`, [tenant, stage.pipeline_id, stage.id, contact, company, ann])).id;
+    const bare = (await q(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id, value) VALUES ($1, 'Nobody', $2, $3, $4, 0) RETURNING id`, [tenant, stage.pipeline_id, stage.id, ann])).id;
+    const r = await as(ann, () => ex.addFromDeal(ctx(ann), deal));
+    expect(r).toMatchObject({ added: 3, already_listed: 0 });
+    expect(r.rejected.map((x: any) => x.line)).toEqual(['02212345']);
+    const list = await as(ann, () => ex.list(ctx(ann), { search: 'Unwanted' }));
+    expect(list.entries.map((e: any) => e.value).sort()).toEqual(['9876522222', '9876533333', 'person@example.in']);
+    expect(await q(`SELECT deleted_at, status FROM deals WHERE id = $1`, [deal])).toEqual({ deleted_at: null, status: 'open' });
+    expect(await as(ann, () => ex.addFromDeal(ctx(ann), deal))).toMatchObject({ added: 0, already_listed: 3 });
+    await expect(as(ann, () => ex.addFromDeal(ctx(ann), bare))).rejects.toThrow(/no phone number or email/);
+    // Without the right, or from another company, nothing happens.
+    await expect(as(raj, () => ex.addFromDeal(ctx(raj), deal))).rejects.toThrow(/permission/);
+    await expect(as(zed, () => ex.addFromDeal(ctx(zed, other), deal), other)).rejects.toThrow(/Deal not found/);
+    expect(await keys(other)).toEqual([]);
+    await as(ann, () => ex.remove(ctx(ann), list.entries.map((e: any) => e.id)));
+  });
+
   it('adds phones and emails one per line, in any format, and says what it could not use', async () => {
     const r = await as(ann, () => ex.add(ctx(ann), { text: '98765 43210 | Spam caller\n+91 98765-43211\nSpam@Example.IN\nnot a number\nbad@\n09876543210', comment: 'Added in bulk' }));
     // 09876543210 is the same number as 98765 43210, so it is listed once.

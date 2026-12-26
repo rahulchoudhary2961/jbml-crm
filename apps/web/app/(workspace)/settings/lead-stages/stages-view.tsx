@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, StatusChip } from '@/components/ui';
 import { StageColorSelect } from '@/components/crm/StageColor';
+import { LEAD_STAGE_NAMES, RestoreName } from '@/components/crm/RestoreName';
 import { cn } from '@/components/ui/cn';
 import { isAdmin, useMe } from '@/lib/session';
 import { api } from '@/lib/api';
@@ -148,6 +149,7 @@ export function StagesView() {
                       onChange={(e) => change(r.key, { name: e.target.value })}
                       placeholder="Stage name"
                     />
+                    {r.code && !r.removed && <RestoreName name={r.name} original={LEAD_STAGE_NAMES[r.code]} onRestore={(name) => change(r.key, { name })} />}
                     {r.is_system ? (
                       <StatusChip tone={fixedLast ? 'ai' : 'info'}>{SEMANTIC_LABEL[r.semantic]}</StatusChip>
                     ) : (

@@ -8,6 +8,8 @@ export interface Stage {
   required_fields: string[];
   /** A chip colour chosen for the stage (CRM-27); null means none. */
   color?: string | null;
+  /** The name a default stage came with; null for one people added. */
+  default_name?: string | null;
 }
 /** A stage a deal ends in (CRM-06): "won", "lost" (the main lost stage) or the id of a further lost stage. */
 export interface FinalStage {
