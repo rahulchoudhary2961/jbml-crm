@@ -1,6 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { BoardSettings, CardFields, useCardSetup, type CardSetup } from '@/components/crm/BoardFields';
 import { MoveSelect } from '@/components/crm/MoveSelect';
 import { StageDot } from '@/components/crm/StageColor';
 import { Button, confirmAction } from '@/components/ui';
@@ -8,6 +10,7 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { formatDay, rupees } from '@/lib/deals';
 import type { DocumentStage, InvoiceSummary } from '@/lib/invoices';
+import type { Person } from '@/lib/tasks';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 
 type BoardStage = DocumentStage & { total: number; value: number; invoices: InvoiceSummary[] };
@@ -23,7 +26,7 @@ export async function confirmCancelStage(kind: 'quote' | 'invoice', stage: Docum
 const FIRST = 25;
 const MORE = 25;
 
-function Card({ i, kind, onOpen, draggable, extra }: { i: InvoiceSummary; kind: 'quote' | 'invoice'; onOpen: (id: string) => void; draggable?: boolean; extra?: React.ReactNode }) {
+function Card({ i, kind, onOpen, draggable, extra, cards, people = [] }: { i: InvoiceSummary; kind: 'quote' | 'invoice'; onOpen: (id: string) => void; draggable?: boolean; extra?: React.ReactNode; cards?: CardSetup | null; people?: Person[] }) {
   const due = i.total_in_paise - i.paid_amount_in_paise;
   return (
     <article
@@ -37,13 +40,18 @@ function Card({ i, kind, onOpen, draggable, extra }: { i: InvoiceSummary; kind: 
     >
       <button type="button" onClick={() => onOpen(i.id)} className="w-fit text-left text-md font-semibold text-ink hover:underline">
         {i.invoice_number}
+        {i.focus_at && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-xs font-normal text-info-strong">needs attention</span>}
       </button>
-      <p className="text-ink-500">{i.bill_to_name ?? 'No customer yet'}</p>
-      <div className="flex items-center justify-between">
-        <span className="font-semibold">{rupees(i.total_in_paise)}</span>
-        {i.due_date && <span className="text-ink-500">{kind === 'quote' ? 'Valid until' : 'Due'} {formatDay(i.due_date)}</span>}
-      </div>
-      {kind === 'invoice' && i.paid_amount_in_paise > 0 && i.payment_status !== 'paid' && <p className="text-xs text-warning-strong">Part paid, {rupees(due)} due</p>}
+      {cards ? <CardFields setup={cards} record={i} people={people} /> : (
+        <>
+          <p className="text-ink-500">{i.bill_to_name ?? 'No customer yet'}</p>
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">{rupees(i.total_in_paise)}</span>
+            {i.due_date && <span className="text-ink-500">{kind === 'quote' ? 'Valid until' : 'Due'} {formatDay(i.due_date)}</span>}
+          </div>
+          {kind === 'invoice' && i.paid_amount_in_paise > 0 && i.payment_status !== 'paid' && <p className="text-xs text-warning-strong">Part paid, {rupees(due)} due</p>}
+        </>
+      )}
       {extra}
     </article>
   );
@@ -62,8 +70,14 @@ export function InvoiceBoard({
   onOpen,
   onNotice,
   onChanged,
+  people,
+  onNew,
 }: {
   kind: 'quote' | 'invoice';
+  /** For the owner's name on the cards. */
+  people: Person[];
+  /** Opens the full form: a new quote or invoice needs a customer and items, and always starts in the first stage. */
+  onNew?: () => void;
   /** The list's filters without sort or paging. */
   query: string;
   /** Changes whenever the list reloads, so the board follows it. */
@@ -78,6 +92,8 @@ export function InvoiceBoard({
   const [over, setOver] = useState<string | null>(null);
   // How many cards a column has shown, so a refresh keeps what "Show more" opened.
   const shown = useRef(FIRST);
+  const rows = useMemo(() => (cols ?? []).flatMap((c) => c.invoices), [cols]);
+  const cards = useCardSetup(kind, rows);
 
   const load = useCallback(async () => {
     try {
@@ -123,6 +139,8 @@ export function InvoiceBoard({
   }
   const find = (id: string) => cols.flatMap((c) => c.invoices).find((x) => x.id === id);
   return (
+    <div className="flex flex-col gap-2">
+    <div className="flex justify-end"><BoardSettings entity={kind} /></div>
     <div className="flex gap-3 overflow-x-auto pb-2" aria-label={kind === 'quote' ? 'Quotes by stage' : 'Invoices by stage'}>
       {cols.map((s) => (
         <section
@@ -151,6 +169,11 @@ export function InvoiceBoard({
               {s.total.toLocaleString('en-IN')} · {rupees(s.value)}
             </p>
           </div>
+          {onNew && s.code === 'draft' && (
+            <Button size="sm" className="w-full justify-center" leadingIcon={<Plus size={14} />} onClick={onNew}>
+              {kind === 'quote' ? 'New quote' : 'New invoice'}
+            </Button>
+          )}
           {s.invoices.length === 0 && <p className="px-1 py-2 text-sm text-ink-500">Nothing here.</p>}
           {s.invoices.map((i) => {
             const mine = canMove && !!i.can_edit;
@@ -160,6 +183,8 @@ export function InvoiceBoard({
                   i={i}
                   kind={kind}
                   onOpen={onOpen}
+                  cards={cards}
+                  people={people}
                   draggable={mine}
                   extra={
                     mine && (
@@ -182,6 +207,7 @@ export function InvoiceBoard({
           )}
         </section>
       ))}
+    </div>
     </div>
   );
 }

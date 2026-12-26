@@ -10,6 +10,7 @@ import { Activities } from '@/components/crm/Activities';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
 import { ItemForm, type ItemValues } from '@/components/crm/ItemForm';
 import { LinkedItems } from '@/components/crm/LinkedItems';
+import { Observers } from '@/components/crm/Observers';
 import { ProductLines } from '@/components/crm/ProductLines';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { StageDot } from '@/components/crm/StageColor';
@@ -70,6 +71,7 @@ export function ItemPage({ id }: { id: string }) {
   }, [id]);
   useEffect(() => {
     // Loading the item when the page opens is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
     api<{ people: Person[] }>('/people').then((d) => setPeople(d.people)).catch(() => {});
   }, [load]);
@@ -195,6 +197,8 @@ export function ItemPage({ id }: { id: string }) {
           </li>
         ))}
       </ol>
+
+      <Observers key={item.id} kind="item" id={item.id} people={people} canEdit={item.can_edit} onChanged={() => setRefreshKey((k) => k + 1)} />
 
       {notice && (
         <p role="status" className="rounded-md border border-success-line bg-success-faint p-2 text-sm text-success-strong">

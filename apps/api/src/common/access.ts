@@ -10,7 +10,7 @@ export type Entity = (typeof ENTITIES)[number];
 export type Action = (typeof ACTIONS)[number];
 /**
  * Switches a role has for some kinds of record only (137). One that nobody has set follows another answer: moving to another stage follows
- * "edit", managing automation follows the role's general right, and observers get nothing extra.
+ * "edit", managing automation follows the role's general right, and observers see the record but change it only as their levels say.
  */
 export const SWITCHES = ['move', 'automation', 'observer'] as const;
 export type Switch = (typeof SWITCHES)[number];
@@ -21,7 +21,7 @@ export type Staged = (typeof STAGED)[number];
 export const STAGE_ACTIONS = ['read', 'edit', 'delete', 'move', 'enter'] as const;
 export type StageAction = (typeof STAGE_ACTIONS)[number];
 export const switchesOf = (entity: Entity): Switch[] =>
-  SWITCHES.filter((s) => s === 'automation' || (s === 'move' ? (STAGED as readonly string[]).includes(entity) : entity === 'lead'));
+  SWITCHES.filter((s) => s === 'automation' || (s === 'move' ? (STAGED as readonly string[]).includes(entity) : entity !== 'quote'));
 export type Level = (typeof LEVELS)[number];
 
 /** Yes-or-no rights that are not about one kind of record: settings, and seeing stage totals. */
@@ -166,10 +166,12 @@ const reachSql = (level: string, alias: string) =>
  */
 export function canEditSql(table: EditTable, alias: string): string {
   const reach = reachSql(levelSql(table, alias, 'edit'), alias);
-  // A role can let the people who observe a lead change it, whatever its levels say.
-  return table === 'leads'
-    ? `(${reach} OR CASE WHEN (SELECT crm_base_level('lead', 'observer') = 'all') THEN ${alias}.id IN (SELECT o.lead_id FROM lead_observers o WHERE o.user_id = crm_uid()) ELSE false END)`
-    : reach;
+  // A role can let the people who observe a record change it, whatever its levels say (182).
+  const kind = { leads: 'lead', deals: 'deal', contacts: 'contact', companies: 'company', invoices: 'invoice', crm_items: 'item' }[table];
+  const may = table === 'crm_items' ? `${alias}.record_type_id IN (SELECT l.record_type_id FROM crm_item_levels('observer') l WHERE l.level = 'all')`
+    : `${table === 'invoices' ? `${alias}.invoice_type <> 'quote' AND ` : ''}(SELECT crm_base_level('${kind}', 'observer') = 'all')`;
+  const mine = table === 'leads' ? 'SELECT o.lead_id FROM lead_observers o WHERE o.user_id = crm_uid()' : `SELECT o.record_id FROM crm_observers o WHERE o.record_type = '${kind}' AND o.user_id = crm_uid()`;
+  return `(${reach} OR CASE WHEN ${may} THEN ${alias}.id IN (${mine}) ELSE false END)`;
 }
 
 /**

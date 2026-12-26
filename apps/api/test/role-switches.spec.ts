@@ -230,12 +230,13 @@ describe('Role switches (ADM-05)', () => {
 
   describe('edit as observer', () => {
     const observe = (l: string, u: string) => q(`INSERT INTO lead_observers (tenant_id, lead_id, user_id) VALUES ($1, $2, $3)`, [tenant, l, u]);
-    it('lets an observer see and change the lead only while the switch is on', async () => {
+    it('lets an observer see the lead, and change it only while the switch is on', async () => {
       await set(main, { permissions: { lead: levels('own', 'own', 'own') } });
       const watched = await lead('Watched', sue, 'new', false), notMine = await lead('Hidden', sue, 'new', false);
       await observe(watched, raj);
       const seen = async (u = raj) => (await as(u, () => leads.list(ctx(u), {}, { take: 50 }))).leads.map((l: any) => [l.name, l.can_edit]);
-      expect(await seen()).toEqual([]);
+      expect(await seen()).toEqual([['Watched', false]]);
+      await expect(as(raj, () => leads.updateLead(tenant, watched, { notes: 'x' }, raj))).rejects.toThrow(/does not let you change it/);
       await set(main, { permissions: { lead: { observer: 'all' } } });
       expect(await seen()).toEqual([['Watched', true]]);
       expect((await as(raj, () => leads.updateLead(tenant, watched, { notes: 'from Raj' }, raj)))?.notes).toBe('from Raj');
@@ -257,12 +258,12 @@ describe('Role switches (ADM-05)', () => {
     it('does not let a person who can only look make themselves an observer to change the lead', async () => {
       await set(main, { permissions: { lead: levels('all', 'own') } });
       const l = await lead('Sue’s', sue), mine = await lead('Mine');
-      // As before while no role has the switch.
-      await as(raj, () => leads.setObservers(ctx(raj), l, [raj]));
-      await as(raj, () => leads.setObservers(ctx(raj), l, []));
+      // Observing opens the record, so this holds whether or not a role has the switch (182).
+      expect(await refusal(as(raj, () => leads.setObservers(ctx(raj), l, [raj])))).toMatch(/cannot choose who observes it/);
       await set(main, { permissions: { lead: { observer: 'all' } } });
       expect(await refusal(as(raj, () => leads.setObservers(ctx(raj), l, [raj])))).toMatch(/cannot choose who observes it/);
-      expect(await refusal(as(raj, () => leads.bulk(tenant, { ids: [l], action: 'observers', user_ids: [raj] }, raj)))).toMatch(/cannot choose who observes it/);
+      expect(await as(raj, () => leads.bulk(tenant, { ids: [l], action: 'observers', user_ids: [raj] }, raj))).toEqual({ updated: 0 });
+      expect(await refusal(as(raj, () => db.query(`INSERT INTO lead_observers (tenant_id, lead_id, user_id) VALUES ($1, $2, $3)`, [tenant, l, raj], ctx(raj))))).toMatch(/cannot choose who observes it/);
       await expect(as(raj, () => leads.updateLead(tenant, l, { notes: 'x' }, raj))).rejects.toThrow(/does not let you change it/);
       expect(await as(raj, () => leads.setObservers(ctx(raj), mine, [sue]))).toHaveLength(1);
       expect(await as(ann, () => leads.setObservers(ctx(ann), l, [raj]))).toHaveLength(1);

@@ -226,7 +226,7 @@ export class ContactsService {
   }
 
   /** Hand over or delete the ticked people, or everyone a filter matches. */
-  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; visible_to_all?: unknown }) {
+  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; visible_to_all?: unknown; user_ids?: unknown; mode?: 'add' | 'remove' | 'replace' }) {
     return bulkRecords(this.db, ctx, 'contacts', body, (f) => this.idsMatching(ctx, f));
   }
 

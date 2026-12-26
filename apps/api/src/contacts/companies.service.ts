@@ -126,7 +126,7 @@ export class CompaniesService {
   }
 
   /** Hand over or delete the ticked companies, or every one a filter matches. */
-  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; visible_to_all?: unknown }) {
+  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; visible_to_all?: unknown; user_ids?: unknown; mode?: 'add' | 'remove' | 'replace' }) {
     return bulkRecords(this.db, ctx, 'companies', body, (f) => this.idsMatching(ctx, f));
   }
 

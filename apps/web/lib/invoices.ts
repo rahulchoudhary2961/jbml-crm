@@ -38,6 +38,8 @@ export interface InvoiceSummary {
   contact_id: string | null;
   deal_id: string | null;
   last_paid_at: string | null;
+  /** Since when it needs someone (CRM-32). */
+  focus_at?: string | null;
   owner_id?: string | null;
   created_at: string;
   /** The stage it sits in (CRM-39); the status follows it. */

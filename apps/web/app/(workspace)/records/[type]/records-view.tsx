@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { BoardSettings, CardFields, QuickAdd, useCardSetup } from '@/components/crm/BoardFields';
 import { MoveSelect } from '@/components/crm/MoveSelect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Skeleton, StatusChip, fieldBase } from '@/components/ui';
@@ -9,6 +10,7 @@ import { cn } from '@/components/ui/cn';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
 import { NewItemDialog } from '@/components/crm/ItemForm';
+import { BulkObserversDialog } from '@/components/crm/Observers';
 import { ItemImport } from '@/components/crm/ItemImport';
 import { SavedViewsBar, type ColumnSpec, type SavedView, type ViewState } from '@/components/crm/SavedViews';
 import { stageTone } from '@/components/crm/StageColor';
@@ -49,7 +51,9 @@ interface Column {
 
 const qs = (f: Filters, custom: Record<string, string>, extra: Record<string, string | number> = {}) => {
   const p = new URLSearchParams();
-  for (const [k, v] of Object.entries({ ...f, ...custom, ...extra })) if (v !== '' && v !== undefined) p.set(k, String(v));
+  // The usual order is asked for by saying nothing: then items that need someone come first (CRM-32), as on the board.
+  const order = f.sort === EMPTY.sort && f.dir === EMPTY.dir ? { sort: '', dir: '' } : {};
+  for (const [k, v] of Object.entries({ ...f, ...order, ...custom, ...extra })) if (v !== '' && v !== undefined) p.set(k, String(v));
   return p.toString();
 };
 const inr = (paise: number | null | undefined) => (paise === null || paise === undefined ? '—' : rupees(paise));
@@ -76,6 +80,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
   const [names, setNames] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [allMatching, setAllMatching] = useState(false);
+  const [watchFor, setWatchFor] = useState(false);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState('');
@@ -129,8 +134,12 @@ export function RecordsView({ typeId }: { typeId: string }) {
   }, [type, layout, filters, custom, skip, fields]);
   useEffect(() => {
     // Reloading the list when its filters change is what this effect is for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+
+  const cardRows = useMemo(() => (board ?? []).flatMap((c) => c.items), [board]);
+  const cards = useCardSetup(typeEntity(typeId), cardRows, layout === 'board');
 
   const setFilter = (patch: Partial<Filters>) => {
     setFilters((f) => ({ ...f, ...patch }));
@@ -208,7 +217,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
       const col = board?.find((c) => c.stage.id === stageId);
       if (!col || !type) return;
       try {
-        const r = await api<ListAnswer>(`/record-types/${type.id}/items?${qs({ ...filters, stage: stageId, sort: 'updated', dir: 'desc' }, custom, { skip: col.items.length, take: 25 })}`);
+        const r = await api<ListAnswer>(`/record-types/${type.id}/items?${qs({ ...filters, stage: stageId, sort: EMPTY.sort, dir: EMPTY.dir }, custom, { skip: col.items.length, take: 25 })}`);
         setBoard((b) => b && b.map((c) => (c.stage.id === stageId ? { ...c, items: [...c.items, ...r.items] } : c)));
       } catch (err) {
         setProblem(err instanceof Error ? err.message : 'Could not load more');
@@ -265,6 +274,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
             </button>
           ))}
         </div>
+        {layout === 'board' && <BoardSettings entity={typeEntity(type.id)} />}
         {canImport && <Button onClick={() => setImporting(true)}>Import</Button>}
         {canExport && <ExportMenu onExport={exportFile} disabled={list?.total === 0} />}
         {canManage && (
@@ -322,6 +332,22 @@ export function RecordsView({ typeId }: { typeId: string }) {
           {notice}
         </p>
       )}
+      {watchFor && (
+        <BulkObserversDialog
+          path={`/record-types/${typeId}/items/bulk`}
+          target={allMatching ? { filter: { ...filters, ...custom } } : { ids: [...selected] }}
+          count={count}
+          nouns={['record', 'records']}
+          people={people}
+          onClose={() => setWatchFor(false)}
+          onDone={(msg) => {
+            setWatchFor(false);
+            setSelected(new Set());
+            setAllMatching(false);
+            setNotice(msg);
+          }}
+        />
+      )}
       {problem && (
         <p role="alert" className="rounded-md border border-danger-line bg-danger-faint p-2 text-sm text-danger-strong">
           {problem}
@@ -366,6 +392,9 @@ export function RecordsView({ typeId }: { typeId: string }) {
                   </option>
                 ))}
               </select>
+              <Button size="sm" disabled={busy} onClick={() => setWatchFor(true)}>
+                Observers…
+              </Button>
               {canDelete && (
                 <Button size="sm" variant="danger" disabled={busy} onClick={() => bulk('delete', {})}>
                   Delete
@@ -402,6 +431,7 @@ export function RecordsView({ typeId }: { typeId: string }) {
                       <div className="flex items-center gap-2">
                         <Link href={`/records/item/${it.id}`} className="font-medium hover:underline">
                           {it.title}
+                          {it.focus_at && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-xs font-normal text-info-strong">needs attention</span>}
                         </Link>
                         <InlineCell display="" raw={it.title} canEdit={it.can_edit} label={`Title of ${it.title}`} onSave={(v) => save(it.id, { title: v ?? '' })} />
                       </div>
@@ -451,6 +481,23 @@ export function RecordsView({ typeId }: { typeId: string }) {
                   {type.has_products && col.amount ? ` · ${rupees(col.amount)}` : ''}
                 </span>
               </header>
+              {canAdd && (
+                <QuickAdd
+                  entity={typeEntity(type.id)}
+                  noun="item"
+                  stageKey={col.stage.id}
+                  stageName={col.stage.name}
+                  first={col.stage.id === type.stages[0]?.id}
+                  people={people}
+                  path={`/record-types/${type.id}/items`}
+                  body={{ stage_id: col.stage.id }}
+                  onAdded={(name) => {
+                    setNotice(`${name} added to ${col.stage.name}.`);
+                    void load();
+                    void refreshRecordTypes().catch(() => {});
+                  }}
+                />
+              )}
               {col.items.length === 0 && <p className="px-1 text-sm text-ink-400">{filtered ? 'Nothing matches here' : 'Empty'}</p>}
               {col.items.map((it) => (
                 <article
@@ -462,11 +509,14 @@ export function RecordsView({ typeId }: { typeId: string }) {
                 >
                   <Link href={`/records/item/${it.id}`} className="font-medium hover:underline">
                     {it.title}
+                    {it.focus_at && <span className="ml-1 rounded-sm bg-info-subtle px-1 text-xs font-normal text-info-strong">needs attention</span>}
                   </Link>
-                  <p className="text-sm text-ink-500">
-                    {it.owner_name ?? 'Nobody'}
-                    {type.has_products && it.amount_in_paise ? ` · ${rupees(it.amount_in_paise)}` : ''}
-                  </p>
+                  {cards ? <CardFields setup={cards} record={it} people={people} /> : (
+                    <p className="text-sm text-ink-500">
+                      {it.owner_name ?? 'Nobody'}
+                      {type.has_products && it.amount_in_paise ? ` · ${rupees(it.amount_in_paise)}` : ''}
+                    </p>
+                  )}
                   {it.can_edit && (
                     <MoveSelect label={`Move ${it.title} to`} className={cn(fieldBase, 'h-8 text-sm')} value="" disabled={busy} onMove={(to) => move(it.id, to)}>
                       <option value="">Move to…</option>

@@ -5,7 +5,7 @@ import { api } from './api';
 
 export type Entity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice';
 export type Action = 'read' | 'add' | 'edit' | 'delete' | 'export' | 'import';
-/** Set for some kinds of record only: moving to another stage, managing its automation, and editing as an observer (leads). */
+/** Set for some kinds of record only: moving to another stage, managing its automation, and editing as an observer (all but quotes). */
 export type Switch = 'move' | 'automation' | 'observer';
 export type StageAction = 'read' | 'edit' | 'delete' | 'move' | 'enter';
 export type Level = 'none' | 'own' | 'shared' | 'all';

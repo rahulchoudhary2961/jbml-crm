@@ -8,7 +8,7 @@ type Who = { tenantId: string; userId: string };
 const YES_NO: (Action | Switch)[] = ['add', 'import', 'export', 'automation', 'observer'];
 /** What can be set for one pipeline of deals, and for one of the company's own record types, besides the six actions (137). */
 const PIPELINE_ACTIONS: string[] = [...ACTIONS, 'move'];
-const TYPE_ACTIONS: string[] = [...ACTIONS, 'move', 'automation'];
+const TYPE_ACTIONS: string[] = [...ACTIONS, 'move', 'automation', 'observer'];
 
 /** Checks one level from the roles page. null (or "inherit") means "take my own setting off and follow the general answer again". */
 function cleanLevel(action: string, allowed: readonly string[], level: unknown): Level | null {

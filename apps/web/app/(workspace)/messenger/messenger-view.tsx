@@ -31,7 +31,8 @@ interface Message {
   deleted: boolean;
 }
 interface ChatView {
-  chat: { id: string; kind: 'direct' | 'group'; name: string | null };
+  /** `record`: what a record's own chat is about, when the person may open it. */
+  chat: { id: string; kind: 'direct' | 'group'; name: string | null; created_by: string; record: { type: string; id: string; name: string; link: string } | null };
   members: { user_id: string; last_read_at: string; muted: boolean }[];
   messages: Message[];
   tasks: { id: string; number: number; title: string; status: TaskStatus; source_message_id: string }[];
@@ -302,6 +303,7 @@ export function MessengerView() {
                 <div>
                   <h2 className="font-semibold">{active ? chatTitle(active) : view.chat.name}</h2>
                   <p className="text-xs text-ink-500">{view.members.map((m) => name(m.user_id)).join(', ')}</p>
+                  {view.chat.record && <Link href={view.chat.record.link} className="text-sm text-primary hover:underline">Open {view.chat.record.name}</Link>}
                 </div>
               </div>
               <span className="flex flex-wrap gap-2">
@@ -311,7 +313,7 @@ export function MessengerView() {
                 </Button>
                 {view.chat.kind === 'group' && (
                   <>
-                    <Button size="sm" onClick={() => setAddOpen(true)}>Add people</Button>
+                    <Button size="sm" onClick={() => setAddOpen(true)}>People</Button>
                     <Button size="sm" onClick={async () => { if (!(await confirmAction('Leave this group?'))) return; await api(`/chats/${activeId}/leave`, { method: 'POST' }); setActiveId(null); router.replace('/messenger'); await loadChats(); }}>Leave</Button>
                   </>
                 )}
@@ -375,10 +377,13 @@ export function MessengerView() {
         />
       )}
       {addOpen && view && (
-        <Modal title="Add people" onClose={() => setAddOpen(false)}>
+        <Modal title="People in this chat" onClose={() => setAddOpen(false)}>
           <AddPeople
             people={activePeople(people).filter((p) => !view.members.some((m) => m.user_id === p.id))}
-            onAdd={async (ids) => { await api(`/chats/${activeId}/members`, { method: 'POST', body: { user_ids: ids } }); setAddOpen(false); await loadChat(); await loadChats(); }}
+            members={others.map((o) => ({ id: o.user_id, name: name(o.user_id) }))}
+            aboutRecord={!!view.chat.record}
+            onAdd={async (ids, history) => { await api(`/chats/${activeId}/members`, { method: 'POST', body: { user_ids: ids, show_history: history } }); setAddOpen(false); await loadChat(); await loadChats(); }}
+            onRemove={async (userId) => { await api(`/chats/${activeId}/members/${userId}`, { method: 'DELETE' }); await loadChat(); await loadChats(); }}
           />
         </Modal>
       )}
@@ -434,13 +439,40 @@ function NewChat({ kind, people, onClose, onOpen }: { kind: 'direct' | 'group'; 
   );
 }
 
-function AddPeople({ people, onAdd }: { people: Person[]; onAdd: (ids: string[]) => Promise<void> }) {
+function AddPeople({ people, members, aboutRecord, onAdd, onRemove }: { people: Person[]; members: { id: string; name: string }[]; aboutRecord: boolean; onAdd: (ids: string[], history: boolean) => Promise<void>; onRemove: (id: string) => Promise<void> }) {
   const [ids, setIds] = useState<string[]>([]);
+  const [history, setHistory] = useState(true);
+  const [error, setError] = useState('');
   const [busy, once] = useOnce();
+  const run = (fn: () => Promise<void>) =>
+    void once(async () => {
+      setError('');
+      try {
+        await fn();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not change the people');
+      }
+    });
   return (
-    <div className="flex flex-col gap-3">
-      <PeoplePicker label="People" people={people} value={ids} onChange={setIds} />
-      <div><Button variant="primary" disabled={!ids.length || busy} onClick={() => void once(() => onAdd(ids))}>Add</Button></div>
+    <div className="flex flex-col gap-4">
+      {members.length > 0 && (
+        <ul className="flex flex-col divide-y divide-line" aria-label="In this chat">
+          {members.map((m) => (
+            <li key={m.id} className="flex items-center justify-between gap-2 py-1 text-base">
+              {m.name}
+              <Button size="sm" disabled={busy} aria-label={`Take ${m.name} out`} onClick={() => run(async () => { if (await confirmAction(`Take ${m.name} out of this chat?`)) await onRemove(m.id); })}>Take out</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <PeoplePicker label="Add people" people={people} value={ids} onChange={setIds} />
+      <label className="flex items-center gap-2 text-base">
+        <input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+        Show them the earlier messages
+      </label>
+      {aboutRecord && <p className="text-sm text-ink-500">People you add also become observers of the record, so they can open it. Taking someone out leaves them an observer.</p>}
+      {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
+      <div><Button variant="primary" disabled={!ids.length || busy} onClick={() => run(() => onAdd(ids, history))}>Add</Button></div>
     </div>
   );
 }

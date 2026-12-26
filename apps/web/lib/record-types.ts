@@ -40,6 +40,8 @@ export interface Item {
   stage_name: string;
   stage_color: ChipTone | null;
   stage_semantic: Semantic;
+  /** Since when it needs someone: a message, a comment by a colleague or a to-do that is due (CRM-32). */
+  focus_at?: string | null;
   owner_id: string | null;
   owner_name: string | null;
   visible_to_all: boolean;

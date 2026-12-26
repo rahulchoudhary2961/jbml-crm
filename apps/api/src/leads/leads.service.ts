@@ -12,6 +12,7 @@ import { moveToBin } from '../common/recycle.js';
 import { asSystem, canEditSql, lockInScope, refuseEdit, requireCan, withCompanyWide } from '../common/access.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
+import { bulkObservers, getObservers, setObservers, type ObserverMode } from '../collab/observers.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The counters a manager's per-person table shows. */
@@ -180,7 +181,8 @@ export class LeadsService {
     return result.rows.map((r) => (seen.has(r.id) ? r : { id: r.id, name: 'A lead you cannot see', email: null, phone: null, source: null, status: r.status, owner_id: r.owner_id, created_at: r.created_at, hidden: true }));
   }
 
-  async createLead(tenantId: string, data: LeadInput, creatorId?: string) {
+  /** `status` starts the lead in another open stage than the first (the board's quick form); only a person's own request can ask for that. */
+  async createLead(tenantId: string, data: LeadInput & { status?: string }, creatorId?: string) {
     // Without leads (CRM-38) a company keeps its old leads but does not add new ones: an enquiry is a deal with a contact.
     if ((await this.db.query(`SELECT crm_mode FROM crm_settings`, [], { tenantId })).rows[0]?.crm_mode === 'simple') {
       throw new BadRequestException('Leads are turned off for this company. Add a deal with a contact instead.');
@@ -198,8 +200,11 @@ export class LeadsService {
     const currency = data.currency ? await this.db.transaction((t) => CurrenciesService.assertUsable(t, data.currency), { tenantId }) : 'INR';
     // A chosen client fills the details the form left empty, as Bitrix24’s client field does.
     const client = await this.resolveClient(tenantId, data.contact_id, data.company_id);
-    // Custom fields are checked, and those required on every save or at the first stage must be filled (ADM-13).
-    const customClean = await this.cf.clean({ tenantId, userId: creatorId }, 'lead', data.custom ?? undefined, { enforce: true, stageKey: 'new' });
+    const status = creatorId && data.status ? String(data.status) : 'new';
+    const stage = status === 'new' ? undefined : (await this.stages.byCode(tenantId)).get(status);
+    if (status !== 'new' && stage?.semantic !== 'open') throw new BadRequestException(stage ? 'A new lead starts in an open stage' : 'That stage does not exist');
+    // Custom fields are checked, and those required on every save or at the stage it starts in must be filled (ADM-13).
+    const customClean = await this.cf.clean({ tenantId, userId: creatorId }, 'lead', data.custom ?? undefined, { enforce: true, stageKey: status });
     // Phones and emails: the list sent, else the single one, else the client's own.
     const listOf = (kind: 'phone' | 'email', list: unknown, single: unknown, fromClient: unknown) => {
       if (list !== undefined) return cleanPoints(list, kind, false);
@@ -216,17 +221,21 @@ export class LeadsService {
       salutation: data.salutation || client.contact?.salutation || undefined,
       company_name: data.company_name?.trim() || client.company?.name || undefined,
     };
+    if (stage) {
+      const missing = missingLeadFields(stage.required_fields, data);
+      if (missing.length) throw new BadRequestException(leadRequiredMessage(missing, stage.name));
+    }
 
     // Adding needs a role that allows it; the rest is the system's work (the new lead may be given to someone else by a rule).
     await requireCan(this.db, { tenantId, userId: creatorId }, 'lead', 'add');
     const lead = await asSystem(async () => {
-    const result = await this.db.query(
+    const insert = [
       `INSERT INTO leads (tenant_id, name, email, phone, phone_normalized, email_lower,
                           source, gstin, owner_id, assigned_at, notes, status, created_at,
                           company_name, title, website, city, state_code, expected_value, contact_id, company_id,
                           salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom,
                           utm_source, utm_medium, utm_campaign, utm_content, utm_term, created_by, currency)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $9::uuid IS NOT NULL THEN now() END, $10, 'new', now(),
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $9::uuid IS NOT NULL THEN now() END, $10, $35, now(),
                $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
        RETURNING ${LEAD_COLUMNS}`,
       [
@@ -262,9 +271,13 @@ export class LeadsService {
         // The insert runs as the system (the lead may go to someone else), so the person is named here, not read from the session.
         creatorId ?? null,
         currency,
+        status,
       ],
-      { tenantId }
-    );
+    ] as [string, unknown[]];
+    // Straight into a later stage is the person's own choice, so their role's rule about entering it is asked (crm_guard_move, 138).
+    const result = stage
+      ? await this.db.transaction((client) => withCompanyWide(client, () => client.query(...insert)), { tenantId, userId: creatorId })
+      : await this.db.query(insert[0], insert[1], { tenantId });
     let lead = result.rows[0];
     await logActivity(this.tq(tenantId),{ tenantId, userId: creatorId }, lead.id, 'created', { new: lead.source });
 
@@ -770,33 +783,13 @@ export class LeadsService {
   }
 
   /** Who follows a lead (CRM-25). */
-  async getObservers(tenantId: string, leadId: string) {
-    const t = this.tq(tenantId);
-    if ((await t.query(`SELECT 1 FROM leads WHERE id = $1`, [leadId])).rows.length === 0) throw new NotFoundException('Lead not found');
-    return (
-      await t.query(
-        `SELECT o.user_id, COALESCE(m.full_name, m.email) AS name FROM lead_observers o JOIN tenant_members() m ON m.id = o.user_id WHERE o.lead_id = $1 ORDER BY name`,
-        [leadId]
-      )
-    ).rows;
+  getObservers(tenantId: string, leadId: string) {
+    return getObservers(this.db, { tenantId } as { tenantId: string; userId: string }, 'lead', leadId);
   }
 
-  /** Replaces the lead's observers; people newly added are told (CRM-25). */
-  async setObservers(ctx: Ctx, leadId: string, userIds: unknown) {
-    const users = [...new Set((Array.isArray(userIds) ? userIds : []).filter((x): x is string => typeof x === 'string'))];
-    if (users.length > 50) throw new BadRequestException('A lead can have at most 50 observers');
-    for (const u of users) await this.assertActiveMember(ctx.tenantId, u);
-    const before = (await this.getObservers(ctx.tenantId, leadId)).map((o) => o.user_id as string);
-    const t = this.tq(ctx.tenantId);
-    await t.query(`DELETE FROM lead_observers WHERE lead_id = $1 AND NOT (user_id = ANY($2::uuid[]))`, [leadId, users]);
-    const added = users.filter((u) => !before.includes(u));
-    if (added.length) {
-      await t.query(`INSERT INTO lead_observers (tenant_id, lead_id, user_id) SELECT $1, $2, u FROM unnest($3::uuid[]) u ON CONFLICT DO NOTHING`, [ctx.tenantId, leadId, added]);
-      const lead = await this.getLead(ctx.tenantId, leadId);
-      await this.notifications.notify(ctx, added.filter((u) => u !== ctx.userId), { type: 'lead_watch', title: `You are now watching ${lead?.name ?? 'a lead'}`, link: `/leads?open=${leadId}` });
-    }
-    if (added.length || before.length !== users.length) await logActivity(t, ctx, leadId, 'updated', { body: 'Changed observers' });
-    return this.getObservers(ctx.tenantId, leadId);
+  /** Replaces the lead's observers; people newly added or taken off are told (CRM-25). */
+  setObservers(ctx: Ctx, leadId: string, userIds: unknown) {
+    return setObservers(this.db, ctx as { tenantId: string; userId: string }, 'lead', leadId, userIds, this.notifications);
   }
 
   /** Deleting moves a lead to the recycle bin for 30 days (CRM-29). */
@@ -815,7 +808,7 @@ export class LeadsService {
    */
   async bulk(
     tenantId: string,
-    body: { ids?: string[]; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; status?: string; lost_reason?: string; user_ids?: string[]; visible_to_all?: boolean; run?: string },
+    body: { ids?: string[]; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; status?: string; lost_reason?: string; user_ids?: string[]; mode?: ObserverMode; visible_to_all?: boolean; run?: string },
     actorId?: string
   ) {
     const ctx: Ctx = { tenantId, userId: actorId };
@@ -930,20 +923,8 @@ export class LeadsService {
         }, ctx);
         break;
       }
-      case 'observers': {
-        const users = [...new Set((Array.isArray(body.user_ids) ? body.user_ids : []).filter((x) => typeof x === 'string'))];
-        if (users.length === 0) throw new BadRequestException('Choose at least one person to add as an observer');
-        for (const u of users) await this.assertActiveMember(tenantId, u);
-        const found = (await this.db.query(`SELECT id FROM leads WHERE id = ANY($1::uuid[])`, [ids], { tenantId })).rows.map((r) => r.id as string);
-        await this.db.query(
-          `INSERT INTO lead_observers (tenant_id, lead_id, user_id)
-           SELECT $3, l, u FROM unnest($1::uuid[]) l CROSS JOIN unnest($2::uuid[]) u ON CONFLICT DO NOTHING`,
-          [found, users, tenantId],
-          { tenantId }
-        );
-        await tell(users.filter((u) => u !== actorId), found.length, { type: 'lead_watch', one: 'You are now watching {n} lead', many: 'You are now watching {n} leads' });
-        return reply(found);
-      }
+      case 'observers':
+        return reply((await bulkObservers(this.db, ctx as { tenantId: string; userId: string }, 'lead', ids, body.user_ids, body.mode, run, this.notifications)).done);
       case 'delete':
         result = { rows: (await this.db.transaction((client) => moveToBin(client, 'leads', ids, actorId), { tenantId, userId: actorId })).map((id) => ({ id })) };
         break;

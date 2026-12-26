@@ -32,6 +32,7 @@ import { RowMenu } from '@/components/crm/RowMenu';
 import { PersonFilter } from '@/components/crm/PersonFilter';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
+import { BulkObserversDialog, Observers } from '@/components/crm/Observers';
 import { ImportContacts } from './import-contacts';
 
 export interface Contact {
@@ -244,6 +245,7 @@ export function ContactsView() {
   const reload = useCallback(() => void load(), [load]);
   const announce = useListChannel('crm-contacts', reload);
   const [taskFor, setTaskFor] = useState(false);
+  const [watchFor, setWatchFor] = useState(false);
   const [openFailed, setOpenFailed] = useState<{ target: { type: 'person' | 'company'; id: string }; text: string } | null>(null);
   useEffect(() => {
     // Loading data from the API when the filters change is what this effect is for.
@@ -654,6 +656,7 @@ export function ContactsView() {
           )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
           <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
+          <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>
           <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
           <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
@@ -849,6 +852,22 @@ export function ContactsView() {
           }}
         />
       )}
+      {watchFor && (
+        <BulkObserversDialog
+          path={tab === 'people' ? '/contacts/bulk' : '/companies/bulk'}
+          target={allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked }}
+          count={bulkCount}
+          nouns={tab === 'people' ? ['contact', 'contacts'] : ['company', 'companies']}
+          people={team}
+          onClose={() => setWatchFor(false)}
+          onDone={(msg) => {
+            setWatchFor(false);
+            setTicked(new Set());
+            setAllMatching(false);
+            setNotice({ ok: true, text: msg });
+          }}
+        />
+      )}
       {taskFor && (
         <BulkTaskDialog
           kind={tab === 'people' ? 'contacts' : 'companies'}
@@ -963,6 +982,7 @@ function DetailPanel({
           </Button>
         )}
       </div>
+      <Observers key={`o-${(person ?? company)!.id}`} kind={person ? 'contact' : 'company'} id={(person ?? company)!.id} canEdit={mayEdit} />
       <dl className="flex flex-col gap-2 text-sm">
         <Points kind="email" list={person ? pointsOf(person.emails, person.email) : pointsOf(company?.emails, company?.email)} />
         <Points kind="phone" list={person ? pointsOf(person.phones, person.phone || person.phone_normalized) : pointsOf(company?.phones, company?.phone)} />

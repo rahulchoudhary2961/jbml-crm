@@ -26,7 +26,7 @@ interface Role {
   pipeline_permissions: Record<string, Partial<Record<Action | 'move', Level>>>;
   /** Levels on a company's own record types (CRM-47): there's no general "item" row above these to fall back on, so a type with
    * nothing here is "none", not "as above". Only move (as edit) and automation (as the role's general right) follow something. */
-  type_permissions: Record<string, Partial<Record<Action | 'move' | 'automation', Level>>>;
+  type_permissions: Record<string, Partial<Record<Action | Switch, Level>>>;
   member_ids: string[];
 }
 interface Person {
@@ -143,7 +143,7 @@ export function RolesView() {
     setMessage('');
   };
   /** One setting of a record type; null means "none" (there's no general level to fall back on, unlike a pipeline), or "as edit" for move. */
-  const setType = (typeId: string, action: Action | 'move' | 'automation', level: Level | null) => {
+  const setType = (typeId: string, action: Action | Switch, level: Level | null) => {
     setDraft((d) => {
       if (!d) return d;
       const mine = { ...d.type_permissions[typeId] };
@@ -199,6 +199,8 @@ export function RolesView() {
       typeOverrides[t.id] = Object.fromEntries([...(data?.actions ?? []), 'move' as const].map((a) => [a, draft.type_permissions[t.id]?.[a] ?? null]));
       const automation = draft.type_permissions[t.id]?.automation;
       if (automation !== active.type_permissions[t.id]?.automation) typeOverrides[t.id].automation = automation ?? null;
+      const observer = draft.type_permissions[t.id]?.observer;
+      if (observer !== active.type_permissions[t.id]?.observer) typeOverrides[t.id].observer = observer ?? null;
     }
     await run(
       () => api<RolesData>(`/access/roles/${draft.id}`, { method: 'PUT', body: { permissions, rights, stage_permissions: stageRules, pipeline_permissions: overrides, type_permissions: typeOverrides } }),
@@ -325,7 +327,7 @@ export function RolesView() {
                       <Check label="Manage automation" about={label} disabled={locked} checked={locked || s.automation === 'all'} onChange={(on) => setSwitch(e, 'automation', on ? 'all' : 'none')} />
                     </div>
                     {'observer' in s && (
-                      <Check label="People who observe a lead may view and edit it, whatever is chosen above" disabled={locked} checked={locked || s.observer === 'all'} onChange={(on) => setSwitch(e, 'observer', on ? 'all' : 'none')} />
+                      <Check label="People who observe one of these may also edit it, whatever is chosen above" disabled={locked} checked={locked || s.observer === 'all'} onChange={(on) => setSwitch(e, 'observer', on ? 'all' : 'none')} />
                     )}
                     {e === 'deal' && data.pipelines.length > 1 && (
                       <Extra title="Different in single pipelines" count={data.pipelines.filter((x) => pipelineSet(x.id)).length} help="The deal levels above apply to every pipeline. Here one can differ, for example view all deals in Sales but only their own in Renewals.">
@@ -375,6 +377,7 @@ export function RolesView() {
                       ))}
                       <Check label="Manage automation" about={about} disabled={locked} checked={locked || (p.automation ?? (draft.rights.automation ? 'all' : 'none')) === 'all'} onChange={(on) => setType(t.id, 'automation', on ? 'all' : 'none')} />
                     </div>
+                    <Check label="People who observe one of these may also edit it, whatever is chosen above" about={about} disabled={locked} checked={locked || p.observer === 'all'} onChange={(on) => setType(t.id, 'observer', on ? 'all' : null)} />
                   </KindCard>
                 );
               })}

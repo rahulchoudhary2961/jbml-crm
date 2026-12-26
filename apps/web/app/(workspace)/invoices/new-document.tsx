@@ -56,7 +56,7 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
   const [attempt, setAttempt] = useState(0);
   const [states, setStates] = useState<Record<string, string>>({});
   const [products, setProducts] = useState<Product[]>([]);
-  const [f, setF] = useState({ place_of_supply: '', invoice_date: new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10), notes: '', terms_conditions: '' });
+  const [f, setF] = useState(() => ({ place_of_supply: '', invoice_date: new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10), notes: '', terms_conditions: '' }));
   /** null until the person touches it: a quote then gets the company's usual validity. */
   const [lastDay, setLastDay] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([blank(0)]);

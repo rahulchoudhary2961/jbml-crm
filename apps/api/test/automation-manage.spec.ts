@@ -62,7 +62,7 @@ describe('Automation management', () => {
       item({ name: 'Then', with_previous: true }),
       { stage: s2, kind: 'trigger', type: 'owner_changed', name: 'New owner', settings: {} },
     ] }));
-    expect(b.stages.map((s: any) => s.name)).toEqual(['New', 'Next', 'Won', 'Lost']);
+    expect(b.stages.map((s: any) => s.name)).toEqual(['New', 'Next', 'Deal won', 'Deal lost']);
     expect(b.items.map((i: any) => [i.name, i.position, i.with_previous])).toEqual([['New owner', 0, false], ['Close reminder', 0, false], ['Then', 1, true]]);
     expect(b.items[1]).toMatchObject({ timing_text: '1 day before the close date at 10:00', conditions_text: 'deal value is at least ₹1,000' });
     expect(b).toMatchObject({ can_edit: true, can_test: true });

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { focusSql } from '../common/focus.js';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from '../common/list-sql.js';
 
@@ -21,6 +22,8 @@ export type InvoiceQuery = {
   from?: string;
   to?: string;
   sort: string;
+  /** A sort the person chose is never overridden by focus. */
+  sortGiven: boolean;
   dir: 'asc' | 'desc';
   custom: Record<string, string>;
 };
@@ -88,7 +91,7 @@ export function cleanInvoiceQuery(q: Record<string, unknown> | undefined, defs: 
     const t = text(v, k);
     if (t) custom[k] = t;
   }
-  return { type, status, stage, bucket: bucket as DeadlineBucket | undefined, search: text(q?.search, 'search', 100), owner, from, to, sort, dir: dir as 'asc' | 'desc', custom };
+  return { type, status, stage, bucket: bucket as DeadlineBucket | undefined, search: text(q?.search, 'search', 100), owner, from, to, sort, sortGiven: !!text(q?.sort, 'sort'), dir: dir as 'asc' | 'desc', custom };
 }
 
 export function invoiceWhere(q: InvoiceQuery, params: unknown[], defs: FieldDef[] = []): string {
@@ -119,5 +122,6 @@ export function invoiceOrder(q: InvoiceQuery, defs: FieldDef[] = []): string {
   const f = CF_CODE.test(q.sort) ? defs.find((d) => d.code === q.sort) : undefined;
   // Newest created first within a day, and id last so paging never repeats or skips a row.
   const tie = q.sort === 'date' ? `, i.created_at ${dir}` : '';
-  return `${f ? customOrder('i', f) : INVOICE_SORTS[q.sort]} ${dir} NULLS LAST${tie}, i.id ${dir}`;
+  const focus = q.sortGiven ? '' : `${focusSql('i', 'invoice')} DESC NULLS LAST, `;
+  return `${focus}${f ? customOrder('i', f) : INVOICE_SORTS[q.sort]} ${dir} NULLS LAST${tie}, i.id ${dir}`;
 }

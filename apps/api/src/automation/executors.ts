@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { ChatService } from '../collab/chat.service.js';
+import { getObservers, setObservers, type ObservedType } from '../collab/observers.js';
 import { LeadsService } from '../leads/leads.service.js';
 import { LeadStagesService } from '../leads/lead-stages.service.js';
 import { LeadConversionService } from '../leads/lead-conversion.service.js';
@@ -329,12 +330,13 @@ export class AutomationExecutors {
   }
 
   async r_change_observers(x: X): Promise<Outcome> {
-    if (x.entity !== 'lead') fail('Only leads have observers');
+    if (x.entity === 'quote') fail('Quotes have no observers');
+    const kind = x.entity as ObservedType;
     const list = await this.people(x, x.s.people, 'people');
-    const now = (await this.leads.getObservers(x.tenantId, x.recordId)).map((o) => o.user_id as string);
+    const now = (await getObservers(this.db, this.ctx(x), kind, x.recordId)).map((o) => o.user_id);
     const next = x.s.action === 'replace' ? list : x.s.action === 'remove' ? now.filter((u) => !list.includes(u)) : [...new Set([...now, ...list])];
     if (x.test) return { message: `Would set ${next.length} observers` };
-    await this.leads.setObservers(this.ctx(x), x.recordId, next);
+    await setObservers(this.db, this.ctx(x), kind, x.recordId, next);
     return { message: `Observers: ${next.length}` };
   }
 

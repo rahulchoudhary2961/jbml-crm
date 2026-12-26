@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { focusSql } from '../common/focus.js';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from '../common/list-sql.js';
 import { COUNTER_IDS, bucketSql, cleanBucket, cleanCounter, counterSql } from '../common/counters.js';
@@ -268,8 +269,8 @@ export function whereSql(q: ReturnType<typeof cleanQuery>, params: unknown[], me
 export function orderSql(q: ReturnType<typeof cleanQuery>, defs: FieldDef[] = []): string {
   const dir = q.dir === 'asc' ? 'ASC' : 'DESC';
   const sortField = CF_CODE.test(q.sort) ? defs.find((d) => d.code === q.sort) : undefined;
-  // Under the default sort, leads in focus (a new incoming item, a comment from someone else) come first. A sort the person
+  // Under the default sort, leads in focus (a new incoming item, a comment from someone else, a to-do that is due) come first. A sort the person
   // chose is never overridden. id last so paging never repeats or skips a row when values tie.
-  const focus = q.sortGiven ? '' : 'l.attention_at DESC NULLS LAST, ';
+  const focus = q.sortGiven ? '' : `${focusSql('l', 'lead')} DESC NULLS LAST, `;
   return `${focus}${sortField ? customOrder('l', sortField) : SORTS[q.sort]} ${dir} NULLS LAST, l.id ${dir}`;
 }

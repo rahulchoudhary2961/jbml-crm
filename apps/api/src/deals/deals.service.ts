@@ -1,8 +1,10 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import { focusSql } from '../common/focus.js';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { bucketSql, counterSql } from '../common/counters.js';
 import { NotificationsService } from '../collab/notifications.service.js';
+import { bulkObservers, type ObserverMode } from '../collab/observers.js';
 import { STAGE_COLORS } from '../leads/lead-stages.service.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, companyWide, hasRight, refuseEdit, requireCan, requirePipelineAdd, withCompanyWide } from '../common/access.js';
@@ -469,7 +471,7 @@ export class DealsService {
     const r = await this.db.query(
       `SELECT x.* FROM (
          SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS},
-                row_number() OVER (PARTITION BY d.stage_id ORDER BY d.attention_at DESC NULLS LAST, d.updated_at DESC, d.id) AS rn,
+                row_number() OVER (PARTITION BY d.stage_id ORDER BY ${focusSql('d', 'deal')} DESC NULLS LAST, d.updated_at DESC, d.id) AS rn,
                 count(*) OVER (PARTITION BY d.stage_id)::int AS stage_total,
                 sum(${DEAL_INR()}) OVER (PARTITION BY d.stage_id)::bigint AS stage_value
            FROM ${DealsService.FROM} WHERE ${where}
@@ -557,7 +559,7 @@ export class DealsService {
     const result = await this.db.query(
       `SELECT ${DEAL_COLUMNS}, ${DEAL_FLAGS} FROM ${DEAL_FROM}
        WHERE d.pipeline_id = $1 AND d.status = ANY($2::text[])${repeatSql}
-       ORDER BY d.attention_at DESC NULLS LAST, d.updated_at DESC, d.id`,
+       ORDER BY ${focusSql('d', 'deal')} DESC NULLS LAST, d.updated_at DESC, d.id`,
       params,
       { tenantId }
     );
@@ -856,12 +858,16 @@ export class DealsService {
    * Every change is still logged per deal (CRM-06). Deals a stage would reject are skipped
    * and named, never half-moved.
    */
-  async bulk(ctx: Ctx, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string; pipeline_id?: string; status?: string; lost_reason?: string; visible_to_all?: unknown }) {
+  async bulk(ctx: Ctx, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string; pipeline_id?: string; status?: string; lost_reason?: string; visible_to_all?: unknown; user_ids?: unknown; mode?: ObserverMode }) {
     // Ticked rows, or every deal matching the list's filters ("all 1,200 matching").
     const ids = body?.filter && typeof body.filter === 'object' ? await this.idsMatching(ctx, body.filter) : Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
     if (ids.length === 0) throw new BadRequestException('Select at least one deal');
     if (ids.length > 5000) throw new BadRequestException('Select at most 5,000 deals at a time');
-    if (!['assign', 'stage', 'pipeline', 'status', 'visibility', 'delete'].includes(body.action ?? '')) throw new BadRequestException('action must be assign, stage, pipeline, status, visibility or delete');
+    if (body.action === 'observers') {
+      const { updated, skipped } = await bulkObservers(this.db, { tenantId: ctx.tenantId, userId: ctx.userId! }, 'deal', ids, body.user_ids, body.mode);
+      return { updated, skipped };
+    }
+    if (!['assign', 'stage', 'pipeline', 'status', 'visibility', 'delete'].includes(body.action ?? '')) throw new BadRequestException('action must be assign, stage, pipeline, status, visibility, observers or delete');
     if (body.action === 'pipeline') {
       if (!body.pipeline_id || !UUID.test(body.pipeline_id)) throw new BadRequestException('Choose a pipeline');
       await requirePipelineAdd(this.db, ctx, body.pipeline_id);

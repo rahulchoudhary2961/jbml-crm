@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { lockInScope, withCompanyWide } from './access.js';
 import { UUID } from './list-sql.js';
 import { moveToBin } from './recycle.js';
+import { bulkObservers, type ObserverMode } from '../collab/observers.js';
 import type { DatabaseService } from '../database/database.service.js';
 
 export const MAX_BULK = 5000;
@@ -30,14 +31,19 @@ export async function bulkRecords(
   db: DatabaseService,
   ctx: { tenantId: string; userId: string },
   table: Table,
-  body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; visible_to_all?: unknown },
+  body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; visible_to_all?: unknown; user_ids?: unknown; mode?: ObserverMode },
   idsMatching: (filter: Record<string, unknown>) => Promise<string[]>,
   /** Extra SQL a delete must satisfy, for records only some of which can be deleted (an invoice is cancelled, not deleted). */
   deleteWhere = ''
 ) {
+  if (body?.action === 'observers') {
+    const kind = table === 'contacts' ? 'contact' : table === 'companies' ? 'company' : 'invoice';
+    const { updated, skipped } = await bulkObservers(db, ctx, kind, await recordIds(body, idsMatching), body.user_ids, body.mode);
+    return { updated, skipped };
+  }
   // Invoices have no "visible to everyone" choice on their screens, so only contacts and companies take it.
   const actions = table === 'invoices' ? ['assign', 'delete'] : ['assign', 'delete', 'visibility'];
-  if (!actions.includes(body?.action ?? '')) throw new BadRequestException(table === 'invoices' ? 'action must be assign or delete' : 'action must be assign, delete or visibility');
+  if (!actions.includes(body?.action ?? '')) throw new BadRequestException(table === 'invoices' ? 'action must be assign, observers or delete' : 'action must be assign, observers, delete or visibility');
   if (body.action === 'visibility' && typeof body.visible_to_all !== 'boolean') throw new BadRequestException('Visible to everyone must be yes or no');
   const ids = await recordIds(body, idsMatching);
   const owner = body.owner_id ?? null;

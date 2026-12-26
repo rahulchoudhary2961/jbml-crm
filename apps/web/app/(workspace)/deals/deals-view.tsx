@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DealActivityBoard, DealCalendar } from './deal-views';
 import { NewDealDialog } from './new-deal';
+import { BoardSettings, CardFields, QuickAdd, useCardSetup } from '@/components/crm/BoardFields';
 import { MoveSelect } from '@/components/crm/MoveSelect';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { ExportMenu } from '@/components/crm/ExportMenu';
@@ -29,6 +30,7 @@ import { PersonFilter } from '@/components/crm/PersonFilter';
 import { HoverCard } from '@/components/crm/HoverCard';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
+import { BulkObserversDialog } from '@/components/crm/Observers';
 
 type View = 'open' | 'won' | 'lost';
 type BulkAction = 'assign' | 'stage' | 'pipeline' | 'won' | 'lost' | 'open' | 'delete';
@@ -119,6 +121,7 @@ export function DealsView() {
     setPage(0);
   };
   const [taskFor, setTaskFor] = useState(false);
+  const [watchFor, setWatchFor] = useState(false);
   const [stageFilter, setStageFilter] = useState('any');
   const [repeat, setRepeat] = useState('any');
   const [counter, setCounter] = useState<DealCounter | ''>('');
@@ -225,6 +228,7 @@ export function DealsView() {
   const counts = (listData?.counters ?? {}) as Record<DealCounter, number>;
   /** The deals on screen: the list's page, or every board column's loaded cards. */
   const shown = useMemo(() => (layout === 'board' && view === 'open' ? Object.values(boardData ?? {}).flatMap((st) => st.deals) : (listData?.deals ?? [])), [layout, view, boardData, listData]);
+  const cards = useCardSetup('deal', shown, layout === 'board' && view === 'open');
   const pickCounter = (c: DealCounter | '') => {
     setCounter(c);
     if (c && countersFor && !PERSON.test(owner)) {
@@ -572,6 +576,7 @@ export function DealsView() {
           onApply={applyView}
           onColumns={setColumns}
         />
+        {layout === 'board' && view === 'open' && <span className="ml-auto"><BoardSettings entity="deal" /></span>}
         <div role="group" aria-label="Layout" className="flex">
           {(['board', 'list', 'activities', 'calendar'] as const).map((l, i, all) => (
             <button
@@ -701,6 +706,7 @@ export function DealsView() {
           {view !== 'lost' && <Button size="sm" onClick={() => { setBulk('lost'); setBulkValue(''); }}>Mark lost</Button>}
           {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
           <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
+          <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>
           <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
           <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
@@ -915,6 +921,23 @@ export function DealsView() {
                   </p>
                   {stage.required_fields?.length > 0 && <p className="text-xs text-ink-500">Needs: {stage.required_fields.map((f) => REQUIRABLE[f] ?? f).join(', ')}</p>}
                 </div>
+                {canAddHere && (
+                  <QuickAdd
+                    entity="deal"
+                    noun="deal"
+                    stageKey={stage.id}
+                    stageName={stage.name}
+                    first={first}
+                    required={stage.required_fields}
+                    people={people}
+                    path="/deals"
+                    body={{ pipeline_id: pipeline.id, stage_id: stage.id }}
+                    onAdded={(name) => {
+                      setNotice({ ok: true, text: `${name} added to ${stage.name}.` });
+                      void loadBoard();
+                    }}
+                  />
+                )}
                 {col.map((d) => (
                   <article
                     key={d.id}
@@ -927,9 +950,10 @@ export function DealsView() {
                     <Link href={`/deals/${d.id}`} className="text-md font-semibold text-ink hover:underline">
                       {d.name}
                     </Link>
-                    <p className="text-sm text-ink-500">{d.company_name ?? d.contact_name ?? 'No contact yet'}</p>
+                    {!cards && <p className="text-sm text-ink-500">{d.company_name ?? d.contact_name ?? 'No contact yet'}</p>}
                     {d.attention_at && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">needs attention</span>}
                     {d.repeat_kind && <span className="w-fit rounded-sm bg-info-subtle px-1 text-xs text-info-strong">{REPEAT_LABEL[d.repeat_kind]}</span>}
+                    {cards ? <CardFields setup={cards} record={d} people={people} /> : (
                     <div className="flex items-center justify-between text-sm">
                       <span className="font-semibold" title={d.currency && d.currency !== 'INR' ? money(currencies, d.value, d.currency, d.value_inr) : undefined}>{formatMoney(d.value, currencyOf(currencies, d.currency))}</span>
                       <span className="flex items-center gap-1 text-ink-500">
@@ -937,6 +961,7 @@ export function DealsView() {
                         <PersonAvatar person={personById(people, d.owner_id)} />
                       </span>
                     </div>
+                    )}
                     <div className="hidden items-center gap-2 text-xs text-ink-500 group-focus-within:flex group-hover:flex">
                       Move to
                       <MoveSelect label={`Move ${d.name} to`} cardId={d.id} className="h-7 flex-1 rounded-md border border-line bg-surface px-1 text-xs" value={d.stage_id ?? ''} onMove={(to) => move(d, to)}>
@@ -1001,6 +1026,22 @@ export function DealsView() {
           people={people}
           onClose={() => setNewOpen(false)}
           onCreated={(d) => router.push(`/deals/${d.id}`)}
+        />
+      )}
+      {watchFor && (
+        <BulkObserversDialog
+          path="/deals/bulk"
+          target={allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: visibleSelected }}
+          count={bulkCount}
+          nouns={['deal', 'deals']}
+          people={people}
+          onClose={() => setWatchFor(false)}
+          onDone={(msg) => {
+            setWatchFor(false);
+            setSelected(new Set());
+            setAllMatching(false);
+            setNotice({ ok: true, text: msg });
+          }}
         />
       )}
       {taskFor && (

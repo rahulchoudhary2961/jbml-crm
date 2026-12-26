@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { focusSql } from '../common/focus.js';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { GST_STATES, documentTotals, gstSplit, lineAmounts } from '../common/gst.js';
@@ -15,7 +16,7 @@ import { checkMove, cleanStatus, hasInvoice, lockDocument, outcomeOf, type Docum
 const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
   i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
   i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom, i.owner_id, i.stage_id,
-  (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at`;
+  (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at, ${focusSql('i', 'invoice')} AS focus_at`;
 
 /** The stage a document sits in, for lists and cards (CRM-39). */
 const STAGE_COLUMNS = `ds.name AS stage_name, ds.color AS stage_color, ds.semantic AS stage_semantic`;
@@ -172,7 +173,7 @@ export class InvoicesService {
       this.db.query(
         `SELECT x.* FROM (
            SELECT ${LIST_COLUMNS}, ${STAGE_COLUMNS}, ${CAN_EDIT('i')} AS can_edit,
-                  row_number() OVER (PARTITION BY i.stage_id ORDER BY i.invoice_date DESC, i.created_at DESC, i.id DESC) AS rn,
+                  row_number() OVER (PARTITION BY i.stage_id ORDER BY ${focusSql('i', 'invoice')} DESC NULLS LAST, i.invoice_date DESC, i.created_at DESC, i.id DESC) AS rn,
                   count(*) OVER (PARTITION BY i.stage_id)::int AS stage_total,
                   sum(i.total_in_paise) OVER (PARTITION BY i.stage_id)::bigint AS stage_value
              FROM invoices i LEFT JOIN document_stages ds ON ds.id = i.stage_id WHERE ${where}
@@ -261,7 +262,7 @@ export class InvoicesService {
   }
 
   /** Hand over many quotes or invoices, or delete quotes (an invoice is cancelled, never deleted). */
-  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null }) {
+  async bulk(ctx: { tenantId: string; userId: string }, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; user_ids?: unknown; mode?: 'add' | 'remove' | 'replace' }) {
     return bulkRecords(this.db, ctx, 'invoices', body, (f) => this.idsMatching(ctx, f), "AND invoice_type = 'quote'");
   }
 

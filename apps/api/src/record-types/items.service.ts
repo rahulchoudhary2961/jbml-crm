@@ -1,8 +1,10 @@
 import { BadRequestException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
+import { focusSql } from '../common/focus.js';
 import type { PoolClient } from 'pg';
 import { canEditSql, lockInScope, refuseEdit, withCompanyWide } from '../common/access.js';
 import { MAX_BULK } from '../common/bulk.js';
 import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from '../common/list-sql.js';
+import { bulkObservers, type ObserverMode } from '../collab/observers.js';
 import { moveToBin } from '../common/recycle.js';
 import { canSee, CustomFieldsService, type FieldDef, type ItemEntity } from '../custom-fields/custom-fields.service.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -40,6 +42,8 @@ export type ItemQuery = {
   from?: string;
   to?: string;
   sort: string;
+  /** A sort the person chose is never overridden by focus (CRM-32). */
+  sortGiven: boolean;
   dir: 'asc' | 'desc';
   custom: Record<string, string>;
 };
@@ -75,6 +79,7 @@ export function cleanItemQuery(raw: Record<string, unknown> | undefined, type: R
     from,
     to,
     sort,
+    sortGiven: !!text(raw?.sort, 'sort'),
     dir: (dirRaw as 'asc' | 'desc' | undefined) ?? (DESC_BY_DEFAULT.includes(sort) ? 'desc' : 'asc'),
     custom,
   };
@@ -87,7 +92,7 @@ const scopeSql = (action: 'delete', alias: string) => {
 
 const SELECT = `SELECT i.id, i.record_type_id, i.title, i.stage_id, s.name AS stage_name, s.color AS stage_color, s.semantic AS stage_semantic,
        i.owner_id, om.name AS owner_name, i.visible_to_all, i.custom, i.amount_in_paise, i.amount_manual, i.products_total_in_paise, i.products_count,
-       i.created_by, i.updated_by, i.created_at, i.updated_at, i.stage_changed_at, ${canEditSql('crm_items', 'i')} AS can_edit
+       i.created_by, i.updated_by, i.created_at, i.updated_at, i.stage_changed_at, ${canEditSql('crm_items', 'i')} AS can_edit, ${focusSql('i', 'item')} AS focus_at
   FROM crm_items i
   JOIN crm_record_type_stages s ON s.id = i.stage_id
   LEFT JOIN (SELECT id, COALESCE(full_name, email) AS name FROM tenant_members()) om ON om.id = i.owner_id`;
@@ -130,7 +135,7 @@ export class ItemsService {
   private order(q: ItemQuery, defs: FieldDef[]): string {
     const def = CF_CODE.test(q.sort) ? defs.find((d) => d.code === q.sort) : undefined;
     const col = def ? customOrder('i', def) : SORTS[q.sort];
-    return `${col} ${q.dir.toUpperCase()} NULLS LAST, i.id`;
+    return `${q.sortGiven ? '' : 'focus_at DESC NULLS LAST, '}${col} ${q.dir.toUpperCase()} NULLS LAST, i.id`;
   }
 
   private async setup(ctx: ItemCtx, typeId: string, raw: Record<string, unknown> | undefined, client: Q) {
@@ -153,11 +158,11 @@ export class ItemsService {
     }, ctx);
   }
 
-  /** The board: each stage's first `take` items (most recently changed first), its true count and the sum of its amounts, in one query. */
+  /** The board: each stage's first `take` items (those that need someone first, then the most recently changed), its true count and the sum of its amounts, in one query. */
   async board(ctx: ItemCtx, typeId: string, raw: Record<string, unknown> = {}, take = 25) {
     const n = Math.min(Math.max(Math.floor(take) || 25, 1), 100);
     return this.db.transaction(async (client) => {
-      const { type, q, defs } = await this.setup(ctx, typeId, { ...raw, stage: undefined, sort: raw.sort ?? 'updated' }, client);
+      const { type, q, defs } = await this.setup(ctx, typeId, { ...raw, stage: undefined }, client);
       const params: unknown[] = [typeId];
       const where = this.where(q, defs, params);
       const rows = (
@@ -421,8 +426,8 @@ export class ItemsService {
    * Hand over, move to a stage, or delete many items: the ticked ids or everything a filter matches (up to 5,000). Only items the person
    * may change are touched; the rest are named and left. A move checks each item's required fields and skips those missing one.
    */
-  async bulk(ctx: ItemCtx & { userId: string }, typeId: string, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string }) {
-    if (!['assign', 'delete', 'stage'].includes(body?.action ?? '')) throw new BadRequestException('action must be assign, stage or delete');
+  async bulk(ctx: ItemCtx & { userId: string }, typeId: string, body: { ids?: unknown; filter?: Record<string, unknown>; action?: string; owner_id?: string | null; stage_id?: string; user_ids?: unknown; mode?: ObserverMode }) {
+    if (!['assign', 'delete', 'stage', 'observers'].includes(body?.action ?? '')) throw new BadRequestException('action must be assign, stage, observers or delete');
     const type = await this.types.get(ctx, typeId);
     const ids =
       body?.filter && typeof body.filter === 'object'
@@ -432,6 +437,11 @@ export class ItemsService {
           : [];
     if (ids.length === 0) throw new BadRequestException('Choose at least one item');
     if (ids.length > MAX_BULK) throw new BadRequestException(`Choose at most ${MAX_BULK.toLocaleString('en-IN')} items at a time`);
+    if (body.action === 'observers') {
+      const own = (await this.db.query(`SELECT id FROM crm_items WHERE id = ANY($1::uuid[]) AND record_type_id = $2`, [ids, typeId], ctx)).rows.map((r) => r.id as string);
+      const { updated, skipped } = await bulkObservers(this.db, ctx, 'item', own, body.user_ids, body.mode);
+      return { updated, skipped };
+    }
     if (body.action === 'stage') {
       if (!type.stages.some((s) => s.id === body.stage_id)) throw new BadRequestException('Choose one of this record type’s stages');
       const skipped: { id: string; reason: string }[] = [];

@@ -20,6 +20,7 @@ import { ProductLines } from '@/components/crm/ProductLines';
 import { RecurringPanel } from '@/components/crm/RecurringPanel';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { LinkedItems } from '@/components/crm/LinkedItems';
+import { Observers } from '@/components/crm/Observers';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
 import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
 import { CallLog } from '@/components/crm/CallLog';
@@ -295,6 +296,8 @@ export function DealPage({ id }: { id: string }) {
           </li>
         ))}
       </ol>
+
+      <Observers key={id} kind="deal" id={id} people={people} canEdit={can(access, 'deal', 'edit')} onChanged={() => void load()} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="flex flex-col gap-4 lg:col-span-2">

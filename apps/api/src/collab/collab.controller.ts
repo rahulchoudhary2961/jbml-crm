@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { ChatService } from './chat.service.js';
 import { NotificationsService } from './notifications.service.js';
@@ -52,8 +52,13 @@ export class CollabController {
   }
 
   @Post('chats/:id/members')
-  addMembers(@NestRequest() req: any, @Param('id') id: string, @Body() body: { user_ids?: string[] }) {
-    return this.chat.addMembers(ctx(req), id, body?.user_ids ?? []);
+  addMembers(@NestRequest() req: any, @Param('id') id: string, @Body() body: { user_ids?: string[]; show_history?: boolean }) {
+    return this.chat.addMembers(ctx(req), id, body?.user_ids ?? [], body?.show_history !== false);
+  }
+
+  @Delete('chats/:id/members/:userId')
+  removeMember(@NestRequest() req: any, @Param('id') id: string, @Param('userId') userId: string) {
+    return this.chat.removeMember(ctx(req), id, userId);
   }
 
   @Post('chats/:id/leave')

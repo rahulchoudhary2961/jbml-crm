@@ -24,6 +24,7 @@ import { NewDocumentDialog, type DocumentStart } from './new-document';
 import { InvoiceBoard, InvoiceDeadlines, confirmCancelStage } from './invoice-views';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
+import { BulkObserversDialog, Observers } from '@/components/crm/Observers';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
 import { AutomationPanel } from '@/components/crm/AutomationPanel';
 import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
@@ -122,6 +123,7 @@ export function InvoicesView() {
   const [team, setTeam] = useState<Person[]>([]);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [allMatching, setAllMatching] = useState(false);
+  const [watchFor, setWatchFor] = useState(false);
   const [bulk, setBulk] = useState<'assign' | 'delete' | null>(null);
   const [bulkOwner, setBulkOwner] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -472,6 +474,7 @@ export function InvoicesView() {
             <Button size="sm" onClick={() => setAllMatching(true)}>Select all {total.toLocaleString('en-IN')} matching</Button>
           )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
+          {tab === 'invoice' && <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>}
           {tab === 'quote' && <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>}
           <Button size="sm" onClick={() => { setTicked(new Set()); setAllMatching(false); }}>Clear selection</Button>
           {bulk && (
@@ -490,6 +493,22 @@ export function InvoicesView() {
         </div>
       )}
 
+      {watchFor && (
+        <BulkObserversDialog
+          path="/invoices/bulk"
+          target={allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: pageTicked }}
+          count={bulkCount}
+          nouns={['invoice', 'invoices']}
+          people={team}
+          onClose={() => setWatchFor(false)}
+          onDone={(msg) => {
+            setWatchFor(false);
+            setTicked(new Set());
+            setAllMatching(false);
+            setNotice({ ok: true, text: msg });
+          }}
+        />
+      )}
       {loading || (!error && !showing) ? (
         <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>
       ) : error ? (
@@ -503,7 +522,7 @@ export function InvoicesView() {
           Try another search or filter.
         </StateBox>
       ) : layout === 'board' ? (
-        <InvoiceBoard kind={tab} query={viewQs} version={data} canMove={canEditList} onOpen={setOpenId} onNotice={(ok, text) => setNotice({ ok, text })} onChanged={reload} />
+        <InvoiceBoard kind={tab} people={team} onNew={can(access, tab, 'add') ? () => setDraft({ kind: tab }) : undefined} query={viewQs} version={data} canMove={canEditList} onOpen={setOpenId} onNotice={(ok, text) => setNotice({ ok, text })} onChanged={reload} />
       ) : layout === 'activities' ? (
         <InvoiceDeadlines kind={tab} query={viewQs} version={data} onOpen={setOpenId} onNotice={(ok, text) => setNotice({ ok, text })} />
       ) : (
@@ -863,6 +882,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
           </Button>
         )}
       </div>
+      {!isQuote && <Observers key={`o-${inv.id}`} kind="invoice" id={inv.id} canEdit={mayEdit} />}
       {!inv.seller.state && (
         <p className="rounded-md border border-warning-line bg-warning-faint p-2 text-sm text-warning-strong">
           Your company has no GST state yet. <Link href="/settings/company" className="underline">Add your GSTIN</Link> so this splits CGST/SGST vs IGST correctly.

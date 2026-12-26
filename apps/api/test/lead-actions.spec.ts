@@ -110,7 +110,7 @@ describe('Lead group actions', () => {
     await leads.updateLead(tenantA, lead.id, { status: 'contacted' }, ann);
     expect(notify).toHaveBeenCalledWith(expect.anything(), [ajay], expect.objectContaining({ title: expect.stringContaining('Watched moved to Contacted') }));
     // Someone who is not in the company cannot be added.
-    await expect(leads.setObservers(A(), lead.id, [bea])).rejects.toThrow(/active member/);
+    await expect(leads.setObservers(A(), lead.id, [bea])).rejects.toThrow(/active in your team/);
     const other = await leads.createLead(tenantA, { name: 'Also watched', phone: '9822000002' }, ann);
     expect(await leads.bulk(tenantA, { ids: [lead.id, other.id], action: 'observers', user_ids: [ajay] }, ann)).toEqual({ updated: 2 });
     expect((await leads.getObservers(tenantA, other.id)).map((o: any) => o.user_id)).toEqual([ajay]);

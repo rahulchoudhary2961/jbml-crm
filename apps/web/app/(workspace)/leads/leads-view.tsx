@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Boxes } from '@/components/crm/Boxes';
+import { Observers } from '@/components/crm/Observers';
 import { ListSelect } from '@/components/crm/ListSelect';
 import { Button, Labeled, Modal, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
@@ -26,6 +27,7 @@ import { isAdmin, useMe } from '@/lib/session';
 import { ClientField, type ClientValue } from '@/components/crm/ClientPicker';
 import { Activities } from '@/components/crm/Activities';
 import { LeadActivityBoard, LeadCalendar } from './lead-views';
+import { BoardSettings, CardFields, QuickAdd, useCardSetup } from '@/components/crm/BoardFields';
 import { PointsField, cleanPointList, pointsOf, type Point } from '@/components/crm/PointsField';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -641,6 +643,7 @@ function LeadsScreen() {
 
   /** The chosen columns in the person's own order (CRM-34): the headings and the cells both follow this one list. */
   const listColumns = shownColumns(columns, allColumns);
+  const cards = useCardSetup('lead', leads, layout === 'board');
   const leadCell = (col: ColumnSpec, l: Lead) => {
     const canEdit = !!l.can_edit && canEditLeads;
     const td = (body: ReactNode, className = 'text-ink-700') => (
@@ -806,6 +809,7 @@ function LeadsScreen() {
           onColumns={setColumns}
         />
         <div className="flex flex-wrap items-center gap-2">
+        {layout === 'board' && <BoardSettings entity="lead" />}
         {(layout === 'list' || layout === 'board') && (
           <label className="flex items-center gap-1 text-sm text-ink-500">
             Sort by
@@ -1104,6 +1108,24 @@ function LeadsScreen() {
                     {value > 0 && ` · ${rupees(value)}`}
                   </span>
                 </header>
+                {stg.semantic === 'open' && !noNewLeads && can(access, 'lead', 'add') && (
+                  <QuickAdd
+                    entity="lead"
+                    noun="lead"
+                    stageKey={st}
+                    stageName={stageName(st)}
+                    first={st === 'new'}
+                    required={stg.required_fields}
+                    people={people}
+                    path="/leads"
+                    body={{ status: st }}
+                    onAdded={(name, lead) => {
+                      const dups = (lead.duplicates as Lead[] | undefined)?.length ?? 0;
+                      setNotice({ tone: 'ok', text: `${name} added to ${stageName(st)}.${dups ? ` It may be a duplicate of ${dups} other lead${dups === 1 ? '' : 's'}.` : ''}` });
+                      void afterChange();
+                    }}
+                  />
+                )}
                 {col.length === 0 && <p className="px-1 py-4 text-center text-sm text-ink-500">No leads</p>}
                 {col.slice(0, BOARD_LIMIT).map((l) => {
                   const o = personById(people, l.owner_id);
@@ -1124,14 +1146,16 @@ function LeadsScreen() {
                       <button type="button" onClick={() => setOpenId(l.id)} className="text-left font-medium text-ink hover:underline">
                         {l.name}
                       </button>
-                      <p className="text-xs text-ink-500">{[l.company_name, l.phone].filter(Boolean).join(' · ') || '—'}</p>
+                      {cards ? <CardFields setup={cards} record={l} people={people} /> : <p className="text-xs text-ink-500">{[l.company_name, l.phone].filter(Boolean).join(' · ') || '—'}</p>}
                       {sort === 'activity' && l.last_activity_at && <p className="text-xs text-ink-500">Last activity {formatDateTime(l.last_activity_at)}</p>}
-                      <div className="mt-1 flex items-center justify-between gap-2 text-xs text-ink-500">
-                        <span className="flex items-center gap-1">
-                          {o ? <PersonAvatar person={o} /> : 'Unassigned'}
-                        </span>
-                        {l.expected_value ? <span>{formatMoney(l.expected_value, currencyOf(currencies, l.currency))}</span> : <span>{formatDate(l.created_at)}</span>}
-                      </div>
+                      {!cards && (
+                        <div className="mt-1 flex items-center justify-between gap-2 text-xs text-ink-500">
+                          <span className="flex items-center gap-1">
+                            {o ? <PersonAvatar person={o} /> : 'Unassigned'}
+                          </span>
+                          {l.expected_value ? <span>{formatMoney(l.expected_value, currencyOf(currencies, l.currency))}</span> : <span>{formatDate(l.created_at)}</span>}
+                        </div>
+                      )}
                       {l.status !== 'converted' && (
                         <div className="mt-1 flex items-center gap-1 text-xs text-ink-500">
                           <MoveSelect
@@ -1685,69 +1709,6 @@ function BulkActionDialog({ kind, onStart, count, people, me, picked, onClose, o
   );
 }
 
-/** People who follow a lead and hear when its stage changes (CRM-25). */
-function ObserversRow({ lead, people, onChanged }: { lead: Lead; people: Person[]; onChanged: (msg?: string) => void }) {
-  const [observers, setObservers] = useState<{ user_id: string; name: string }[] | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [error, setError] = useState('');
-  useEffect(() => {
-    api<{ observers: { user_id: string; name: string }[] }>(`/leads/${lead.id}/observers`)
-      .then((d) => setObservers(d.observers))
-      .catch(() => setObservers([]));
-  }, [lead.id]);
-  const save = async () => {
-    setError('');
-    try {
-      const d = await api<{ observers: { user_id: string; name: string }[] }>(`/leads/${lead.id}/observers`, { method: 'PUT', body: { user_ids: [...picked] } });
-      setObservers(d.observers);
-      setEditing(false);
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the observers');
-    }
-  };
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="text-ink-500">Observers:</span>
-      {observers === null ? <span className="text-ink-500">Loading…</span> : observers.length === 0 ? <span className="text-ink-500">none</span> : observers.map((o) => <span key={o.user_id} className="rounded-full bg-surface-subtle px-2 py-0.5">{o.name}</span>)}
-      {!editing && (
-        <button type="button" className="text-primary hover:underline" onClick={() => { setPicked(new Set((observers ?? []).map((o) => o.user_id))); setEditing(true); }}>
-          Change
-        </button>
-      )}
-      {editing && (
-        <span className="flex w-full flex-col gap-1 rounded-md border border-line p-2">
-          {activePeople(people).map((p) => (
-            <label key={p.id} className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={picked.has(p.id)}
-                onChange={(e) => {
-                  const next = new Set(picked);
-                  if (e.target.checked) next.add(p.id);
-                  else next.delete(p.id);
-                  setPicked(next);
-                }}
-              />
-              {p.name}
-            </label>
-          ))}
-          {error && <span role="alert" className="text-danger-text">{error}</span>}
-          <span className="flex gap-2">
-            <Button size="sm" variant="primary" onClick={() => void save()}>
-              Save observers
-            </Button>
-            <Button size="sm" onClick={() => setEditing(false)}>
-              Cancel
-            </Button>
-          </span>
-        </span>
-      )}
-    </div>
-  );
-}
-
 /** A sortable column heading: click to sort, click again to reverse. */
 function SortHead({ id, label, sort, dir, onSort, right }: { id: SortKey; label: string; sort: SortKey; dir: 'asc' | 'desc'; onSort: (k: SortKey) => void; right?: boolean }) {
   const on = sort === id;
@@ -2160,7 +2121,7 @@ function LeadPanel({
           Repeat lead: {[lead.client_contact_name, lead.client_company_name].filter(Boolean).join(' at ') || 'this client'} is already in your CRM. Converting makes a deal for them.
         </p>
       )}
-      <ObserversRow lead={lead} people={people} onChanged={() => onChanged()} />
+      <Observers key={lead.id} kind="lead" id={lead.id} people={people} canEdit={can(access, 'lead', 'edit')} onChanged={() => onChanged()} />
 
       {converted && (
         <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-subtle p-3 text-base">

@@ -3,7 +3,9 @@ import { randomUUID } from 'crypto';
 import { DatabaseService } from '../database/database.service.js';
 import { PeopleService } from '../tasks/people.service.js';
 import { TasksService } from '../tasks/tasks.service.js';
+import { lockInScope } from '../common/access.js';
 import { NotificationsService } from './notifications.service.js';
+import { chatRecord, observeFromChat, type ObservedType } from './observers.js';
 
 type Ctx = { tenantId: string; userId: string };
 
@@ -19,7 +21,7 @@ export class ChatService {
 
   async listChats(ctx: Ctx) {
     const r = await this.db.query(
-      `SELECT c.id, c.kind, c.name, c.created_by, c.last_message_at, me.muted, me.last_read_at,
+      `SELECT c.id, c.kind, c.name, c.created_by, c.record_type, c.last_message_at, me.muted, me.last_read_at,
               (SELECT array_agg(m.user_id) FROM chat_members m WHERE m.chat_id = c.id) AS member_ids,
               (SELECT json_build_object('body', x.body, 'author_id', x.author_id, 'created_at', x.created_at, 'deleted', x.deleted_at IS NOT NULL)
                  FROM messages x WHERE x.chat_id = c.id ORDER BY x.created_at DESC LIMIT 1) AS last_message,
@@ -73,9 +75,9 @@ export class ChatService {
   }
 
   private async assertMember(chatId: string, ctx: Ctx) {
-    const r = await this.db.query(`SELECT kind, name FROM chats WHERE id = $1`, [chatId], ctx);
+    const r = await this.db.query(`SELECT kind, name, created_by, record_type, record_id FROM chats WHERE id = $1 AND is_chat_member(id)`, [chatId], ctx);
     if (!r.rows[0]) throw new NotFoundException('Chat not found');
-    return r.rows[0] as { kind: string; name: string | null };
+    return r.rows[0] as { kind: string; name: string | null; created_by: string; record_type: ObservedType | null; record_id: string | null };
   }
 
   async getMessages(ctx: Ctx, chatId: string) {
@@ -96,7 +98,8 @@ export class ChatService {
         ctx
       ),
     ]);
-    return { chat: { id: chatId, ...chat }, members: members.rows, messages: messages.rows, tasks: tasks.rows };
+    const record = chat.record_type && chat.record_id ? await chatRecord(this.db, ctx, chat.record_type, chat.record_id) : null;
+    return { chat: { id: chatId, kind: chat.kind, name: chat.name, created_by: chat.created_by, record }, members: members.rows, messages: messages.rows, tasks: tasks.rows };
   }
 
   async send(ctx: Ctx, chatId: string, body: { body?: string; parent_id?: string }) {
@@ -157,16 +160,33 @@ export class ChatService {
     return { ok: true };
   }
 
-  async addMembers(ctx: Ctx, chatId: string, ids: string[]) {
+  /** Without `showHistory` the new people see only what is written from now on. In a record's chat they become its observers. */
+  async addMembers(ctx: Ctx, chatId: string, ids: string[], showHistory = true) {
     const chat = await this.assertMember(chatId, ctx);
     if (chat.kind !== 'group') throw new BadRequestException('Add people to a group chat, not a one-to-one chat');
     const list = [...new Set(Array.isArray(ids) ? ids : [])];
     await this.db.transaction(async (client) => {
       await this.people.assertMembers(client, list);
       for (const u of list) {
-        await client.query(`INSERT INTO chat_members (tenant_id, chat_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [ctx.tenantId, chatId, u]);
+        await client.query(`INSERT INTO chat_members (tenant_id, chat_id, user_id, history_from) VALUES ($1, $2, $3, CASE WHEN $4 THEN NULL ELSE now() END) ON CONFLICT DO NOTHING`, [ctx.tenantId, chatId, u, showHistory]);
       }
+      if (chat.record_type && chat.record_id) await observeFromChat(client, ctx, chat.record_type, chat.record_id, list);
       await this.notifications.notify(ctx, list, { type: 'chat_added', title: `You were added to the group “${chat.name}”`, link: `/messenger?chat=${chatId}` }, client);
+    }, ctx);
+    return this.getMessages(ctx, chatId);
+  }
+
+  /** Takes someone out of a group: its maker may, and in a record's chat whoever may change the record. They stay the record's observer. */
+  async removeMember(ctx: Ctx, chatId: string, userId: string) {
+    if (userId === ctx.userId) return this.leave(ctx, chatId);
+    const chat = await this.assertMember(chatId, ctx);
+    if (chat.kind !== 'group') throw new BadRequestException('You can only take people out of group chats');
+    await this.db.transaction(async (client) => {
+      const tables = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', invoice: 'invoices', item: 'crm_items' } as const;
+      const may = chat.created_by === ctx.userId || (chat.record_type && chat.record_id && (await lockInScope(client, tables[chat.record_type], [chat.record_id])).length > 0);
+      if (!may) throw new ForbiddenException(chat.record_type ? 'Only the person who started this chat, or someone who may change the record, can take people out' : 'Only the person who made this group can take people out');
+      const r = await client.query(`DELETE FROM chat_members WHERE chat_id = $1 AND user_id = $2`, [chatId, userId]);
+      if (!r.rowCount) throw new NotFoundException('They are not in this chat');
     }, ctx);
     return this.getMessages(ctx, chatId);
   }

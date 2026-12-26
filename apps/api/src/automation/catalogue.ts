@@ -97,7 +97,7 @@ export const RULES: Def[] = [
     { key: 'fields', label: 'Fields', type: 'fields', required: true },
     { key: 'mode', label: 'Fields with many values', type: 'select', options: opt(['replace', 'Replace'], ['append', 'Append']), default: 'replace' },
   ]),
-  R('change_observers', 'Manage items', 'Change observers', ['lead'], [
+  R('change_observers', 'Manage items', 'Change observers', ['lead', 'deal', 'invoice', 'item'], [
     { key: 'action', label: 'Action', type: 'select', options: opt(['add', 'Add'], ['remove', 'Remove'], ['replace', 'Replace']), default: 'add' },
     people('people', 'People'),
   ]),

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { focusSql } from '../common/focus.js';
 import type { FieldDef } from '../custom-fields/custom-fields.service.js';
 import { bucketSql, cleanBucket, cleanCounter, counterSql, COUNTER_IDS } from '../common/counters.js';
 import { CF_CODE, CF_SORTABLE, DATE, UUID, customOrder, customWhere, text } from '../common/list-sql.js';
@@ -164,8 +165,8 @@ export function dealWhere(q: DealQuery, params: unknown[], defs: FieldDef[] = []
 export function dealOrder(q: DealQuery, defs: FieldDef[] = []): string {
   const dir = q.dir === 'asc' ? 'ASC' : 'DESC';
   const sortField = CF_CODE.test(q.sort) ? defs.find((d) => d.code === q.sort) : undefined;
-  // Under the default order, deals in focus (a new incoming item, a comment from someone else) come first; a chosen sort is never
+  // Under the default order, deals in focus (a new incoming item, a comment from someone else, a to-do that is due) come first; a chosen sort is never
   // overridden. id last so paging never repeats or skips a row when values tie.
-  const focus = q.sortGiven ? '' : 'd.attention_at DESC NULLS LAST, ';
+  const focus = q.sortGiven ? '' : `${focusSql('d', 'deal')} DESC NULLS LAST, `;
   return `${focus}${sortField ? customOrder('d', sortField) : DEAL_SORTS[q.sort]} ${dir} NULLS LAST, d.id ${dir}`;
 }
