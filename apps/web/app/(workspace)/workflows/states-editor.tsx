@@ -6,6 +6,7 @@ import { cn } from '@/components/ui/cn';
 import { plural } from '@/lib/format';
 import { newKey, type Catalogue, type StateButton, type Step, type WorkflowState } from '@/lib/workflows';
 import { BlockList, move } from './block-list';
+import { peopleValues } from '@/components/crm/RuleSettings';
 import { PeoplePicker, type StepContext } from './step-editor';
 
 export const MAX_STATES = 30;
@@ -114,7 +115,7 @@ export function StatesEditor({ states, types, context, onChange }: { states: Wor
                   <BlockList title="When a record enters this state" empty="Nothing happens on entering. Add a block to tell someone, ask for approval, and more." types={types} steps={s.steps} onChange={(steps) => patch(s.id, { steps })} context={{ ...context, inState: true, states: s.final ? undefined : others }} />
                   {!s.final && (
                     <>
-                      <Buttons buttons={s.buttons} others={others} people={context.people} onChange={(buttons) => patch(s.id, { buttons })} />
+                      <Buttons buttons={s.buttons} others={others} people={context.people} values={peopleValues(context.tokens, true)} onChange={(buttons) => patch(s.id, { buttons })} />
                       <TimeLimit value={s.timeout} others={others} onChange={(timeout) => patch(s.id, { timeout })} />
                     </>
                   )}
@@ -139,7 +140,7 @@ export function StatePicker({ label, value, states, none, onChange }: { label: s
   );
 }
 
-function Buttons({ buttons, others, people, onChange }: { buttons: StateButton[]; others: Target[]; people: Target[]; onChange: (b: StateButton[]) => void }) {
+function Buttons({ buttons, others, people, values, onChange }: { buttons: StateButton[]; others: Target[]; people: Target[]; values: Target[]; onChange: (b: StateButton[]) => void }) {
   const patch = (id: string, change: Partial<StateButton>) => onChange(buttons.map((b) => (b.id === id ? { ...b, ...change } : b)));
   return (
     <div className="flex flex-col gap-2">
@@ -167,7 +168,7 @@ function Buttons({ buttons, others, people, onChange }: { buttons: StateButton[]
               </Labeled>
             </div>
             {/* Nobody ticked would mean everybody, so the last one stays ticked. */}
-            {some && <PeoplePicker tokens={WHO} value={b.who} people={people} onChange={(who) => who.length && patch(b.id, { who })} />}
+            {some && <PeoplePicker tokens={[...WHO, ...values]} value={b.who} people={people} onChange={(who) => who.length && patch(b.id, { who })} />}
             {some && <p className="text-sm text-ink-500">They must also be able to see the record.{b.who.length === 1 && ' At least one stays ticked: choose “Anyone who can edit” to open it to everyone.'}</p>}
             <Button size="sm" variant="ghost" className="self-end" aria-label={`Remove button ${b.label || i + 1}`} onClick={() => onChange(buttons.filter((x) => x.id !== b.id))}>Remove button</Button>
           </div>

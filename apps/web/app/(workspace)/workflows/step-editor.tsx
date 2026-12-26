@@ -2,9 +2,9 @@
 
 import { Labeled, fieldClass } from '@/components/ui';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
-import { FieldValues, SettingInput, changeSetting } from '@/components/crm/RuleSettings';
+import { FieldValues, SettingInput, changeSetting, peopleValues } from '@/components/crm/RuleSettings';
 import { Captioned, TextWithTokens, type Token } from '@/components/crm/ValueInput';
-import type { AutoEntity, Catalogue as RuleCatalogue, Condition, FieldDef } from '@/lib/automation';
+import { usableValues, type AutoEntity, type Catalogue as RuleCatalogue, type Condition, type FieldDef } from '@/lib/automation';
 import type { RuleDef, Step, WorkflowEntity } from '@/lib/workflows';
 
 type Person = { id: string; name: string };
@@ -72,7 +72,7 @@ export function StepEditor({
   const s = step.settings;
   const set = (patch: Record<string, unknown>) => onChange({ ...s, ...patch });
   const fields = fieldsOf[entity];
-  const who = inLoop ? TOKENS.map((t) => (t.id === 'owner' ? { ...t, name: `Each ${entity}’s owner` } : t)) : TOKENS;
+  const who = [...(inLoop ? TOKENS.map((t) => (t.id === 'owner' ? { ...t, name: `Each ${entity}’s owner` } : t)) : TOKENS), ...peopleValues(tokens, true)];
 
   // A block's way to another state: "" keeps the usual behaviour.
   const goTo = (key: 'state' | 'else_to' | 'reject_to', label: string, none: string) =>
@@ -90,7 +90,7 @@ export function StepEditor({
   if (step.type === 'condition') {
     return (
       <div className="flex flex-col gap-2">
-        <ConditionsInput legend="Goes on only if" none="Nothing to check yet: it always goes on." fields={fields} operators={operators} value={(s.conditions as Condition[][]) ?? []} onChange={(conditions) => set({ conditions })} />
+        <ConditionsInput legend="Goes on only if" none="Nothing to check yet: it always goes on." fields={fields} tokens={tokens} operators={operators} value={(s.conditions as Condition[][]) ?? []} onChange={(conditions) => set({ conditions })} />
         {goTo('else_to', 'If not met', 'Skip the rest of this state’s blocks')}
       </div>
     );
@@ -170,11 +170,11 @@ export function StepEditor({
 
   if (step.type === 'approval') {
     const chosen = (s.approvers as string[]) ?? [];
-    const nameOf = (id: string) => [...TOKENS, ...people].find((p) => p.id === id)?.name ?? 'Someone who left';
+    const nameOf = (id: string) => [...who, ...people].find((p) => p.id === id)?.name ?? 'Someone who left';
     return (
       <div className="flex flex-col gap-2">
         <Captioned label="Approvers">
-          <PeoplePicker value={(s.approvers as string[]) ?? []} people={people} onChange={(v) => set({ approvers: v })} />
+          <PeoplePicker value={(s.approvers as string[]) ?? []} people={people} tokens={who} onChange={(v) => set({ approvers: v })} />
         </Captioned>
         <Labeled label="Needs">
           <select className={fieldClass} value={String(s.mode ?? 'all')} onChange={(e) => set({ mode: e.target.value })}>
@@ -230,7 +230,7 @@ export function StepEditor({
     const chosen = ruleCatalogue.rules.find((r) => r.type === s.rule_type);
     const settings = (s.settings as Record<string, unknown> | undefined) ?? {};
     const auto = entity as AutoEntity;
-    const target = { entity: auto, fields, stages: (fields.find((f) => f.type === 'stage')?.options ?? []).map((o) => ({ key: o.id, name: o.name })) };
+    const target = { entity: auto, fields, stages: (fields.find((f) => f.type === 'stage')?.options ?? []).map((o) => ({ key: o.id, name: o.name })), values: usableValues(ruleCatalogue.values, entity) };
     return (
       <div className="flex flex-col gap-2">
         <Labeled label="Rule">

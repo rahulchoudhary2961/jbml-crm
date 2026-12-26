@@ -3,8 +3,8 @@
 import { Button, Labeled, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { recordTokens } from '@/components/crm/RuleSettings';
-import { Captioned, ValueInput, type Token } from '@/components/crm/ValueInput';
-import type { FieldDef } from '@/lib/automation';
+import { Captioned, ValueInput, valueTokens, type Token } from '@/components/crm/ValueInput';
+import { usableValues, type CompanyValue, type FieldDef } from '@/lib/automation';
 import { ENTITIES, STEP_HINTS, STEP_LABELS, emptyStep, lostValues, type Catalogue, type Step, type WorkflowEntity } from '@/lib/workflows';
 import { StepEditor, type StepContext } from './step-editor';
 
@@ -93,7 +93,8 @@ export function BlockList({ title, empty, types, steps, onChange, context, withi
 const MANY = Object.fromEntries(ENTITIES.map((e) => [e.id, e.label.toLowerCase()])) as Record<WorkflowEntity, string>;
 
 /** What a loop's own blocks can put into a text: the looped record and who is around it, then what is the same for all of them. */
-const eachTokens = (over: WorkflowEntity, fields: FieldDef[], outer: Token[]): Token[] => [
+const eachTokens = (over: WorkflowEntity, fields: FieldDef[], outer: Token[], values: CompanyValue[]): Token[] => [
+  ...valueTokens(usableValues(values, over)),
   ...recordTokens(fields).map((t) => ({ ...t, label: t.label.replace(/^Record: /, `Each ${over}: `).replace(/^Owner: /, `Each ${over}’s owner: `) })),
   ...outer.filter((t) => /^\{\{(actor|var)\./.test(t.value)),
 ];
@@ -144,7 +145,7 @@ function LoopEditor({ step, types, context, onChange }: { step: Step; types: Cat
           types={types}
           steps={inner}
           onChange={(steps) => set({ steps })}
-          context={{ ...context, entity: over, tokens: eachTokens(over, fields, context.tokens), inLoop: true, inState: false, states: undefined }}
+          context={{ ...context, entity: over, tokens: eachTokens(over, fields, context.tokens, context.ruleCatalogue.values), inLoop: true, inState: false, states: undefined }}
         />
         <p className="text-sm text-ink-500">
           They run in this order and read each {over}, not the {context.entity} the workflow runs on. To use a value of that one here, save it first with a “Set variable” block.

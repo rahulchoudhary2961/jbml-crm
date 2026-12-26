@@ -7,12 +7,14 @@ import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldBase, fieldCla
 import { cn } from '@/components/ui/cn';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
 import { SettingInput, changeSetting, recordTokens, withChoices, type RuleTarget } from '@/components/crm/RuleSettings';
-import type { Token } from '@/components/crm/ValueInput';
+import { valueTokens, type Token } from '@/components/crm/ValueInput';
 import { api, ApiError } from '@/lib/api';
 import {
+  ENTITY_LABEL,
   newKey,
   tagOf,
   timingText,
+  usableValues,
   type AutoEntity,
   type Board,
   type Catalogue,
@@ -22,16 +24,24 @@ import {
   type Timing,
 } from '@/lib/automation';
 import { ErrorState, StateBox } from '../tasks/task-ui';
+import { TestLogsView } from './test-logs-view';
 import { TestMode } from './test-mode';
+import { TunnelsView } from './tunnels-view';
+import { ValuesView } from './values-view';
 import { WorkHours } from './work-hours';
 
-type Tab = AutoEntity | 'hours';
+type Tab = AutoEntity | 'tunnels' | 'logs' | 'variables' | 'constants' | 'hours';
+const BOARDS: Tab[] = ['lead', 'deal', 'quote', 'invoice', 'item'];
 const TABS: { id: Tab; label: string }[] = [
   { id: 'lead', label: 'Lead rules' },
   { id: 'deal', label: 'Deal rules' },
   { id: 'quote', label: 'Quote rules' },
   { id: 'invoice', label: 'Invoice rules' },
   { id: 'item', label: 'Record type rules' },
+  { id: 'tunnels', label: 'Pipelines and tunnels' },
+  { id: 'variables', label: 'Variables' },
+  { id: 'constants', label: 'Constants' },
+  { id: 'logs', label: 'Test logs' },
   { id: 'hours', label: 'Working hours' },
 ];
 
@@ -64,7 +74,7 @@ export function AutomationView() {
   const [moving, setMoving] = useState<'move' | 'copy' | null>(null);
   const [testing, setTesting] = useState(false);
 
-  const entity: AutoEntity | null = tab === 'hours' ? null : tab;
+  const entity = BOARDS.includes(tab) ? (tab as AutoEntity) : null;
   const dirty = useMemo(() => !!board && JSON.stringify(strip(draft)) !== JSON.stringify(strip(withKeys(board.items))), [board, draft]);
 
   const typeId = recordType ?? cat?.record_types[0]?.id ?? null;
@@ -135,7 +145,7 @@ export function AutomationView() {
     if (!board || !entity) return;
     setSaving(true);
     try {
-      const b = await api<Board>('/automation/board', { method: 'PUT', body: { entity, pipeline_id: board.pipeline_id, items: draft.map(({ key: _k, timing_text: _t, conditions_text: _c, run_as_name: _r, ...i }) => i) } });
+      const b = await api<Board>('/automation/board', { method: 'PUT', body: { entity, pipeline_id: board.pipeline_id, loaded: board.items.map((i) => i.id), items: draft.map(({ key: _k, timing_text: _t, conditions_text: _c, run_as_name: _r, ...i }) => i) } });
       setBoard(b);
       setDraft(withKeys(clone(b.items)));
       setNotice({ text: 'Rules saved.' });
@@ -163,6 +173,9 @@ export function AutomationView() {
     });
 
   if (tab === 'hours') return <Shell tab={tab} onTab={chooseTab}><WorkHours /></Shell>;
+  if (tab === 'tunnels') return <Shell tab={tab} onTab={chooseTab}><TunnelsView cat={cat} /></Shell>;
+  if (tab === 'logs') return <Shell tab={tab} onTab={chooseTab}><TestLogsView /></Shell>;
+  if (tab === 'variables' || tab === 'constants') return <Shell tab={tab} onTab={chooseTab}><ValuesView key={tab} kind={tab === 'constants' ? 'constant' : 'variable'} cat={cat} onChanged={loadCatalogue} /></Shell>;
   if (!cat || !entity) return error ? <Shell tab={tab} onTab={chooseTab}><ErrorState error={error} onRetry={() => { setError(null); loadCatalogue(); }} what="automation rules" /></Shell> : <LoadingBoard />;
   if (entity === 'item' && !cat.record_types.length) {
     return (
@@ -189,7 +202,7 @@ export function AutomationView() {
   if (!board || board.entity !== entity) return <Shell tab={tab} onTab={chooseTab}><LoadingBoard inner /></Shell>;
 
   const fields = withChoices(cat.fields[entity === 'item' ? `type:${board.pipeline_id}` : entity] ?? [], cat.people, board.stages);
-  const target: RuleTarget = { entity, fields, stages: board.stages };
+  const target: RuleTarget = { entity, fields, stages: board.stages, values: usableValues(cat.values, entity, entity === 'item' ? board.pipeline_id : null) };
   const fieldLabel = (f: string) => fields.find((x) => x.key === f)?.label ?? 'a removed or private field';
 
   const canEdit = board.can_edit;
@@ -273,6 +286,7 @@ export function AutomationView() {
                       key={i.key}
                       item={i}
                       fieldLabel={fieldLabel}
+                      lacks={lacking(cat, i)}
                       people={cat.people}
                       canEdit={canEdit && !selecting}
                       selecting={selecting}
@@ -317,12 +331,17 @@ export function AutomationView() {
           cat={cat}
           entity={entity}
           kind={adding.kind}
+          room={limit - draft.filter((i) => i.stage === adding.stage).length}
           onClose={() => setAdding(null)}
-          onPick={(def) => {
-            const settings = Object.fromEntries(def.settings.filter((s) => s.default !== undefined).map((s) => [s.key, clone(s.default)]));
-            const item: Item = { key: newKey(), stage: adding.stage, kind: def.kind, type: def.type, name: def.label, with_previous: false, settings, timing: { kind: def.type === 'pause' ? 'delay' : 'now', ...(def.type === 'pause' ? { amount: 1, unit: 'hours' as const } : {}) }, conditions: [], run_as: null, enabled: true };
+          onAdd={(defs) => {
+            const items = defs.map((def): Item => {
+              const settings = Object.fromEntries(def.settings.filter((s) => s.default !== undefined).map((s) => [s.key, clone(s.default)]));
+              return { key: newKey(), stage: adding.stage, kind: def.kind, type: def.type, name: def.label, with_previous: false, settings, timing: { kind: def.type === 'pause' ? 'delay' : 'now', ...(def.type === 'pause' ? { amount: 1, unit: 'hours' as const } : {}) }, conditions: [], run_as: null, enabled: true };
+            });
             setAdding(null);
-            setEditing(item);
+            // One is set up at once. Several go on the board, where those that still need something say so.
+            if (items.length === 1) setEditing(items[0]);
+            else setDraft((list) => [...list, ...items]);
           }}
         />
       )}
@@ -347,10 +366,11 @@ export function AutomationView() {
           mode={moving}
           count={selected.size}
           onClose={() => setMoving(null)}
-          onDone={async (pipelineId, stage) => {
+          onDone={async (toEntity, pipelineId, stage) => {
             try {
-              const r = await api<{ moved?: number; copied?: number; undo: unknown }>('/automation/transfer', { method: 'POST', body: { entity, ids: [...selected], mode: moving, to_pipeline_id: pipelineId, to_stage: stage } });
-              setNotice({ text: moving === 'move' ? `Moved ${r.moved} rule${r.moved === 1 ? '' : 's'}.` : `Copied ${r.copied} rule${r.copied === 1 ? '' : 's'}.`, undo: r.undo });
+              const r = await api<{ moved?: number; copied?: number; skipped: { name: string; reason: string }[]; undo: unknown }>('/automation/transfer', { method: 'POST', body: { entity, to_entity: toEntity, ids: [...selected], mode: moving, to_pipeline_id: pipelineId, to_stage: stage } });
+              const left = r.skipped.length ? ` Left where they are: ${r.skipped.map((s) => `“${s.name}” (${s.reason})`).join('; ')}.` : '';
+              setNotice({ text: (moving === 'move' ? `Moved ${r.moved} rule${r.moved === 1 ? '' : 's'}.` : `Copied ${r.copied} rule${r.copied === 1 ? '' : 's'}.`) + left, undo: r.undo });
               setSelected(new Set());
               setSelecting(false);
               setMoving(null);
@@ -367,6 +387,15 @@ export function AutomationView() {
     </Shell>
   );
 }
+
+/** The settings a rule still needs before it can be saved. */
+const lacking = (cat: Catalogue, i: Item): string[] =>
+  ((i.kind === 'rule' ? cat.rules : cat.triggers).find((d) => d.type === i.type)?.settings ?? [])
+    .filter((s) => {
+      const v = i.settings[s.key] as unknown;
+      return s.required && (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length) || (s.type === 'fields' && !Object.keys(v as object).length));
+    })
+    .map((s) => s.label);
 
 /** Only what is saved: the screen's own keys and texts are left out when comparing. */
 function strip(items: Item[]) {
@@ -414,6 +443,7 @@ function LoadingBoard({ inner }: { inner?: boolean }) {
 function Card(p: {
   item: Item;
   fieldLabel: (f: string) => string;
+  lacks: string[];
   people: Catalogue['people'];
   canEdit: boolean;
   selecting: boolean;
@@ -431,7 +461,7 @@ function Card(p: {
   const t = tagOf(i.type, i.kind);
   const who = i.run_as ? p.people.find((x) => x.id === i.run_as)?.name : null;
   return (
-    <article className={cn('flex flex-col gap-1 rounded-md border bg-surface p-2', i.enabled ? 'border-line' : 'border-line-subtle opacity-60', p.checked && 'border-2 border-primary')}>
+    <article className={cn('flex flex-col gap-1 rounded-md border bg-surface p-2', p.lacks.length ? 'border-warning-line bg-warning-faint' : i.enabled ? 'border-line' : 'border-line-subtle opacity-60', p.checked && 'border-2 border-primary')}>
       <div className="flex items-start gap-2">
         {p.selecting && i.id && <input type="checkbox" aria-label={`Select ${i.name}`} checked={p.checked} onChange={p.onCheck} className="mt-1" />}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -445,6 +475,7 @@ function Card(p: {
           )}
           {i.conditions.length > 0 && <span className="text-xs text-ink-500">If {i.conditions_text || 'conditions are met'}</span>}
           {who && <span className="text-xs text-ink-500">As {who}</span>}
+          {p.lacks.length > 0 && <span className="text-xs font-medium text-warning-strong">Not set up yet: {p.lacks.join(', ')}</span>}
           {!i.id && <span className="text-xs text-warning-strong">Not saved yet</span>}
           {!i.enabled && <span className="text-xs text-ink-500">Off</span>}
         </div>
@@ -472,14 +503,29 @@ function IconBtn({ label, children, onClick, disabled }: { label: string; childr
 
 const STATUS_NOTE: Record<Def['status'], string> = { ready: '', provider: 'Needs a provider', coming: 'Coming with custom record types', unavailable: 'Not available yet' };
 
-function AddDialog({ cat, entity, kind, onClose, onPick }: { cat: Catalogue; entity: AutoEntity; kind: 'rule' | 'trigger'; onClose: () => void; onPick: (d: Def) => void }) {
+/** The catalogue: found by name, note or group, or by the word "helper". Several can be ticked and added at once. */
+function AddDialog({ cat, entity, kind, room, onClose, onAdd }: { cat: Catalogue; entity: AutoEntity; kind: 'rule' | 'trigger'; /** How many more the stage holds. */ room: number; onClose: () => void; onAdd: (d: Def[]) => void }) {
   const [find, setFind] = useState('');
-  const list = (kind === 'rule' ? cat.rules : cat.triggers).filter((d) => d.entities.includes(entity) && d.label.toLowerCase().includes(find.trim().toLowerCase()));
+  const [group, setGroup] = useState('');
+  const [ready, setReady] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const all = (kind === 'rule' ? cat.rules : cat.triggers).filter((d) => d.entities.includes(entity));
+  const word = find.trim().toLowerCase();
+  const list = all.filter((d) => (!group || d.group === group) && (!ready || d.status === 'ready') && (!word || `${d.label} ${d.note ?? ''} ${d.group}${d.helper ? ' helper' : ''}`.toLowerCase().includes(word)));
   const groups = [...new Set(list.map((d) => d.group))];
+  const toggle = (t: string) => setPicked((p) => (p.includes(t) ? p.filter((x) => x !== t) : [...p, t]));
+  const full = picked.length >= room;
   return (
-    <Modal title={kind === 'rule' ? 'Add a rule' : 'Add a trigger'} onClose={onClose} wide>
-      <input className={fieldClass} placeholder="Find" aria-label="Find" value={find} onChange={(e) => setFind(e.target.value)} autoFocus />
-      {!list.length && <p className="text-base text-ink-500">Nothing matches “{find}”.</p>}
+    <Modal title={kind === 'rule' ? 'Add rules' : 'Add triggers'} onClose={onClose} wide>
+      <div className="flex flex-wrap items-center gap-2">
+        <input type="search" className={cn(fieldBase, 'min-w-0 flex-1')} placeholder="Find" aria-label="Find" value={find} onChange={(e) => setFind(e.target.value)} autoFocus />
+        <select className={cn(fieldBase, 'w-48')} aria-label="Group" value={group} onChange={(e) => setGroup(e.target.value)}>
+          <option value="">All groups</option>
+          {[...new Set(all.map((d) => d.group))].map((g) => <option key={g} value={g}>{g}</option>)}
+        </select>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ready} onChange={(e) => setReady(e.target.checked)} /> Only what works now</label>
+      </div>
+      {!list.length && <div className="flex items-center gap-3 text-base text-ink-500"><p>Nothing matches{find ? ` “${find}”` : ''}.</p><Button size="sm" onClick={() => { setFind(''); setGroup(''); setReady(false); }}>Clear</Button></div>}
       {groups.map((g) => (
         <section key={g} className="flex flex-col gap-1">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">{g}</h3>
@@ -488,33 +534,54 @@ function AddDialog({ cat, entity, kind, onClose, onPick }: { cat: Catalogue; ent
               <button
                 key={d.type}
                 type="button"
-                disabled={d.status !== 'ready'}
-                onClick={() => onPick(d)}
-                className="flex flex-col items-start rounded-md border border-line p-2 text-left hover:bg-surface-subtle disabled:cursor-not-allowed disabled:bg-surface-subtle"
+                aria-pressed={picked.includes(d.type)}
+                disabled={d.status !== 'ready' || (full && !picked.includes(d.type))}
+                onClick={() => toggle(d.type)}
+                className={cn('flex flex-col items-start rounded-md border p-2 text-left hover:bg-surface-subtle disabled:cursor-not-allowed disabled:bg-surface-subtle', picked.includes(d.type) ? 'border-primary bg-info-faint' : 'border-line')}
               >
-                <span className={cn('text-base font-medium', d.status !== 'ready' && 'text-ink-500')}>{d.label}</span>
+                <span className={cn('text-base font-medium', d.status !== 'ready' && 'text-ink-500')}>{picked.includes(d.type) ? '✓ ' : ''}{d.label}</span>
+                {d.helper && <span className="text-xs text-ink-500">Helper: reads something for the rules after it</span>}
                 {d.status !== 'ready' ? <span className="text-xs text-ink-500">{d.note ?? STATUS_NOTE[d.status]}</span> : d.note ? <span className="text-xs text-ink-500">{d.note}</span> : null}
               </button>
             ))}
           </div>
         </section>
       ))}
+      <div className="sticky bottom-0 -mb-4 flex flex-wrap items-center gap-2 border-t border-line bg-surface py-3">
+        <Button variant="primary" disabled={!picked.length} onClick={() => onAdd(picked.map((t) => all.find((d) => d.type === t)!))}>{picked.length > 1 ? `Add ${picked.length} ${kind}s` : 'Add'}</Button>
+        <Button onClick={onClose}>Cancel</Button>
+        <span role="status" className="text-sm text-ink-500">{full ? `Limit reached: this stage has room for ${room} more.` : picked.length ? `${picked.length} chosen` : 'Choose one or more.'}</span>
+      </div>
     </Modal>
   );
 }
 
-function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat: Catalogue; entity: AutoEntity; board: Board; mode: 'move' | 'copy'; count: number; onClose: () => void; onDone: (pipelineId: string | null, stage: string) => Promise<void> }) {
+function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat: Catalogue; entity: AutoEntity; board: Board; mode: 'move' | 'copy'; count: number; onClose: () => void; onDone: (entity: AutoEntity, pipelineId: string | null, stage: string) => Promise<void> }) {
+  const [to, setTo] = useState<AutoEntity>(entity);
   const [pipelineId, setPipelineId] = useState(board.pipeline_id);
-  const groups = entity === 'deal' ? cat.pipelines : [];
-  const stages: StageRow[] = groups.find((p) => p.id === pipelineId)?.stages ?? board.stages;
+  const groupsOf = (e: AutoEntity) => (e === 'deal' ? cat.pipelines : e === 'item' ? cat.record_types : []);
+  const stagesFor = (e: AutoEntity, group: string | null): StageRow[] => (e === 'deal' || e === 'item' ? groupsOf(e).find((p) => p.id === group)?.stages ?? [] : cat.stages[e]);
+  const stages = stagesFor(to, pipelineId);
   const [stage, setStage] = useState(stages[0]?.key ?? '');
   const [busy, setBusy] = useState(false);
+  const go = (e: AutoEntity, group: string | null) => {
+    setTo(e);
+    setPipelineId(group);
+    setStage(stagesFor(e, group)[0]?.key ?? '');
+  };
   return (
     <Modal title={`${mode === 'move' ? 'Move' : 'Copy'} ${count} rule${count === 1 ? '' : 's'}`} onClose={onClose}>
-      {entity === 'deal' && (
-        <Labeled label="Pipeline">
-          <select className={fieldClass} value={pipelineId ?? ''} onChange={(e) => { setPipelineId(e.target.value); setStage(cat.pipelines.find((p) => p.id === e.target.value)?.stages[0]?.key ?? ''); }}>
-            {cat.pipelines.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      <Labeled label="To the rules of">
+        <select className={fieldClass} value={to} onChange={(e) => { const next = e.target.value as AutoEntity; go(next, next === entity ? board.pipeline_id : groupsOf(next)[0]?.id ?? null); }}>
+          {(['lead', 'deal', 'quote', 'invoice'] as const).map((e) => <option key={e} value={e}>{ENTITY_LABEL[e]}</option>)}
+          {cat.record_types.length > 0 && <option value="item">Your record types</option>}
+        </select>
+      </Labeled>
+      {to !== entity && <p className="text-sm text-ink-500">Stages and fields differ between kinds of record. Rules that would not work there stay where they are, and you are told why.</p>}
+      {(to === 'deal' || to === 'item') && (
+        <Labeled label={to === 'deal' ? 'Pipeline' : 'Record type'}>
+          <select className={fieldClass} value={pipelineId ?? ''} onChange={(e) => go(to, e.target.value)}>
+            {groupsOf(to).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </Labeled>
       )}
@@ -524,7 +591,7 @@ function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat:
         </select>
       </Labeled>
       <div className="flex gap-2">
-        <Button variant="primary" disabled={!stage || busy} onClick={() => { setBusy(true); void onDone(pipelineId, stage).finally(() => setBusy(false)); }}>
+        <Button variant="primary" disabled={!stage || busy} onClick={() => { setBusy(true); void onDone(to, pipelineId, stage).finally(() => setBusy(false)); }}>
           {mode === 'move' ? 'Move' : 'Copy'}
         </Button>
         <Button onClick={onClose}>Cancel</Button>
@@ -535,7 +602,7 @@ function MoveDialog({ cat, entity, board, mode, count, onClose, onDone }: { cat:
 
 /** Values a text setting can take from the record, its people and earlier rules. */
 function tokens(cat: Catalogue, target: RuleTarget, earlier: Item[]): Token[] {
-  const out = [...recordTokens(target.fields, target.entity !== 'item'), { value: '{{stage.name}}', label: 'Stage name' }];
+  const out: Token[] = [...valueTokens(target.values), ...recordTokens(target.fields, target.entity !== 'item'), { value: '{{stage.name}}', label: 'Stage name' }];
   for (const r of earlier) for (const k of cat.rules.find((d) => d.type === r.type)?.returns ?? []) out.push({ value: `{{result.${r.id}.${k}}}`, label: `${r.name}: ${k.replace(/_/g, ' ')}` });
   return out;
 }
@@ -546,7 +613,8 @@ function Editor({ cat, target, item, earlier, onClose, onApply }: { cat: Catalog
   const setTiming = (t: Partial<Timing>) => setIt((x) => ({ ...x, timing: { ...x.timing, ...t } }));
   const fields = target.fields;
   const dateFields = fields.filter((f) => f.type === 'date' || f.type === 'datetime');
-  const toks = tokens(cat, target, earlier);
+  // A trigger's settings say what to look out for: they are compared as typed, before there is a record to read from.
+  const toks = it.kind === 'rule' ? tokens(cat, target, earlier) : [];
   const settings = [...(def?.settings ?? []), ...(it.kind === 'trigger' ? cat.trigger_common : [])];
 
   return (
@@ -613,7 +681,7 @@ function Editor({ cat, target, item, earlier, onClose, onApply }: { cat: Catalog
             </select>
           </Labeled>
 
-          <ConditionsInput fields={fields} operators={cat.operators} value={it.conditions} onChange={(c) => setIt({ ...it, conditions: c })} />
+          <ConditionsInput fields={fields} tokens={valueTokens(target.values)} operators={cat.operators} value={it.conditions} onChange={(c) => setIt({ ...it, conditions: c })} />
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={it.enabled} onChange={(e) => setIt({ ...it, enabled: e.target.checked })} /> On</label>
         </div>
         <div className="mt-4 flex gap-2 border-t border-line pt-3">
