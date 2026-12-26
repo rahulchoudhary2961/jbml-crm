@@ -258,8 +258,21 @@ describe('Web forms: client, items, personal links, rules and look', () => {
     });
 
     it('leaves no loose comma where a tag was empty', async () => {
-      const { key } = await mk('client', [f('contact.name', 'Name', { required: true })], { title: 'How did we do, {{first_name}}?', intro: 'Dear {{first_name}},\nThank you' });
-      expect(await pub.info(key)).toMatchObject({ title: 'How did we do?', intro: 'Dear\nThank you' });
+      const { key, id } = await mk('client', [f('contact.name', 'Name', { required: true })], { title: 'How did we do, {{first_name}}?', intro: 'Dear {{first_name}},\n12 MG Road,\nPune' });
+      expect(await pub.info(key)).toMatchObject({ title: 'How did we do?', intro: 'Dear\n12 MG Road,\nPune' });
+      // A client without a company: only that tag goes, the filled one keeps its comma.
+      const token = tokenOf((await links.create(A(), { form_id: id, contact_id: await contact('Asha', 'Rao', phone()) })).path);
+      expect(await pub.info(key, token)).toMatchObject({ title: 'How did we do, Asha?', intro: 'Dear Asha,\n12 MG Road,\nPune' });
+    });
+
+    it('on an item form, makes the item and leaves the answers on the deal', async () => {
+      const c = await contact('Item', 'Person', phone());
+      const d = await deal('Item job', c);
+      const { key, id } = await mk('item', [f('item.title', 'What broke?', { required: true })]);
+      const token = tokenOf((await links.create(A(), { form_id: id, deal_id: d })).path);
+      const r = await send(key, { 'item.title': 'Pump leaks' }, { personal: token });
+      expect((await rows(`SELECT contact_id, deal_id FROM crm_item_links WHERE item_id = $1 ORDER BY contact_id NULLS LAST`, [r.record_id])).map((x) => [x.contact_id, x.deal_id])).toEqual([[c, null], [null, d]]);
+      expect((await rows(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'enquiry'`, [d]))[0].body).toMatch(/What broke\?: Pump leaks/);
     });
 
     it('works on a lead form too, as a lead of that contact', async () => {

@@ -34,8 +34,16 @@ export type SubmitResult = {
 };
 const Q = (tenantId: string) => ({ tenantId, system: true });
 const empty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0) || (typeof v === 'object' && v !== null && !Array.isArray(v) && Object.keys(v).length === 0);
-/** "How did we do, {{first_name}}?" opened without a personal link reads "How did we do?". A text without tags stays as written. */
-const tidy = (written: string, merged: string) => (written.includes('{{') ? merged.replace(/,\s*(?=[.!?]|$)/gm, '') : merged) || null;
+/**
+ * Takes out the tags that have no value, each with the comma that only led to it: "How did we do, {{first_name}}?" opened without a
+ * personal link reads "How did we do?". Tags with a value, and commas anywhere else, stay.
+ */
+const dropEmpty = (text: string, names: Record<string, string>) => {
+  const none = (tag: string) => !names[tag.trim().toLowerCase()];
+  return text
+    .replace(/,[ \t]*\{\{([^{}]*)\}\}(?=[ \t]*([.!?]|$))/gm, (all, tag: string) => (none(tag) ? '' : all))
+    .replace(/[ \t]*\{\{([^{}]*)\}\},(?=[ \t]*$)/gm, (all, tag: string) => (none(tag) ? '' : all));
+};
 const splitName = (full: string) => {
   const n = full.trim();
   return n.includes(' ') ? { first_name: n.replace(/ [^ ]+$/, '').slice(0, 100), last_name: n.replace(/^.* /, '').slice(0, 100) } : { first_name: n.slice(0, 100) };
@@ -102,12 +110,12 @@ export class PublicFormsService {
       rateLimit(`personal:${ip}`, 30);
       if (!form.legacy) personal = await this.links.find(tenantId, form.id, token);
     }
-    const names = personal?.names ?? {};
+    const names: Record<string, string> = personal?.names ?? {};
     return {
       company,
       form_name: form.name,
-      title: form.title ? tidy(form.title, mergeSubject(form.title, names).text) : null,
-      intro: form.intro ? tidy(form.intro, mergeBody(form.intro, names).text) : null,
+      title: form.title ? mergeSubject(dropEmpty(form.title, names), names).text || null : null,
+      intro: form.intro ? mergeBody(dropEmpty(form.intro, names), names).text || null : null,
       personal: !!personal,
       prefill: personal ? prefillOf(personal, fields.map((f) => f.key)) : {},
       fail_message: form.fail_message,
@@ -647,6 +655,7 @@ export class PublicFormsService {
     this.hiddenIntoCustom(c, 'item', data);
     const item = await this.items.create({ tenantId: c.tenantId }, c.form.record_type_id, data);
     await this.logOn(c, 'item', item.id, 'created this item');
+    if (c.personal?.deal) await this.logOn(c, 'deal', c.personal.deal.id, `answered from the personal link of this deal (made “${data.title}” in ${type.name})`);
     if (cl) {
       await this.giveClient(c, cl, owner);
       await this.logClient(c, cl);
