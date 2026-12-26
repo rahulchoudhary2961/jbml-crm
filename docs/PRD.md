@@ -190,6 +190,15 @@ Tasks are what employees open every day, so tasks, projects and the board view s
 | TSK-10 | Scrum: backlog, sprints, story points and a burndown chart | P1 | Closing a sprint moves unfinished items to the backlog or the next sprint, as chosen. |
 | TSK-11 | Time spent on tasks: start and stop timer or manual entry, with reports by person and project | P1 | Time totals in reports match the sum of entries on the tasks. |
 | TSK-12 | On-time completion report per person and department | P2 | Shows tasks closed on time as a share of tasks due in the period. |
+| TSK-13 | Control of a task: approval on completion, required status summary, rules for changing the deadline, skip weekends, closing together with subtasks | P0 | A task with approval that the assignee completes, from any screen, waits in review until the creator accepts it or sends it back. |
+| TSK-14 | Rights on tasks by part in the task, role, department and project; deleted tasks go to the recycle bin for 30 days | P0 | A person without the right gets a plain refusal, and a restored task has its comments and history. |
+| TSK-15 | Several checklists on a task, with sub-items, important items, order and copy | P1 | A copied checklist has the same items, all open. |
+| TSK-16 | Task list filters, saved views, group actions, favourites, mute, unread comments, export and import | P1 | Counts match the list, and a group action names what it could not change. |
+| TSK-17 | Custom fields on tasks | P1 | A required field stops a save until it is filled in. |
+| TSK-18 | Project page: goal, dates, tags, owner, moderators, join and leave, permissions, archive, chat, files and calendar | P1 | Only the owner changes permissions, and people who are not members cannot find a private project. |
+| TSK-19 | Task efficiency per person: share of tasks not overdue in a period | P2 | The number opens the tasks behind it. |
+| TSK-20 | Flows: a queue of similar tasks given to a team in turn, by a manager or taken by members | P2 | Two tasks sent at once go to two different people in the queue. |
+| TSK-21 | Rules on the stages of a project board | P2 | A card entering the stage runs each rule once. |
 
 ## Functional requirements: HR and automation
 
