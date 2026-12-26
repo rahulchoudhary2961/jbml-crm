@@ -28,11 +28,17 @@ export const FORM_FIELDS = {
     keys: ['contact_id', 'place_of_supply', 'invoice_date', 'due_date', 'notes', 'terms_conditions'],
     locked: ['contact_id', 'invoice_date'],
   },
+  product: {
+    keys: ['name', 'description', 'price', 'gst_rate', 'hsn_sac_code', 'unit', 'sku', 'section_id', 'photo'],
+    locked: ['name', 'price', 'gst_rate'],
+  },
 } as const;
 /** How a field that always shows is named, and why it must; every other one is the record's name. */
 const LOCKED_TEXT: Record<string, { name: string; why: string }> = {
   contact_id: { name: 'customer', why: 'a quote or an invoice says who it is for' },
   invoice_date: { name: 'date', why: 'a quote or an invoice needs its date' },
+  price: { name: 'price', why: 'a product needs a price' },
+  gst_rate: { name: 'GST rate', why: 'a product needs its GST rate' },
 };
 const lockedText = (key: string) => LOCKED_TEXT[key] ?? { name: 'name', why: 'a record needs a name' };
 /** The standard fields of an item of a company's own record type (CRM-47); its custom fields are the type's. */
@@ -78,7 +84,8 @@ export class FormLayoutsService {
 
   entity(v: unknown): LayoutEntity {
     const kind = typeof v === 'string' ? kindOf(v as LayoutEntity) : '';
-    if (!kind || !(Object.hasOwn(FORM_FIELDS, kind) || TYPE_ENTITY.test(kind))) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes, invoices or a record type');
+    // A product has a form, but no page with boxes and tabs.
+    if (!kind || !(Object.hasOwn(FORM_FIELDS, kind) || TYPE_ENTITY.test(kind)) || v === `${BOXES}product`) throw new BadRequestException('Choose leads, deals, contacts, companies, quotes, invoices, products or a record type');
     return v as LayoutEntity;
   }
   pipeline(entity: LayoutEntity, v: unknown): string | null {

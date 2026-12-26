@@ -15,6 +15,8 @@ export interface Product {
   unit: string | null;
   section_id: string | null;
   has_photo: boolean;
+  /** The company's own fields by code (ADM-13). */
+  custom?: Record<string, unknown>;
 }
 export interface ProductSection {
   id: string;

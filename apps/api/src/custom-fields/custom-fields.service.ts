@@ -5,7 +5,7 @@ import { showDeleted } from '../common/recycle.js';
 import { companyWide } from '../common/access.js';
 
 /** The kinds of record a company can add fields to, and the table each one lives in (ADM-13). */
-export const ENTITIES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices' } as const;
+export const ENTITIES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices', product: 'products' } as const;
 export type Entity = keyof typeof ENTITIES;
 /** A company's own record type (CRM-47): its fields are kept under 'type:<record type id>' and its values on crm_items. */
 export type ItemEntity = `type:${string}`;
@@ -259,12 +259,16 @@ export class CustomFieldsService {
     return (await this.tq(ctx.tenantId).query(`SELECT id, entity, code, label, type, options, config, required_stages, visible_to, tooltip, position FROM custom_fields WHERE id = $1`, [id])).rows[0] as FieldDef;
   }
 
-  /** How many records hold a value in the field, so deleting it can say what it will lose. */
+  /** How many records hold a value in the field, so deleting it can say what it will lose: the whole company's, as deleting clears them all. */
   async usage(tenantId: string, id: string) {
-    const f = (await this.tq(tenantId).query(`SELECT entity, code, label FROM custom_fields WHERE id = $1`, [id])).rows[0];
-    if (!f) throw new NotFoundException('Field not found');
-    const n = (await this.tq(tenantId).query(`SELECT count(*)::int AS n FROM ${tableOf(f.entity as AnyEntity)} WHERE custom ? $1::text`, [f.code])).rows[0].n as number;
-    return { label: f.label as string, records: n };
+    return this.db.transaction(async (client) => {
+      await showDeleted(client);
+      await companyWide(client);
+      const f = (await client.query(`SELECT entity, code, label FROM custom_fields WHERE id = $1`, [id])).rows[0];
+      if (!f) throw new NotFoundException('Field not found');
+      const n = (await client.query(`SELECT count(*)::int AS n FROM ${tableOf(f.entity as AnyEntity)} WHERE custom ? $1::text`, [f.code])).rows[0].n as number;
+      return { label: f.label as string, records: n };
+    }, { tenantId });
   }
 
   /** Deletes the field and, with it, its value on every record: that data cannot be brought back. */

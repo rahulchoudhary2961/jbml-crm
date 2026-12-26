@@ -1,11 +1,15 @@
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { buildUpdate } from '../common/db-helpers.js';
 import { hasRight, requireRight, type Right } from '../common/access.js';
+import { requestWho } from '../common/request-context.js';
+import { cachedReads } from '../common/sheet.js';
+import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { GST_SLABS } from '../common/gst.js';
 import { UUID } from '../common/list-sql.js';
 import { SectionsService, allSections, MAX_DEPTH, MAX_SECTIONS, pathOf, withInner, type Section } from './sections.service.js';
-import { allPages, cleanFormat, exportFile, EXPORT_CAP, type Cell } from '../exports/table.js';
+import { allPages, cleanFormat, customCell, exportFile, EXPORT_CAP, type Cell } from '../exports/table.js';
 
 export const MAX_IMPORT = 5000;
 /** What each right lets a person do, for the sentence that says no (210). The database refuses the same things by itself. */
@@ -29,7 +33,7 @@ const rupeesCell = (v: unknown, what: string): number | null => {
 };
 
 /** The catalogue columns; the purchase price only for people with the right (CRM-09). */
-const cols = (purchase: boolean) => `id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at, section_id, (photo_file_id IS NOT NULL) AS has_photo${purchase ? ', purchase_price_in_paise' : ''}`;
+const cols = (purchase: boolean) => `id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at, section_id, custom, (photo_file_id IS NOT NULL) AS has_photo${purchase ? ', purchase_price_in_paise' : ''}`;
 
 function cleanPurchase(v: unknown): number | null {
   if (v === undefined || v === null || v === '') return null;
@@ -57,7 +61,13 @@ function checkProduct(data: Record<string, unknown>, partial: boolean) {
 
 @Injectable()
 export class ProductsService {
-  constructor(private db: DatabaseService) {}
+  private cf: CustomFieldsService;
+  constructor(private db: DatabaseService, cf?: CustomFieldsService) {
+    this.cf = cf ?? new CustomFieldsService(db);
+  }
+
+  /** Who the company's own fields are checked for: some are only for certain people (ADM-13). */
+  private who = (tenantId: string) => ({ tenantId, userId: requestWho.getStore()?.userId });
 
   /** Refuses the person behind this request when none of their roles gives the right. */
   private need(tenantId: string, right: keyof typeof WHAT) {
@@ -124,6 +134,7 @@ export class ProductsService {
       unit?: string;
       purchase_price_in_paise?: number | null;
       section_id?: string | null;
+      custom?: Record<string, unknown>;
     },
     purchase = false
   ) {
@@ -133,10 +144,11 @@ export class ProductsService {
     checkProduct(data as unknown as Record<string, unknown>, false);
     const cost = purchase ? cleanPurchase(data.purchase_price_in_paise) : null;
     const section = await this.sectionOf(tenantId, data.section_id ?? null);
+    const { custom } = await this.cf.clean(this.who(tenantId), 'product', data.custom ?? undefined, { enforce: true });
     const sku = data.sku?.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
     const result = await this.db.query(
-      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id, custom)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING ${cols(purchase)}`,
       [
         tenantId,
@@ -149,6 +161,7 @@ export class ProductsService {
         data.unit || 'piece',
         cost,
         section,
+        JSON.stringify(custom),
       ],
       { tenantId }
     );
@@ -191,6 +204,7 @@ export class ProductsService {
       is_active: boolean;
       purchase_price_in_paise: number | null;
       section_id: string | null;
+      custom: Record<string, unknown>;
     }>,
     purchase = false
   ) {
@@ -198,17 +212,21 @@ export class ProductsService {
     if (!purchase) delete data.purchase_price_in_paise;
     else if (data.purchase_price_in_paise !== undefined) data.purchase_price_in_paise = cleanPurchase(data.purchase_price_in_paise) as number;
     if (data.section_id !== undefined) data.section_id = await this.sectionOf(tenantId, data.section_id);
-    const update = buildUpdate(data, [
-      'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'is_active', 'section_id', ...(purchase ? ['purchase_price_in_paise'] : []),
+    // Read before the change is put together: custom values are added to the ones the product has.
+    await this.need(tenantId, 'catalog_view');
+    const cur = (await this.db.query(`SELECT * FROM products WHERE id = $1`, [productId], { tenantId })).rows[0];
+    if (!cur) return null;
+    const { custom: sent, ...rest } = data;
+    const own = sent === undefined ? null : (await this.cf.clean(this.who(tenantId), 'product', sent, { existing: cur.custom, enforce: true })).custom;
+    const update = buildUpdate({ ...rest, ...(own ? { custom: JSON.stringify(own) } : {}) }, [
+      'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'is_active', 'section_id', 'custom', ...(purchase ? ['purchase_price_in_paise'] : []),
     ]);
     const fields = update.fields;
     const values: unknown[] = [productId, ...update.values];
 
     // Judged by what really changes: the form sends every field, also the ones left as they were.
-    await this.need(tenantId, 'catalog_view');
-    const cur = (await this.db.query(`SELECT * FROM products WHERE id = $1`, [productId], { tenantId })).rows[0];
-    if (!cur) return null;
     const differs = (k: string) => {
+      if (k === 'custom') return own !== null && !isDeepStrictEqual(own, cur.custom);
       const v = (data as Record<string, unknown>)[k];
       if (v === undefined) return false;
       if (k === 'gst_rate') return Number(v) !== Number(cur[k]);
@@ -216,7 +234,7 @@ export class ProductsService {
     };
     if (cur.is_active && data.is_active === false) await this.need(tenantId, 'catalog_delete');
     if (differs('price_in_paise')) await this.need(tenantId, 'catalog_price');
-    if (['name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'unit', 'section_id'].some(differs) || (!cur.is_active && data.is_active)) await this.need(tenantId, 'catalog_edit');
+    if (['name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'unit', 'section_id', 'custom'].some(differs) || (!cur.is_active && data.is_active)) await this.need(tenantId, 'catalog_edit');
     // Nothing sent, or everything as it was: there is nothing to write.
     if (!Object.keys(data).some(differs)) return this.getProduct(tenantId, productId, purchase);
 
@@ -256,8 +274,12 @@ export class ProductsService {
       const r = await this.getProducts(tenantId, { skip, take: 2000, q: raw?.q as string, section: raw?.section as string }, purchase);
       return { rows: r.products, total: r.total };
     });
-    const header = ['Name', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %', 'Description', 'Section', ...(purchase ? ['Purchase price'] : [])];
-    const cells = (p: Record<string, any>): Cell[] => [p.name, p.sku, p.hsn_sac_code, p.unit, { amount: p.price_in_paise }, Number(p.gst_rate), p.description, pathOf(sections, p.section_id), ...(purchase ? [{ amount: p.purchase_price_in_paise }] : [])];
+    const fields = (await this.cf.list(this.who(tenantId), 'product')).fields.filter((d) => d.type !== 'record');
+    const people = fields.some((d) => d.type === 'person')
+      ? new Map((await this.db.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members()`, [], { tenantId })).rows.map((r) => [r.id as string, r.name as string]))
+      : new Map<string, string>();
+    const header = ['Name', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %', 'Description', 'Section', ...(purchase ? ['Purchase price'] : []), ...fields.map((d) => d.label)];
+    const cells = (p: Record<string, any>): Cell[] => [p.name, p.sku, p.hsn_sac_code, p.unit, { amount: p.price_in_paise }, Number(p.gst_rate), p.description, pathOf(sections, p.section_id), ...(purchase ? [{ amount: p.purchase_price_in_paise }] : []), ...fields.map((d) => customCell(d, p, people, new Map()))];
     return { ...(await exportFile(format, 'products', 'Products', header, rows.map(cells))), rows: rows.length, matching: total, truncated: total > EXPORT_CAP };
   }
 
@@ -304,6 +326,9 @@ export class ProductsService {
         return parent;
       };
       const stamp = Date.now().toString(36).toUpperCase();
+      const who = this.who(tenantId);
+      const defs = await this.cf.defs(tenantId, 'product', client);
+      const q = cachedReads(client);
       for (const [i, r] of rows.entries()) {
         const row = i + 2;
         try {
@@ -321,9 +346,10 @@ export class ProductsService {
             skipped.push({ row, name: p.name });
             continue;
           }
+          const { custom } = await this.cf.clean(who, 'product', (r?.custom ?? {}) as Record<string, unknown>, { lenient: true, enforce: true, q, defs });
           const section_id = await sectionFor(cell(r?.section));
           if (p.sku) skus.add(p.sku.toLowerCase());
-          good.push({ ...p, section_id, sku: p.sku || `SKU-${stamp}-${row}` });
+          good.push({ ...p, custom, section_id, sku: p.sku || `SKU-${stamp}-${row}` });
         } catch (err) {
           if (!(err instanceof BadRequestException)) throw err;
           errors.push({ row, message: err.message });
@@ -331,9 +357,9 @@ export class ProductsService {
       }
       if (good.length) {
         await client.query(
-          `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id)
-           SELECT $1, x.name, x.description, x.sku, x.hsn_sac_code, x.gst_rate, x.price_in_paise, x.unit, x.purchase_price_in_paise, x.section_id
-             FROM jsonb_to_recordset($2::jsonb) AS x(name text, description text, sku text, hsn_sac_code text, gst_rate numeric, price_in_paise bigint, unit text, purchase_price_in_paise bigint, section_id uuid)`,
+          `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id, custom)
+           SELECT $1, x.name, x.description, x.sku, x.hsn_sac_code, x.gst_rate, x.price_in_paise, x.unit, x.purchase_price_in_paise, x.section_id, x.custom
+             FROM jsonb_to_recordset($2::jsonb) AS x(name text, description text, sku text, hsn_sac_code text, gst_rate numeric, price_in_paise bigint, unit text, purchase_price_in_paise bigint, section_id uuid, custom jsonb)`,
           [tenantId, JSON.stringify(good)]
         );
       }

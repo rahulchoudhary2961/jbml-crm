@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 
 /** A kind of record, or a company's own record type as 'type:<id>' (CRM-47). */
-export type RecordKind = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | `type:${string}`;
+export type RecordKind = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | 'product' | `type:${string}`;
 /** A form's fields ('deal'), or the boxes and tabs on the record's page ('boxes:deal'). */
 export type FormEntity = RecordKind | `boxes:${string}`;
 export interface LayoutSection {
@@ -27,7 +27,7 @@ export interface LayoutAnswer {
   current?: string;
 }
 
-export const FORM_ENTITY_LABEL: Record<Exclude<RecordKind, `type:${string}`>, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies', quote: 'Quotes', invoice: 'Invoices' };
+export const FORM_ENTITY_LABEL: Record<Exclude<RecordKind, `type:${string}`>, string> = { lead: 'Leads', deal: 'Deals', contact: 'Contacts', company: 'Companies', quote: 'Quotes', invoice: 'Invoices', product: 'Products' };
 
 /** The standard fields of each form, in the built-in order, as they read in the layout editor. Must match the keys the API accepts. */
 export const FIELD_LABELS: Record<Exclude<RecordKind, `type:${string}`>, Record<string, string>> = {
@@ -51,6 +51,7 @@ export const FIELD_LABELS: Record<Exclude<RecordKind, `type:${string}`>, Record<
   // The items and the totals are not part of the layout: they stay below these fields.
   quote: { contact_id: 'Customer', place_of_supply: 'Place of supply', invoice_date: 'Date', due_date: 'Valid until', notes: 'Notes for the customer', terms_conditions: 'Terms' },
   invoice: { contact_id: 'Customer', place_of_supply: 'Place of supply', invoice_date: 'Date', due_date: 'Due date', notes: 'Notes for the customer', terms_conditions: 'Terms' },
+  product: { name: 'Name', description: 'Description', price: 'Price', gst_rate: 'GST rate', hsn_sac_code: 'HSN or SAC', unit: 'Unit', sku: 'SKU', section_id: 'Section', photo: 'Photo' },
 };
 
 /** The standard fields of an item of a company's own record type (CRM-47). */

@@ -8,6 +8,9 @@ import { ProductPhoto } from '@/components/crm/ProductPhoto';
 import { SheetImport, type SheetColumn } from '@/components/crm/SheetImport';
 import { hasRight, useAccess } from '@/lib/access';
 import { api } from '@/lib/api';
+import { customPayload, useCustomFields } from '@/lib/custom-fields';
+import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
+import { LayoutFields } from '@/components/crm/LayoutFields';
 import { downloadExport, type ExportFormat } from '@/lib/csv';
 import { apiUpload } from '@/lib/documents';
 import { parseRupees, rupees } from '@/lib/deals';
@@ -37,6 +40,7 @@ const IMPORT_NEEDS = ['name', 'price'];
 /** Products and services with HSN/SAC, unit, price and GST rate, in sections and with a photo (CRM-09). What a person may do follows their role. */
 export function CatalogView() {
   const access = useAccess();
+  const productFields = useCustomFields('product');
   const may = (r: string) => hasRight(access, r);
   const [found, setFound] = useState<{ products: Product[]; total: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -198,6 +202,7 @@ export function CatalogView() {
           path="/products/import"
           columns={may('purchase_price') ? [...IMPORT_COLUMNS, COST_COLUMN] : IMPORT_COLUMNS}
           needs={IMPORT_NEEDS}
+          custom={productFields}
           hints={IMPORT_HINTS}
           leftOut="the SKU is already in the catalogue"
           onClose={() => setImporting(false)}
@@ -231,6 +236,9 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
     gst_rate: product ? String(Number(product.gst_rate)) : '18',
     section_id: product ? (product.section_id ?? '') : section,
   });
+  const [custom, setCustom] = useState<Record<string, unknown>>(product?.custom ?? {});
+  const fields = useCustomFields('product');
+  const cust = useCustomFieldNodes('product', custom, setCustom);
   const [error, setError] = useState('');
   // The company's units of measurement (CRM-42, Settings → Units); a unit no longer on the list stays on the product.
   const [units, setUnits] = useState<{ code: string; name: string }[] | null>(null);
@@ -244,7 +252,7 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
     e.preventDefault();
     const price = parseRupees(f.price);
     if (price === null) return setError('Enter the price in rupees');
-    const body = { name: f.name, description: f.description || null, sku: f.sku || undefined, hsn_sac_code: f.hsn_sac_code || null, unit: f.unit || null, price_in_paise: price, gst_rate: Number(f.gst_rate), section_id: f.section_id || null };
+    const body = { name: f.name, description: f.description || null, sku: f.sku || undefined, hsn_sac_code: f.hsn_sac_code || null, unit: f.unit || null, price_in_paise: price, gst_rate: Number(f.gst_rate), section_id: f.section_id || null, ...(mayEdit && fields?.length ? { custom: customPayload(fields, custom) } : {}) };
     try {
       if (product) await api(`/products/${product.id}`, { method: 'PUT', body });
       else {
@@ -287,33 +295,38 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
   return (
     <Modal title={!product ? 'New product' : mayEdit || mayPrice ? 'Edit product' : 'Product'} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void once(async () => save(e)); }} className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <Labeled label="Name" className="md:col-span-2"><input autoFocus required disabled={!mayEdit} className={fieldClass} value={f.name} onChange={set('name')} /></Labeled>
-        <Labeled label="Description" className="md:col-span-2"><input disabled={!mayEdit} className={fieldClass} value={f.description} onChange={set('description')} /></Labeled>
-        <Labeled label="Price (₹, before GST)"><input inputMode="decimal" required disabled={!mayPrice} className={fieldClass} value={f.price} onChange={set('price')} /></Labeled>
-        <Labeled label="GST rate">
+        <div className="md:col-span-2">
+          <LayoutFields
+            entity="product"
+            nodes={{
+              name: { wide: true, node: <Labeled label="Name"><input autoFocus required disabled={!mayEdit} className={fieldClass} value={f.name} onChange={set('name')} /></Labeled> },
+              description: { wide: true, node: <Labeled label="Description"><input disabled={!mayEdit} className={fieldClass} value={f.description} onChange={set('description')} /></Labeled> },
+              price: { node: <Labeled label="Price (₹, before GST)"><input inputMode="decimal" required disabled={!mayPrice} className={fieldClass} value={f.price} onChange={set('price')} /></Labeled> },
+              gst_rate: { node: <Labeled label="GST rate">
           <select disabled={!mayEdit} className={fieldClass} value={f.gst_rate} onChange={set('gst_rate')}>
             {GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}
           </select>
-        </Labeled>
-        <Labeled label="HSN (goods) or SAC (services)"><input inputMode="numeric" maxLength={8} disabled={!mayEdit} className={fieldClass} value={f.hsn_sac_code} onChange={set('hsn_sac_code')} placeholder="5007" /></Labeled>
-        <Labeled label="Unit">
+        </Labeled> },
+              hsn_sac_code: { node: <Labeled label="HSN (goods) or SAC (services)"><input inputMode="numeric" maxLength={8} disabled={!mayEdit} className={fieldClass} value={f.hsn_sac_code} onChange={set('hsn_sac_code')} placeholder="5007" /></Labeled> },
+              unit: { node: <Labeled label="Unit">
           <select disabled={!mayEdit || units === null} className={fieldClass} value={f.unit} onChange={set('unit')} >
             <option value="">No unit</option>
             {f.unit && units && !units.some((u) => u.code.toLowerCase() === f.unit.toLowerCase()) && <option value={f.unit}>{f.unit}</option>}
             {(units ?? []).map((u) => <option key={u.code} value={u.code}>{u.name === u.code ? u.code : `${u.name} (${u.code})`}</option>)}
           </select>
-        </Labeled>
-        <Labeled label="SKU (optional)"><input disabled={!mayEdit} className={fieldClass} value={f.sku} onChange={set('sku')} placeholder="Made for you if empty" /></Labeled>
-        {tree.length > 0 && (
-          <Labeled label="Section">
+        </Labeled> },
+              sku: { node: <Labeled label="SKU (optional)"><input disabled={!mayEdit} className={fieldClass} value={f.sku} onChange={set('sku')} placeholder="Made for you if empty" /></Labeled> },
+              ...(tree.length > 0 && { section_id: { node: <Labeled label="Section">
             <select disabled={!mayEdit} className={fieldClass} value={f.section_id} onChange={set('section_id')}>
               <option value="">No section</option>
               <SectionOptions tree={tree} />
             </select>
-          </Labeled>
-        )}
-        {(mayPhoto || photo.has) && (
-          <div className="flex flex-wrap items-center gap-3 md:col-span-2">
+          </Labeled> } }),
+              ...((mayPhoto || photo.has) && {
+                photo: {
+                  wide: true,
+                  node: (
+                    <div className="flex flex-wrap items-center gap-3">
             <ProductPhoto key={photo.version} id={product?.id ?? ''} has={photo.has} name={f.name || 'the product'} version={photo.version} className="h-16 w-16" />
             <div className="flex min-w-48 flex-1 flex-col gap-1">
               <span className="text-base font-medium">Photo</span>
@@ -328,7 +341,14 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
               )}
             </div>
           </div>
-        )}
+                  ),
+                },
+              }),
+            }}
+            customNodes={mayEdit ? cust.nodes : Object.fromEntries(Object.entries(cust.nodes).map(([k, n]) => [k, { ...n, node: <fieldset disabled>{n.node}</fieldset> }]))}
+            mustShow={cust.mustShow}
+          />
+        </div>
         {error && <p role="alert" className="text-sm text-danger-text md:col-span-2">{error}</p>}
         <div className="flex justify-between md:col-span-2">
           {product && may('catalog_delete') ? (
