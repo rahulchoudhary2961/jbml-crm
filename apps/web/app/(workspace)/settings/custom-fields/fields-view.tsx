@@ -244,7 +244,7 @@ function FieldDialog({
   const [tooltip, setTooltip] = useState(field?.tooltip ?? '');
   const [error, setError] = useState('');
   const [, once] = useOnce();
-  const hasStages = entity === 'lead' || entity === 'deal' || entity.startsWith('type:');
+  const hasStages = entity === 'lead' || entity === 'deal' || entity === 'quote' || entity === 'invoice' || entity.startsWith('type:');
   const isList = type === 'list' || type === 'multilist';
 
   const save = async () => {
