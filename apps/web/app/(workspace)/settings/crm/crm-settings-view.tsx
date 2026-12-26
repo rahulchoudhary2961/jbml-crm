@@ -12,6 +12,8 @@ import { ErrorState } from '../../tasks/task-ui';
 interface CrmSettings {
   /** CRM-30: a known client's new enquiry becomes a repeat lead (on), or goes to their open deal or lead (off). */
   repeat_sales: boolean;
+  /** What happens instead while that is off. */
+  repeat_scenario: 'open' | 'legacy' | 'off';
   /** CRM-32: how soon a to-do must be due to count as "planned" (due now), in minutes. */
   planned_window_minutes: number;
   /** CRM-38: work with leads (classic), or without them, where every enquiry is a deal with a contact (simple). */
@@ -30,6 +32,7 @@ export function CrmSettingsView() {
   const [data, setData] = useState<CrmSettings | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [repeat, setRepeat] = useState(true);
+  const [scenario, setScenario] = useState<CrmSettings['repeat_scenario']>('open');
   const [windowText, setWindowText] = useState('15');
   const [mode, setMode] = useState<CrmMode>('classic');
   const [modeSaved, setModeSaved] = useState(false);
@@ -48,6 +51,7 @@ export function CrmSettingsView() {
       .then((d) => {
         setData(d);
         setRepeat(d.repeat_sales);
+        setScenario(d.repeat_scenario ?? 'open');
         setWindowText(String(d.planned_window_minutes));
         setValidText(d.quote_valid_days ? String(d.quote_valid_days) : '');
         setMode(d.crm_mode === 'simple' ? 'simple' : 'classic');
@@ -64,7 +68,7 @@ export function CrmSettingsView() {
     setSaveError('');
     setSaved(false);
     try {
-      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { repeat_sales: repeat } });
+      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { repeat_sales: repeat, repeat_scenario: scenario } });
       setData(d);
       setSaved(true);
     } catch (err) {
@@ -196,7 +200,7 @@ export function CrmSettingsView() {
               </span>
             </label>
             <label className="flex items-start gap-2 text-base">
-              <input type="radio" name="repeat" className="mt-1" checked={!repeat} onChange={() => { setRepeat(false); setSaved(false); }} />
+              <input type="radio" name="repeat" className="mt-1" checked={!repeat && scenario === 'open'} onChange={() => { setRepeat(false); setScenario('open'); setSaved(false); }} />
               <span>
                 <span className="font-medium">Add it to what is already open</span>
                 <span className="block text-sm text-ink-500">
@@ -204,6 +208,25 @@ export function CrmSettingsView() {
                 </span>
               </span>
             </label>
+            <label className="flex items-start gap-2 text-base">
+              <input type="radio" name="repeat" className="mt-1" checked={!repeat && scenario === 'legacy'} disabled={data.crm_mode === 'simple'} onChange={() => { setRepeat(false); setScenario('legacy'); setSaved(false); }} />
+              <span>
+                <span className="font-medium">Go by the previous lead</span>
+                <span className="block text-sm text-ink-500">
+                  If it was converted, the enquiry goes on the contact or company made from it. If it was lost, the enquiry goes on that same lead. A lead still in work takes the enquiry too.
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-base">
+              <input type="radio" name="repeat" className="mt-1" checked={!repeat && scenario === 'off'} disabled={data.crm_mode === 'simple'} onChange={() => { setRepeat(false); setScenario('off'); setSaved(false); }} />
+              <span>
+                <span className="font-medium">Go by the client&apos;s deals</span>
+                <span className="block text-sm text-ink-500">
+                  The enquiry goes on the client&apos;s active deal. When all their deals are finished, it goes on the contact or company only. After a lost lead, a new lead is made that is not marked as repeat.
+                </span>
+              </span>
+            </label>
+            {data.crm_mode === 'simple' && <p className="text-sm text-ink-500">The last two are about leads, so they need the CRM mode with leads.</p>}
           </fieldset>
           <p className="text-sm text-ink-500">
             Deals are labelled either way: a <strong>repeat deal</strong> when the client has already won a deal with you, a <strong>repeat enquiry</strong> when it came from a repeat lead before any win.
@@ -221,7 +244,7 @@ export function CrmSettingsView() {
           )}
           {canEdit && (
             <div>
-              <Button variant="primary" disabled={busy || repeat === data.repeat_sales} onClick={() => void once(save)}>
+              <Button variant="primary" disabled={busy || (repeat === data.repeat_sales && scenario === (data.repeat_scenario ?? 'open'))} onClick={() => void once(save)}>
                 {busy ? 'Saving…' : 'Save'}
               </Button>
             </div>

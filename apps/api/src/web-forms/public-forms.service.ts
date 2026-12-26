@@ -5,6 +5,7 @@ import { ContactsService } from '../contacts/contacts.service.js';
 import { CompaniesService } from '../contacts/companies.service.js';
 import { DealsService } from '../deals/deals.service.js';
 import { LeadsService } from '../leads/leads.service.js';
+import { repeatPlace, type RepeatPlace, type RepeatScenario } from '../leads/repeat-scenario.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { InvoicesService } from '../invoices/invoices.service.js';
 import { AssignmentRulesService } from '../assignment-rules/assignment-rules.service.js';
@@ -21,7 +22,7 @@ type Form = Record<string, any>;
 type Payload = Record<FieldEntity, Record<string, any>>;
 export type SubmitResult = {
   kind: string;
-  record_type: 'lead' | 'deal' | 'quote';
+  record_type: 'lead' | 'deal' | 'quote' | 'contact' | 'company';
   record_id: string | null;
   contact_id?: string | null;
   company_id?: string | null;
@@ -127,7 +128,7 @@ export class PublicFormsService {
 
   // ---- Old forms: the four classic fields, through the original handler and public_form_submit exactly as before ----
 
-  private async legacy(_tenantId: string, form: Form, body: Record<string, any>, ip: string): Promise<{ received: true; after: SubmitResult['after'] }> {
+  private async legacy(tenantId: string, form: Form, body: Record<string, any>, ip: string): Promise<{ received: true; after: SubmitResult['after'] }> {
     const v = (body?.values ?? {}) as Record<string, any>;
     const first = (x: unknown) => String(Array.isArray(x) ? (x[0] ?? '') : (x ?? ''));
     const old = {
@@ -138,16 +139,50 @@ export class PublicFormsService {
       message: body?.message ?? first(v['lead.notes']),
       ...((body?.hidden && typeof body.hidden === 'object') ? body.hidden : {}),
     };
+    if (await this.legacyRepeat(tenantId, form, old)) return { received: true, after: this.after(form) };
     await new LegacyFormsController(this.db, this.rules, this.notifications).submit({ headers: {}, ip }, form.key, old);
     return { received: true, after: this.after(form) };
+  }
+
+  /**
+   * An old form while the company chose one of the two other ways to treat a known client (repeat-scenario.ts): the enquiry goes where that
+   * says. False when it is to become an ordinary new lead, or a new setting is not in play; then the original handler does it all, and
+   * for these cases it links the lead to nobody.
+   */
+  private async legacyRepeat(tenantId: string, form: Form, old: Record<string, any>): Promise<boolean> {
+    const s = await this.settings(tenantId);
+    if (s.crmMode !== 'classic' || s.repeatSales || s.scenario === 'open') return false;
+    const given = (k: string, max: number) => String(old[k] ?? '').trim().slice(0, max);
+    const [name, phone, email, message] = [given('name', 200), given('phone', 50), given('email', 254), given('message', 2000)];
+    const key = normalizePhone(phone);
+    // Anything the original handler would refuse, it refuses.
+    if (!name || (!phone && !email) || (phone && !key) || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) return false;
+    const place = await repeatPlace(this.db, tenantId, { phones: key ? [key] : [], emails: email ? [email.toLowerCase()] : [] }, s.scenario);
+    if (!place) return false;
+    const answers = ([['lead.name', 'Name', name], ['lead.phones', 'Phone', phone], ['lead.emails', 'Email', email], ['lead.notes', 'Message', message]] as const).filter(([, , v]) => v).map(([k, label, value]) => ({ key: k, label, value }));
+    const hidden = Object.fromEntries(UTM_NAMES.map((n) => [n, given(n, 200)]).filter(([, v]) => v));
+    const c: Ctx = { tenantId, form, dup: 'settings', ...s, source: `Web form: ${form.name}`.slice(0, 200), customs: {} as Ctx['customs'], hidden, consent: null, answers };
+    await this.keep(c, await this.addEnquiry(c, place, name));
+    return true;
+  }
+
+  private async settings(tenantId: string): Promise<{ crmMode: string; repeatSales: boolean; scenario: RepeatScenario }> {
+    const s = (await this.db.query(`SELECT crm_mode, repeat_sales, repeat_scenario FROM crm_settings`, [], Q(tenantId))).rows[0] ?? {};
+    return { crmMode: s.crm_mode ?? 'classic', repeatSales: s.repeat_sales ?? true, scenario: s.repeat_scenario ?? 'open' };
+  }
+
+  /** Counts the submission and keeps it, as it was sent. */
+  private async keep(c: Ctx, result: SubmitResult) {
+    await this.db.query(`UPDATE lead_forms SET submissions = submissions + 1 WHERE id = $1 AND tenant_id = $2`, [c.form.id, c.tenantId], Q(c.tenantId));
+    await this.db.query(
+      `INSERT INTO form_submissions (tenant_id, form_id, form_name, record_type, record_id, outcome, answers, hidden, consent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [c.tenantId, c.form.id, c.form.name, result.record_type, result.record_id, result.kind, JSON.stringify(c.answers), JSON.stringify(c.hidden), c.consent ? JSON.stringify(c.consent) : null], Q(c.tenantId));
   }
 
   // ---- New forms ----
 
   private async run(tenantId: string, form: Form, body: Record<string, any>): Promise<SubmitResult> {
-    const settings = (await this.db.query(`SELECT crm_mode, repeat_sales FROM crm_settings`, [], Q(tenantId))).rows[0] ?? {};
-    const crmMode: string = settings.crm_mode ?? 'classic';
-    const repeatSales: boolean = settings.repeat_sales ?? true;
+    const { crmMode, repeatSales, scenario } = await this.settings(tenantId);
     const dup: string = form.duplicate_mode;
     const fields = await this.resolve(tenantId, form);
     const customs = await this.webForms.customs(tenantId);
@@ -220,13 +255,10 @@ export class PublicFormsService {
 
     const source = `Web form: ${form.name}`.slice(0, 200);
     const target: Target = form.target === 'lead' && crmMode === 'simple' ? 'deal' : form.target;
-    const ctx: Ctx = { tenantId, form, dup, repeatSales, source, customs, hidden, consent, answers, crmMode };
+    const ctx: Ctx = { tenantId, form, dup, repeatSales, scenario, source, customs, hidden, consent, answers, crmMode };
     const result = target === 'lead' ? await this.forLead(ctx, payload) : target === 'deal' ? await this.forDeal(ctx, form.target === 'lead' ? this.leadAsDeal(payload) : payload) : await this.forQuote(ctx, payload);
 
-    await this.db.query(`UPDATE lead_forms SET submissions = submissions + 1 WHERE id = $1 AND tenant_id = $2`, [form.id, tenantId], Q(tenantId));
-    await this.db.query(
-      `INSERT INTO form_submissions (tenant_id, form_id, form_name, record_type, record_id, outcome, answers, hidden, consent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [tenantId, form.id, form.name, result.record_type, result.record_id, result.kind, JSON.stringify(answers), JSON.stringify(hidden), consent ? JSON.stringify(consent) : null], Q(tenantId));
+    await this.keep(ctx, result);
     return { ...result, after: this.after(form) };
   }
 
@@ -385,11 +417,16 @@ export class PublicFormsService {
     }
   }
 
+  /** The record's owner while still in the company, else the company's owner. */
+  private async answerable(tenantId: string, owner: string | null): Promise<string | undefined> {
+    return (await this.db.query(
+      `SELECT id FROM tenant_members() WHERE status = 'active' AND ($1::uuid IS NULL OR id = $1) ORDER BY ($1::uuid IS NOT NULL) DESC, (role = 'owner') DESC, id LIMIT 1`, [owner], Q(tenantId))).rows[0]?.id
+      ?? (await this.db.query(`SELECT id FROM tenant_members() WHERE status = 'active' ORDER BY (role = 'owner') DESC, id LIMIT 1`, [], Q(tenantId))).rows[0]?.id;
+  }
+
   /** An incoming enquiry item for the owner, as a repeat enquiry on an open deal or lead makes. */
   private async incoming(c: Ctx, type: 'deal' | 'lead', id: string, owner: string | null, who: string) {
-    const resp = (await this.db.query(
-      `SELECT id FROM tenant_members() WHERE status = 'active' AND ($1::uuid IS NULL OR id = $1) ORDER BY ($1::uuid IS NOT NULL) DESC, (role = 'owner') DESC, id LIMIT 1`, [owner], Q(c.tenantId))).rows[0]?.id
-      ?? (await this.db.query(`SELECT id FROM tenant_members() WHERE status = 'active' ORDER BY (role = 'owner') DESC, id LIMIT 1`, [], Q(c.tenantId))).rows[0]?.id;
+    const resp = await this.answerable(c.tenantId, owner);
     if (!resp) return null;
     await this.db.query(
       `INSERT INTO crm_activities (tenant_id, ${type}_id, kind, incoming_kind, subject, description, responsible_id) VALUES ($1, $2, 'incoming', 'enquiry', $3, $4, $5)`,
@@ -401,6 +438,16 @@ export class PublicFormsService {
   private who(p: Payload) {
     const n = p.lead.name ?? p.contact.name ?? [p.lead.first_name ?? p.contact.first_name, p.lead.last_name ?? p.contact.last_name].filter(Boolean).join(' ') ?? p.company.name;
     return String(n || p.company.name || 'a visitor').slice(0, 100);
+  }
+
+  /** An enquiry that goes onto a record already there: into its timeline, with an incoming item on a lead or deal, and its owner is told. */
+  private async addEnquiry(c: Ctx, place: RepeatPlace, who: string): Promise<SubmitResult> {
+    const { type, id } = place;
+    const link = { deal: `/deals/${id}`, lead: `/leads?open=${id}`, contact: `/contacts?open=${id}`, company: `/contacts?company=${id}` }[type];
+    const owner = type === 'deal' || type === 'lead' ? await this.incoming(c, type, id, place.owner_id, who) : await this.answerable(c.tenantId, place.owner_id);
+    await this.logOn(c, type, id, type === 'deal' ? 'added to this open deal as an enquiry' : `added to this ${type} as an enquiry`);
+    await this.notifyOwner(c, owner ?? place.owner_id, `${type}_enquiry`, `New enquiry from ${who} on your ${type}`, link);
+    return { kind: `${type}_enquiry`, record_type: type, record_id: id, ...(place.contact_id ? { contact_id: place.contact_id } : {}), after: { action: '', message: null, redirect_url: null } };
   }
 
   // ---- Leads ----
@@ -420,26 +467,20 @@ export class PublicFormsService {
     }
     let contactId: string | null = null;
     let companyId: string | null = null;
-    if (c.dup === 'settings' || c.dup === 'open_deal') {
+    // Repeat leads are off and the company chose one of the two other ways to treat a known client (CRM-30).
+    if (c.dup === 'settings' && !c.repeatSales && c.scenario !== 'open') {
+      const place = await repeatPlace(this.db, c.tenantId, matchKeys(L.phones ?? [], L.emails ?? []), c.scenario);
+      if (place) return this.addEnquiry(c, place, who);
+    } else if (c.dup === 'settings' || c.dup === 'open_deal') {
       const known = await this.findContact(c.tenantId, L.phones ?? [], L.emails ?? []);
       const repeat = c.dup === 'open_deal' ? false : c.repeatSales;
       if (known) {
         companyId = known.company_id;
         if (!repeat) {
           const d = await this.openDeal(c.tenantId, known.id, companyId);
-          if (d) {
-            const owner = await this.incoming(c, 'deal', d.id, d.owner_id, who);
-            await this.logOn(c, 'deal', d.id, 'added to this open deal as an enquiry');
-            await this.notifyOwner(c, owner ?? d.owner_id, 'deal_enquiry', `New enquiry from ${who} on your deal`, `/deals/${d.id}`);
-            return { ...done('deal_enquiry', d.id), record_type: 'deal', contact_id: known.id };
-          }
+          if (d) return this.addEnquiry(c, { type: 'deal', id: d.id, owner_id: d.owner_id, contact_id: known.id, company_id: null }, who);
           const l = await this.openLead(c.tenantId, known.id, companyId);
-          if (l) {
-            const owner = await this.incoming(c, 'lead', l.id, l.owner_id, who);
-            await this.logOn(c, 'lead', l.id, 'added to this open lead as an enquiry');
-            await this.notifyOwner(c, owner ?? l.owner_id, 'lead_enquiry', `New enquiry from ${who} on your lead`, `/leads?open=${l.id}`);
-            return done('lead_enquiry', l.id, { contact_id: known.id });
-          }
+          if (l) return this.addEnquiry(c, { type: 'lead', id: l.id, owner_id: l.owner_id, contact_id: known.id, company_id: null }, who);
         } else contactId = known.id;
       }
     }
@@ -570,6 +611,6 @@ export class PublicFormsService {
 }
 
 type Ctx = {
-  tenantId: string; form: Form; dup: string; repeatSales: boolean; source: string; crmMode: string;
+  tenantId: string; form: Form; dup: string; repeatSales: boolean; scenario: RepeatScenario; source: string; crmMode: string;
   customs: Awaited<ReturnType<WebFormsService['customs']>>; hidden: Record<string, string>; consent: ConsentRecord | null; answers: Answer[];
 };
