@@ -70,7 +70,7 @@ export function FormsView() {
         <div>
           <Link href="/settings" className="text-sm text-primary hover:underline">← Settings</Link>
           <h1 className="text-3xl font-semibold">Web forms</h1>
-          <p className="text-base text-ink-500">Put a form on your website. What people send becomes a lead, a deal with its client, or a quote with its client.</p>
+          <p className="text-base text-ink-500">Put a form on your website. What people send becomes a lead, a deal, a quote, a contact or an item of your own record types.</p>
         </div>
         <Button variant="primary" onClick={() => setCreating(true)} disabled={!forms || atLimit}>New form</Button>
       </div>
@@ -97,7 +97,7 @@ export function FormsView() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-md font-semibold">{f.name} {!f.is_active && <span className="ml-1 rounded-full bg-surface-muted px-2 py-0.5 text-xs font-medium text-ink-600">Closed</span>}</p>
-                      <p className="text-sm text-ink-500">{TARGET_LABEL[f.target]} · {f.submissions} {f.submissions === 1 ? 'submission' : 'submissions'}{f.legacy ? ' · classic form' : ''}</p>
+                      <p className="text-sm text-ink-500">{f.target === 'item' ? `An item of ${meta?.record_types.find((t) => t.id === f.record_type_id)?.name ?? 'a deleted record type (closed to visitors)'}` : TARGET_LABEL[f.target]} · {f.submissions} {f.submissions === 1 ? 'submission' : 'submissions'}{f.legacy ? ' · classic form' : ''}</p>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button size="sm" onClick={() => setEditing(f)}>Edit</Button>
@@ -138,17 +138,40 @@ export function FormsView() {
 function NewForm({ meta, onClose, onCreated }: { meta: Meta; onClose: () => void; onCreated: (f: WebForm) => void }) {
   const [name, setName] = useState('');
   const [target, setTarget] = useState<FormTarget>(meta.targets[0]);
+  const [template, setTemplate] = useState('');
+  const [typeId, setTypeId] = useState(meta.record_types[0]?.id ?? '');
+  const choose = (id: string, title: string) => {
+    // A name nobody typed follows the ready-made form.
+    if (!name.trim() || meta.templates.some((t) => t.name === name)) setName(id ? title : '');
+    setTemplate(id);
+  };
   const [error, setError] = useState('');
   const [busy, once] = useOnce();
   return (
-    <Modal title="New web form" onClose={onClose}>
+    <Modal title="New web form" onClose={onClose} wide>
       <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void once(async () => {
-        try { onCreated(await api<WebForm>('/web-forms', { method: 'POST', body: { name, target } })); } catch (err) { setError(err instanceof ApiError || err instanceof Error ? err.message : 'Could not create'); }
+        try { onCreated(await api<WebForm>('/web-forms', { method: 'POST', body: template ? { name, template } : { name, target, ...(target === 'item' ? { record_type_id: typeId } : {}) } })); } catch (err) { setError(err instanceof ApiError || err instanceof Error ? err.message : 'Could not create'); }
       }); }}>
+        <fieldset>
+          <legend className="mb-1 text-sm font-medium text-ink-700">Start from</legend>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {[{ id: '', name: 'Your own form', about: 'You choose what it creates and which fields it asks.' }, ...meta.templates].map((t) => (
+              <label key={t.id} className={`flex cursor-pointer items-start gap-2 rounded-md border p-3 ${template === t.id ? 'border-primary bg-surface-subtle' : 'border-line'}`}>
+                <input type="radio" name="template" className="mt-1" checked={template === t.id} onChange={() => choose(t.id, t.name)} />
+                <span><span className="block text-base font-medium">{t.name}</span><span className="block text-sm text-ink-500">{t.about}</span></span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         <Labeled label="Form name"><input className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Website enquiry" maxLength={120} autoFocus /></Labeled>
-        <Labeled label="What it creates">
+        {!template && <Labeled label="What it creates">
           <select className={fieldClass} value={target} onChange={(e) => setTarget(e.target.value as FormTarget)}>{meta.targets.map((t) => <option key={t} value={t}>{TARGET_LABEL[t]}</option>)}</select>
-        </Labeled>
+        </Labeled>}
+        {!template && target === 'item' && (
+          <Labeled label="Record type">
+            <select className={fieldClass} value={typeId} onChange={(e) => setTypeId(e.target.value)}>{meta.record_types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+          </Labeled>
+        )}
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
         <Button type="submit" variant="primary" loading={busy} disabled={!name.trim()}>Create and edit</Button>
       </form>

@@ -18,6 +18,9 @@ import { ExceptionsService } from '../src/exceptions/exceptions.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { LeadStagesService } from '../src/leads/lead-stages.service.js';
 import { LeadsService } from '../src/leads/leads.service.js';
+import { ItemsService } from '../src/record-types/items.service.js';
+import { RecordTypesService } from '../src/record-types/record-types.service.js';
+import { PersonalLinksService } from '../src/web-forms/personal-links.service.js';
 import { PublicFormsService } from '../src/web-forms/public-forms.service.js';
 import { resetRateLimit } from '../src/web-forms/rate-limit.js';
 import { TestCaptchaVerifier } from '../src/web-forms/recaptcha.js';
@@ -71,7 +74,7 @@ describe('Repeat enquiries while repeat leads are off', () => {
     const deals = new DealsService(db, notif, cf);
     const verifier = new TestCaptchaVerifier(true);
     const forms = new WebFormsService(db, verifier);
-    pub = new PublicFormsService(db, contacts, new CompaniesService(db, cf), deals, leads, new InvoicesService(db, cf), rules, notif, forms, verifier);
+    pub = new PublicFormsService(db, contacts, new CompaniesService(db, cf), deals, leads, new InvoicesService(db, cf), rules, notif, forms, verifier, new ItemsService(db, cf, new RecordTypesService(db)), new PersonalLinksService(db));
     const adapters = new ChannelAdapters(db);
     const events = new ChannelEvents();
     const router = new RecordRouter(db, leads, contacts, deals, rules, new ExceptionsService(db), notif);

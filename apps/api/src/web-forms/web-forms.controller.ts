@@ -1,5 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Req, UseGuards, Request as NestRequest } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Post, Put, Req, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { PersonalLinksService } from './personal-links.service.js';
 import { PublicFormsService } from './public-forms.service.js';
 import { WebFormsService } from './web-forms.service.js';
 
@@ -9,7 +10,7 @@ const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userI
 @Controller('web-forms')
 @UseGuards(AuthGuard)
 export class WebFormsController {
-  constructor(private forms: WebFormsService) {}
+  constructor(private forms: WebFormsService, private links: PersonalLinksService) {}
 
   @Get()
   list(@NestRequest() req: any) {
@@ -22,6 +23,16 @@ export class WebFormsController {
   @Post()
   create(@NestRequest() req: any, @Body() body: any) {
     return this.forms.create(ctx(req), body);
+  }
+  /** Personal links are made by whoever works with the client, so they need no right to change forms. */
+  @Get('personal-links/forms')
+  linkForms(@NestRequest() req: any) {
+    return this.links.forms(ctx(req));
+  }
+  @Post('personal-links')
+  @Header('Cache-Control', 'no-store')
+  link(@NestRequest() req: any, @Body() body: any) {
+    return this.links.create(ctx(req), body);
   }
   @Put('away/:userId')
   away(@NestRequest() req: any, @Param('userId') userId: string, @Body() body: { until?: unknown }) {
@@ -54,9 +65,11 @@ export class WebFormsController {
 export class PublicFormsController {
   constructor(private forms: PublicFormsService) {}
 
+  /** The secret of a personal link comes in a header, not in the address, so it stays out of request logs. */
   @Get(':key')
-  info(@Param('key') key: string) {
-    return this.forms.info(key);
+  @Header('Cache-Control', 'no-store')
+  info(@Req() req: any, @Param('key') key: string) {
+    return this.forms.info(key, req.headers['x-form-personal'], String(req.headers['x-forwarded-for'] ?? req.ip));
   }
 
   @Post(':key')

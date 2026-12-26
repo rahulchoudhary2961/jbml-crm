@@ -3,22 +3,31 @@ import { cleanPoints, type Point } from '../common/contact-points.js';
 import { normalizePhone } from '../common/db-helpers.js';
 import { cleanPan, parseGstin } from '../common/gst.js';
 
-/** What a web form can create (CRM-01): a lead; a deal with its client; a quote with its client. */
-export const TARGETS = ['lead', 'deal', 'quote'] as const;
+/**
+ * What a web form can create (CRM-01): a lead; a deal with its client; a quote with its client; only the client (a contact, a company or
+ * both); or an item of one of the company's own record types, with its client when the form asks for one.
+ */
+export const TARGETS = ['lead', 'deal', 'quote', 'client', 'item'] as const;
 export type Target = (typeof TARGETS)[number];
 export const DUPLICATE_MODES = ['settings', 'allow', 'replace', 'merge', 'open_deal'] as const;
 export type DuplicateMode = (typeof DUPLICATE_MODES)[number];
 export const AFTER_ACTIONS = ['message', 'redirect', 'reset'] as const;
+/** The colour is a name from the list, or a code like #1A56DB. */
 export const ACCENTS = ['blue', 'green', 'orange', 'red', 'purple', 'slate'] as const;
 export const MAX_FIELDS = 40;
 
 /** The kinds of record a field can belong to. A deal form also fills in its client (contact and company). */
-export type FieldEntity = 'lead' | 'contact' | 'company' | 'deal' | 'quote';
+export type FieldEntity = 'lead' | 'contact' | 'company' | 'deal' | 'quote' | 'item';
 export const ENTITIES_OF: Record<Target, FieldEntity[]> = {
   lead: ['lead'],
   deal: ['contact', 'company', 'deal'],
   quote: ['contact', 'company', 'quote'],
+  client: ['contact', 'company'],
+  item: ['contact', 'company', 'item'],
 };
+/** The Google Analytics measurement ID, and nothing else: the page builds the only script it loads from this. */
+export const ANALYTICS_ID = /^G-[A-Z0-9]{4,15}$/;
+export const SIDES = ['top', 'right', 'bottom', 'left'] as const;
 
 export type FType = 'text' | 'longtext' | 'phones' | 'emails' | 'gstin' | 'pan' | 'money' | 'number' | 'date' | 'datetime' | 'boolean' | 'list' | 'multilist' | 'url';
 export type StdField = { label: string; type: FType; max?: number };
@@ -76,6 +85,10 @@ export const CATALOG: Record<FieldEntity, Record<string, StdField>> = {
   quote: {
     notes: { label: 'Notes for the quote', type: 'longtext', max: 2000 },
   },
+  item: {
+    title: { label: 'Title', type: 'text', max: 200 },
+    amount: { label: 'Amount (₹)', type: 'money' },
+  },
 };
 
 /** A custom field of the company, as the form builder offers it. */
@@ -87,13 +100,26 @@ const CUSTOM_TYPE: Record<string, FType | null> = {
 /** Whether a custom field may be asked on a public form: open to everyone, and not a link to a person or record. */
 export const publicCustom = (d: Pick<CustomDef, 'type' | 'visible_to'>) => !d.visible_to && !!CUSTOM_TYPE[d.type];
 
-export type ShowRule = { field: string; op: 'is' | 'is_not' | 'filled'; value?: string };
-export type FormField = { key: string; label: string; required: boolean; multiple: boolean; default: string; hint: string; show: ShowRule | null };
+export const SHOW_OPS = ['is', 'is_not', 'filled', 'contains', 'not_contains'] as const;
+export type ShowOp = (typeof SHOW_OPS)[number];
+export type ShowCondition = { field: string; op: ShowOp; value?: string };
+/** One field's rule: show or hide it when all, or any, of the conditions are met. Rules saved earlier are a single condition that shows the field. */
+export type ShowRules = { action: 'show' | 'hide'; match: 'all' | 'any'; rules: ShowCondition[] };
+export type ShowRule = ShowCondition | ShowRules;
+export const MAX_CONDITIONS = 10;
+export const rulesOf = (show: ShowRule): ShowRules => ('rules' in show ? show : { action: 'show', match: 'all', rules: [show] });
+export type FormField = {
+  key: string; label: string; required: boolean; multiple: boolean; default: string; hint: string; show: ShowRule | null;
+  /** The hint shows only while the field has the focus or the pointer. */
+  hint_on_focus?: boolean;
+  /** true: the browser and this form fill it in from last time; false: never; not set: as the browser does for phones and emails. */
+  autocomplete?: boolean;
+};
 /** A field as the form uses it: its settings plus what kind of answer it takes. */
 export type ResolvedField = FormField & { entity: FieldEntity; code: string; custom: boolean; type: FType; options: { code: string; label: string }[] };
 
 export function splitKey(key: string): { entity: FieldEntity; code: string; custom: boolean } | null {
-  const m = /^(lead|contact|company|deal|quote)\.(custom\.)?([A-Za-z0-9_]{1,60})$/.exec(key);
+  const m = /^(lead|contact|company|deal|quote|item)\.(custom\.)?([A-Za-z0-9_]{1,60})$/.exec(key);
   return m ? { entity: m[1] as FieldEntity, code: m[3], custom: !!m[2] } : null;
 }
 
@@ -128,43 +154,73 @@ export function cleanFormFields(raw: unknown, target: Target, customs: Partial<R
     if (seen.has(key)) throw new BadRequestException(`“${def.label}” is on the form twice`);
     seen.add(key);
     const multi = def.type === 'phones' || def.type === 'emails' || def.type === 'multilist';
+    const before = [...seen].slice(0, -1);
+    const name = text(r.label, 120) || def.label;
+    const condition = (c: any): ShowCondition => {
+      const op = c?.op;
+      if (!(SHOW_OPS as readonly string[]).includes(op)) throw new BadRequestException('A show rule must say is, is not, is filled, contains or does not contain');
+      if (!before.includes(c.field)) throw new BadRequestException(`“${name}” can only depend on a field above it`);
+      const value = text(c.value, 200);
+      if ((op === 'contains' || op === 'not_contains') && !value) throw new BadRequestException(`Enter what the answer must ${op === 'contains' ? '' : 'not '}contain for “${name}”`);
+      return { field: c.field, op, ...(op === 'filled' ? {} : { value }) };
+    };
     let show: ShowRule | null = null;
-    if (r.show) {
-      const op = r.show.op;
-      if (!['is', 'is_not', 'filled'].includes(op)) throw new BadRequestException('A show rule must say is, is not or is filled');
-      const before = [...seen].slice(0, -1);
-      if (!before.includes(r.show.field)) throw new BadRequestException(`“${text(r.label, 120) || def.label}” can only depend on a field above it`);
-      show = { field: r.show.field, op, ...(op === 'filled' ? {} : { value: text(r.show.value, 200) }) };
-    }
+    if (r.show && Array.isArray(r.show.rules)) {
+      if (!['show', 'hide'].includes(r.show.action) || !['all', 'any'].includes(r.show.match)) throw new BadRequestException('A show rule must show or hide the field when all or any of its conditions are met');
+      if (r.show.rules.length > MAX_CONDITIONS) throw new BadRequestException(`A field can have at most ${MAX_CONDITIONS} conditions`);
+      const rules = r.show.rules.map(condition);
+      if (rules.length) show = { action: r.show.action, match: r.show.match, rules };
+    } else if (r.show) show = condition(r.show);
     return {
       key,
-      label: text(r.label, 120) || def.label,
+      label: name,
       required: r.required === true,
       multiple: multi && r.multiple === true,
       default: text(r.default, 500),
       hint: text(r.hint, 300),
       show,
+      ...(r.hint_on_focus === true ? { hint_on_focus: true } : {}),
+      ...(typeof r.autocomplete === 'boolean' ? { autocomplete: r.autocomplete } : {}),
     };
   });
   const has = (k: string) => seen.has(k);
   if (target === 'lead' && !has('lead.name') && !has('lead.first_name')) throw new BadRequestException('A lead form needs a name field');
-  if (target !== 'lead' && !has('contact.name') && !has('contact.first_name') && !has('company.name')) throw new BadRequestException('Add a contact name or a company name: the form creates the client');
+  const client = has('contact.name') || has('contact.first_name') || has('company.name');
+  if (target === 'item' && !client && !has('item.title')) throw new BadRequestException('Add a title, a contact name or a company name, so the new item can be told apart');
+  if (target !== 'lead' && target !== 'item' && !client) throw new BadRequestException('Add a contact name or a company name: the form creates the client');
   return out;
 }
 
 /** Whether an answer counts as filled. */
 export const isEmptyAnswer = (v: unknown) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.every((x) => x === '' || x === null || x === undefined)) || (Array.isArray(v) && v.length === 0);
 
-/** The fields shown for these answers, in order. A field that is hidden counts as not answered for the rules below it. */
-export function visibleKeys(fields: FormField[], answers: Record<string, unknown>): Set<string> {
+type Asked = Pick<FormField, 'key' | 'show'> & { type?: string; options?: { code: string; label: string }[] };
+
+/** Whether one condition is met. "Contains" ignores capitals, and on a list it looks at the choice as people read it. */
+function met(c: ShowCondition, dep: Asked | undefined, answer: unknown): boolean {
+  const filled = dep?.type === 'boolean' ? answer === true || answer === 'true' : !isEmptyAnswer(answer);
+  if (c.op === 'filled') return filled;
+  const list = (Array.isArray(answer) ? answer : [answer]).map((x) => (x === undefined || x === null ? '' : String(x)));
+  const wanted = c.value ?? '';
+  if (c.op === 'is' || c.op === 'is_not') {
+    const same = list.includes(wanted) || (dep?.type === 'boolean' && wanted === 'false' && !filled);
+    return c.op === 'is' ? same : !same;
+  }
+  const read = list.map((x) => (dep?.options?.find((o) => o.code === x)?.label ?? x).toLowerCase());
+  const has = wanted !== '' && (read.some((x) => x.includes(wanted.toLowerCase())) || (!!dep?.options?.length && list.includes(wanted)));
+  return c.op === 'contains' ? has : !has;
+}
+
+/** The fields shown for these answers, in order. A field that is hidden counts as not answered for the rules below it. The page has the same rule in lib/web-forms.ts. */
+export function visibleKeys(fields: Asked[], answers: Record<string, unknown>): Set<string> {
   const shown = new Set<string>();
+  const byKey = new Map(fields.map((f) => [f.key, f]));
   for (const f of fields) {
     if (!f.show) { shown.add(f.key); continue; }
-    const dep = shown.has(f.show.field) ? answers[f.show.field] : undefined;
-    const list = (Array.isArray(dep) ? dep : [dep]).map((x) => (x === undefined || x === null ? '' : String(x)));
-    const wanted = f.show.value ?? '';
-    const ok = f.show.op === 'filled' ? !isEmptyAnswer(dep) : f.show.op === 'is' ? list.includes(wanted) : !list.includes(wanted);
-    if (ok) shown.add(f.key);
+    const { action, match, rules } = rulesOf(f.show);
+    const one = (c: ShowCondition) => met(c, byKey.get(c.field), shown.has(c.field) ? answers[c.field] : undefined);
+    const ok = match === 'any' ? rules.some(one) : rules.every(one);
+    if (ok === (action === 'show')) shown.add(f.key);
   }
   return shown;
 }

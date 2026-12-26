@@ -14,6 +14,9 @@ import { InvoicesController } from '../src/invoices/invoices.controller.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { LeadStagesService } from '../src/leads/lead-stages.service.js';
 import { LeadsService } from '../src/leads/leads.service.js';
+import { ItemsService } from '../src/record-types/items.service.js';
+import { RecordTypesService } from '../src/record-types/record-types.service.js';
+import { PersonalLinksService } from '../src/web-forms/personal-links.service.js';
 import { PublicFormsService } from '../src/web-forms/public-forms.service.js';
 import { resetRateLimit } from '../src/web-forms/rate-limit.js';
 import { TestCaptchaVerifier } from '../src/web-forms/recaptcha.js';
@@ -195,7 +198,7 @@ describe('How long a new quote is valid', () => {
     const forms = new WebFormsService(db, verifier);
     const pub = new PublicFormsService(
       db, new ContactsService(db, cf), new CompaniesService(db, cf), new DealsService(db, notif, cf),
-      new LeadsService(db, rules, notif, new LeadStagesService(db), cf), new InvoicesService(db, cf), rules, notif, forms, verifier
+      new LeadsService(db, rules, notif, new LeadStagesService(db), cf), new InvoicesService(db, cf), rules, notif, forms, verifier, new ItemsService(db, cf, new RecordTypesService(db)), new PersonalLinksService(db)
     );
     const field = (key: string, label: string) => ({ key, label, required: false, multiple: false, default: '', hint: '', show: null });
     const form = await forms.create(req(ann), { name: 'Ask for a quote', target: 'quote' });
