@@ -79,8 +79,8 @@ export function ConditionsInput({ legend = 'Conditions', none = 'None: it always
                     <select className={cn(fieldBase, 'w-36')} aria-label="Compare" value={c.op} onChange={(e) => set(g, i, pickOp(c, e.target.value))}>
                       {[...ops, ...(ops.includes(c.op) ? [] : [c.op])].map((k) => <option key={k} value={k}>{operators[k] ?? k}</option>)}
                     </select>
-                    {!NONE.includes(c.op) && <ValueInput whole tokens={comparable(shown, c.op, fields, tokens)} className="w-40" label={c.op === 'between' ? 'From' : 'Value'} field={shown} many={isList(c.op)} value={c.value} onChange={(v) => set(g, i, { ...c, value: v })} />}
-                    {c.op === 'between' && <ValueInput whole tokens={comparable(shown, c.op, fields, tokens)} className="w-40" label="To" field={shown} value={c.value2} onChange={(v) => set(g, i, { ...c, value2: v })} />}
+                    {!NONE.includes(c.op) && <div className="flex w-56 min-w-0 grow"><ValueInput whole tokens={comparable(shown, c.op, fields, tokens)} label={c.op === 'between' ? 'From' : 'Value'} field={shown} many={isList(c.op)} value={c.value} onChange={(v) => set(g, i, { ...c, value: v })} /></div>}
+                    {c.op === 'between' && <div className="flex w-56 min-w-0 grow"><ValueInput whole tokens={comparable(shown, c.op, fields, tokens)} label="To" field={shown} value={c.value2} onChange={(v) => set(g, i, { ...c, value2: v })} /></div>}
                     <button type="button" aria-label="Remove condition" title="Remove condition" onClick={() => set(g, i, null)} className="h-9 rounded px-2 text-base text-ink-600 hover:bg-surface-muted">×</button>
                   </div>
                 </div>

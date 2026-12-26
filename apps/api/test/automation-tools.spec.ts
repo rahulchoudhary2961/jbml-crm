@@ -131,6 +131,10 @@ describe('Automation tools', () => {
       await q(`DELETE FROM automation_rules WHERE id = $1`, [loaded[1]]);
       const after = await board(b.items, { loaded });
       expect(after.items.map((i: any) => i.name).sort()).toEqual(['One', 'To service']);
+      // Two more rules on the tunnel's stage from a board that has not seen it: the tunnel runs after them.
+      const again = await board([...after.items.filter((i: any) => i.type !== 'tunnel'), item({ stage: s2, name: 'A' }), item({ stage: s2, name: 'B' })], { loaded: after.items.filter((i: any) => i.type !== 'tunnel').map((i: any) => i.id) });
+      expect(again.items.filter((i: any) => i.stage === s2).map((i: any) => [i.name, i.position])).toEqual([['A', 0], ['B', 1], ['To service', 2]]);
+      after.items = again.items;
       // Taken off the board by the person: deleted.
       expect((await board([], { loaded: after.items.map((i: any) => i.id) })).items).toEqual([]);
     });
@@ -180,18 +184,20 @@ describe('Automation tools', () => {
         item({ name: 'Stage', type: 'change_stage', settings: { stage: s2 } }),
         item({ name: 'Tunnel', type: 'tunnel', settings: { pipeline_id: p2 } }),
         item({ name: 'Field', conditions: [[{ field: 'expected_close_date', op: 'not_empty' }]] }),
+        item({ name: 'Deadline', type: 'create_task', settings: { title: 'Call', due_in: { amount: 1, unit: 'days', from: 'expected_close_date' } } }),
       ]);
       const ids = b.items.map((i: any) => i.id);
       const to = (await one(`SELECT code FROM lead_stages WHERE tenant_id = $1 ORDER BY position LIMIT 1`, [tenant])).code;
       const r: any = await as(ann, () => svc.transfer(ctx(ann), { entity: 'deal', to_entity: 'lead', ids, mode: 'move', to_stage: to }));
       expect(r.moved).toBe(1);
-      expect(r.skipped.map((s: any) => s.name)).toEqual(['Stage', 'Tunnel', 'Field']);
+      expect(r.skipped.map((s: any) => s.name)).toEqual(['Stage', 'Tunnel', 'Field', 'Deadline']);
+      expect(r.skipped[3].reason).toMatch(/counts from a date that is not there/);
       expect(r.skipped[0].reason).toMatch(/names stages/);
       expect(r.skipped[1].reason).toMatch(/not available for leads/);
       expect((await as(ann, () => svc.board(ctx(ann), 'lead'))).items.map((i: any) => i.name)).toEqual(['Fits']);
       await as(ann, () => svc.undoTransfer(ctx(ann), { undo: r.undo }));
       expect((await as(ann, () => svc.board(ctx(ann), 'lead'))).items).toEqual([]);
-      expect((await as(ann, () => svc.board(ctx(ann), 'deal', p1))).items.map((i: any) => i.name)).toEqual(['Fits', 'Stage', 'Tunnel', 'Field']);
+      expect((await as(ann, () => svc.board(ctx(ann), 'deal', p1))).items.map((i: any) => i.name)).toEqual(['Fits', 'Stage', 'Tunnel', 'Field', 'Deadline']);
       await expect(as(ann, () => svc.transfer(ctx(ann), { entity: 'deal', to_entity: 'lead', ids: [ids[1]], mode: 'copy', to_stage: to }))).rejects.toThrow(/“Stage” cannot go there/);
     });
 

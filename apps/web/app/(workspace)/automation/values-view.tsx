@@ -133,9 +133,9 @@ export function ValuesView({ kind, cat, onChanged }: { kind: 'variable' | 'const
           onClose={() => setEditing(null)}
           onSaved={async (name) => {
             setEditing(null);
-            setNotice({ text: `Saved “${name}”.` });
             onChanged();
             await load();
+            setNotice({ text: `Saved “${name}”.` });
           }}
         />
       )}

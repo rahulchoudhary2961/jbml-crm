@@ -238,6 +238,35 @@ describe('Automation variables and constants', () => {
     expect([(await steps(late))[0].status, (await steps(early))[0].status]).toEqual(['done', 'skipped']);
   });
 
+  it('a deadline counts from a date of the record, at a clock time in India', async () => {
+    const task = (due_in: unknown) => rule({ type: 'create_task', name: 'Task', settings: { title: 'Follow up', due_in } });
+    await expect(board(task({ amount: 1, unit: 'days', from: 'name' }))).rejects.toThrow(/counts from a date that is not there/);
+    await expect(board(task({ amount: 1, unit: 'days', at: '25:00' }))).rejects.toThrow(/looks like 09:30/);
+    await board(task({ amount: 2, unit: 'days', from: 'expected_close_date', at: '10:30' }));
+    const d = await deal();
+    await q(`UPDATE deals SET expected_close_date = '2027-01-10' WHERE id = $1`, [d]);
+    await sweep();
+    expect((await steps(d))[0].status).toBe('done');
+    expect((await one(`SELECT deadline FROM tasks WHERE tenant_id = $1 AND title = 'Follow up'`, [tenant])).deadline.toISOString()).toBe('2027-01-12T05:00:00.000Z');
+  });
+
+  it('a person constant decides who may press a state’s button', async () => {
+    const who = await make({ kind: 'constant', name: 'Approver', type: 'person', value: mia });
+    const w = await flows.create(ctx(ann), {
+      entity: 'deal', name: 'Approve', kind: 'states', start_mode: 'manual', steps: [],
+      states: [
+        { id: 'one', name: 'Asked', final: false, steps: [], buttons: [{ id: 'ok', label: 'Approve', to: 'two', who: [k(who.id)] }], timeout: null },
+        { id: 'two', name: 'Approved', final: true, steps: [], buttons: [], timeout: null },
+      ],
+    });
+    const d = await deal();
+    await as(ann, () => flows.start(ctx(ann), w.id, d));
+    await flowEngine.sweep(new Date(), [tenant]);
+    const run = (await one(`SELECT id FROM workflow_runs WHERE record_id = $1`, [d])).id;
+    expect(await flowEngine.buttonsFor(tenant, run, ann, true)).toEqual([]);
+    expect(await flowEngine.buttonsFor(tenant, run, mia, true)).toMatchObject([{ label: 'Approve' }]);
+  });
+
   it('works in a workflow: blocks, conditions, and refused when it cannot be used there', async () => {
     const n = await make({ name: 'N', value: 1 });
     const only = await make({ name: 'Lead only', visibility: 'lead' });

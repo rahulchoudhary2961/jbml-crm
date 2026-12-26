@@ -37,6 +37,13 @@ export function TokenPicker({ label, tokens, onPick, className }: { label: strin
   );
 }
 
+/** What the ids of variables and constants inside a text stand for, in words. */
+function TextReadsAs({ text, tokens }: { text: string; tokens: Token[] }) {
+  if (!/\{\{(variable|constant)\./.test(text)) return null;
+  const shown = text.replace(/\{\{[^}]*\}\}/g, (t) => `[${tokens.find((x) => x.value === t)?.label ?? (/^\{\{(variable|constant)\./.test(t) ? 'A deleted variable or constant' : t.slice(2, -2))}]`);
+  return <p className="break-words text-sm text-ink-500">Reads as: {shown}</p>;
+}
+
 /** Text that may hold "{{…}}" anywhere in it. */
 export function TextWithTokens({ label, value, tokens, multiline, placeholder, onChange }: { label: string; value: unknown; tokens?: Token[]; multiline?: boolean; placeholder?: string; onChange: (v: string) => void }) {
   const text = value === null || value === undefined ? '' : String(value);
@@ -45,14 +52,18 @@ export function TextWithTokens({ label, value, tokens, multiline, placeholder, o
     return (
       <div className="flex flex-col items-start gap-1">
         <textarea aria-label={label} className="min-h-20 w-full rounded-md border border-line bg-surface px-3 py-2 text-base focus-visible:outline-none focus-visible:ring" value={text} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+        {tokens && <TextReadsAs text={text} tokens={tokens} />}
         {insert}
       </div>
     );
   }
   return (
-    <div className="flex min-w-0 flex-1 gap-2">
-      <input aria-label={label} className={cn(fieldBase, 'min-w-0 flex-1')} value={text} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-      {insert}
+    <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <div className="flex min-w-0 gap-2">
+        <input aria-label={label} className={cn(fieldBase, 'min-w-0 flex-1')} value={text} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+        {insert}
+      </div>
+      {tokens && <TextReadsAs text={text} tokens={tokens} />}
     </div>
   );
 }

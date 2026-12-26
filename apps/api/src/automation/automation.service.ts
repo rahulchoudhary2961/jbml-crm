@@ -242,7 +242,7 @@ export class AutomationService {
       const stageKeys = new Set((await stagesOf(c, entity, pipelineId)).map((s) => s.key));
       const members = new Set((await c.query(`SELECT id FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => r.id as string));
       const values = await this.usable(c, entity, pipelineId);
-      const now = (await c.query(`SELECT id, stage FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`, [entity, pipelineId])).rows as { id: string; stage: string }[];
+      const now = (await c.query(`SELECT id, stage, kind FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid ORDER BY position, created_at FOR UPDATE`, [entity, pipelineId])).rows as { id: string; stage: string; kind: string }[];
       const existing = new Set(now.map((r) => r.id));
       if (loaded) items = items!.filter((i) => !loaded.includes(i?.id) || existing.has(i.id));
       const clean = items!.map((raw) => this.clean(entity, stageKeys, raw, fields, members, values));
@@ -276,6 +276,13 @@ export class AutomationService {
             [ctx.tenantId, entity, pipelineId, ...vals]
           );
         }
+      }
+      // Those added meanwhile go after the ones just saved, in their own order: none of them ends up between two rules that belong together.
+      for (const r of unseen) {
+        const key = `${r.stage}:${r.kind}`;
+        const p = pos.get(key) ?? 0;
+        pos.set(key, p + 1);
+        await c.query(`UPDATE automation_rules SET position = $2 WHERE id = $1`, [r.id, p]);
       }
     }, ctx);
     return this.board(ctx, entity, pipelineId ?? undefined);
