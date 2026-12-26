@@ -196,7 +196,10 @@ export class RecordProductsService {
         [id]
       )).rows[0];
       if (!rec) throw new NotFoundException(`${WHAT[kind][0].toUpperCase()}${WHAT[kind].slice(1)} not found`);
-      const lines = (await client.query(`SELECT * FROM record_products WHERE ${FKEY[kind]} = $1 ORDER BY position, created_at, id`, [id])).rows;
+      // The photo of the product in the catalogue (CRM-09), for people who may see the catalogue.
+      const lines = (await client.query(
+        `SELECT r.*, (p.photo_file_id IS NOT NULL) AS has_photo FROM record_products r LEFT JOIN products p ON p.id = r.product_id WHERE r.${FKEY[kind]} = $1 ORDER BY r.position, r.created_at, r.id`, [id]
+      )).rows;
       const { place, seller } = await this.place(client, kind, id);
       const out = lines.map((l) => this.shape(l, cost));
       const totals = documentTotals(lines.map((l) => ({ net: Number(l.line_total_in_paise), tax_rate: Number(l.tax_rate) })), place, seller);
@@ -232,6 +235,7 @@ export class RecordProductsService {
       quantity: Number(l.quantity), unit_price_in_paise: Number(l.unit_price_in_paise), discount_percent: Number(l.discount_percent),
       tax_rate: Number(l.tax_rate), gross_in_paise: gross, discount_in_paise: Number(l.discount_in_paise), line_total_in_paise: net,
       tax_in_paise: Number(l.tax_in_paise), total_in_paise: net + Number(l.tax_in_paise), position: l.position as number,
+      has_photo: l.has_photo === true,
     };
     if (!cost) return base;
     const buy = l.purchase_price_in_paise === null ? null : Number(l.purchase_price_in_paise);
