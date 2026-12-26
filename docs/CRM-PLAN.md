@@ -304,7 +304,7 @@ CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved view
 - **"Use the client’s active deal"** next to replace and merge: the open deal made last takes the answers. Merge fills its empty fields, replace sets them.
 - **Personal links:** made from the ⋯ menu of a deal, valid for 14 days. The page gets only the first name, surname and company name, and only where the form uses them. Answers are saved on that deal: only its empty fields, unless the form says replace. Only a fingerprint of the secret is stored. Sending the link by an automation rule waits on the email and message providers.
 - **Google Analytics:** a measurement ID only (G-…), never a script. If the form asks for consent, it loads after the box is ticked.
-- **Kept as before, unlike the Bitrix24 page:** one matching phone or email is enough to count as a duplicate (Bitrix24 needs two of three); merge and replace do not add a second phone or email next to the first. There is no middle name field.
+- **Kept as before, unlike the Bitrix24 page:** one matching phone or email is enough to count as a duplicate (Bitrix24 needs two of three); merge leaves filled phones and emails alone, and replace writes over the whole list, where Bitrix24 adds the new ones as extra entries. There is no middle name field.
 - **Not built:** custom fonts, background pictures, and colours for single elements.
 
 ### CRM-38: what is built

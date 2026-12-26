@@ -225,7 +225,7 @@ export function FormEditor({ initial, meta, company, onClose, onSaved }: { initi
                       <label className="flex items-center gap-2"><input type="checkbox" checked={x.required} onChange={(e) => setField(i, { required: e.target.checked })} /> Required</label>
                       {multi && <label className="flex items-center gap-2"><input type="checkbox" checked={x.multiple} onChange={(e) => setField(i, { multiple: e.target.checked })} /> Allow several values</label>}
                       {x.hint && <label className="flex items-center gap-2"><input type="checkbox" checked={!!x.hint_on_focus} onChange={(e) => setField(i, { hint_on_focus: e.target.checked })} /> Show the hint only while the field is in use</label>}
-                      {REMEMBERED.includes(c?.type ?? '') && <label className="flex items-center gap-2"><input type="checkbox" checked={x.autocomplete ?? (c?.type === 'phones' || c?.type === 'emails')} onChange={(e) => setField(i, { autocomplete: e.target.checked })} /> Autocomplete from last time</label>}
+                      {REMEMBERED.includes(c?.type ?? '') && <label className="flex items-center gap-2"><input type="checkbox" checked={x.autocomplete === true} onChange={(e) => setField(i, { autocomplete: e.target.checked })} /> Autocomplete from last time</label>}
                     </div>
                     <ShowRulesEditor field={x} before={before} byKey={byKey} onChange={(show) => setField(i, { show })} />
                   </li>
