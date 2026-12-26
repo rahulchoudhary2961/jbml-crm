@@ -72,7 +72,7 @@ export function cleanDealQuery(q: Record<string, unknown> | undefined, defs: Fie
   const owner = text(q?.owner, 'owner');
   if (owner && owner !== 'any' && owner !== 'none' && !UUID.test(owner)) throw new BadRequestException('owner must be a person, none or any');
   const stage = text(q?.stage, 'stage');
-  if (stage && stage !== 'any' && !UUID.test(stage)) throw new BadRequestException('stage must be a stage');
+  if (stage && stage !== 'any' && stage !== 'lost' && !UUID.test(stage)) throw new BadRequestException('stage must be a stage');
   const closeFrom = text(q?.close_from, 'close_from');
   const closeTo = text(q?.close_to, 'close_to');
   if ((closeFrom && !DATE.test(closeFrom)) || (closeTo && !DATE.test(closeTo))) throw new BadRequestException('Dates must look like 2026-12-31');
@@ -132,11 +132,17 @@ export function dealWhere(q: DealQuery, params: unknown[], defs: FieldDef[] = []
   if (q.status !== 'any') parts.push(`d.status = ${p(q.status)}`);
   if (q.search) {
     const s = p(`%${q.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
-    parts.push(`(d.name ILIKE ${s} OR co.name ILIKE ${s} OR (c.first_name || COALESCE(' ' || c.last_name, '')) ILIKE ${s} OR d.source ILIKE ${s})`);
+    parts.push(`(d.name ILIKE ${s} OR co.name ILIKE ${s} OR (c.first_name || COALESCE(' ' || c.last_name, '')) ILIKE ${s} OR d.source ILIKE ${s}
+      OR EXISTS (SELECT 1 FROM deal_contacts dc JOIN contacts xc ON xc.id = dc.contact_id WHERE dc.deal_id = d.id AND (xc.first_name || COALESCE(' ' || xc.last_name, '')) ILIKE ${s}))`);
   }
   if (q.owner === 'none') parts.push('d.owner_id IS NULL');
   else if (q.owner && q.owner !== 'any') parts.push(`d.owner_id = ${p(q.owner)}`);
-  if (q.stage && q.stage !== 'any') parts.push(`d.stage_id = ${p(q.stage)}`);
+  // A working stage, or one of the lost stages (CRM-06): "lost" is the pipeline's main one.
+  if (q.stage === 'lost') parts.push(`(d.status = 'lost' AND d.lost_stage_id IS NULL)`);
+  else if (q.stage && q.stage !== 'any') {
+    const s = p(q.stage);
+    parts.push(`(d.stage_id = ${s} OR d.lost_stage_id = ${s})`);
+  }
   if (q.close_from) parts.push(`d.expected_close_date >= ${p(q.close_from)}::date`);
   if (q.close_to) parts.push(`d.expected_close_date <= ${p(q.close_to)}::date`);
   if (q.repeat === 'new') parts.push('d.repeat_kind IS NULL');

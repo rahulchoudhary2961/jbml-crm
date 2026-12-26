@@ -62,7 +62,7 @@ export class DashboardService {
          FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id
          LEFT JOIN deals d ON d.stage_id = s.id AND d.status = 'open' AND ($2::uuid IS NULL OR d.owner_id = $2)
          WHERE ($1::uuid IS NULL OR p.id = $1)
-         GROUP BY p.name, p.is_default, s.name, s.position ORDER BY p.is_default DESC, p.name, s.position`,
+         GROUP BY p.name, p.position, s.name, s.position ORDER BY p.position, p.name, s.position`,
         [pipeline, owner], ctx),
       this.db.query(
         `SELECT count(*) FILTER (WHERE status = 'won')::int AS won, count(*) FILTER (WHERE status = 'lost')::int AS lost,

@@ -119,8 +119,8 @@ SELECT 'direct', NULL, NULL, NULL, count(DISTINCT c.rec)::int, 0
   FROM closed c WHERE NOT EXISTS (SELECT 1 FROM open_ent o WHERE o.rec = c.rec AND o.at < $2)`;
 
 /**
- * Conversion funnel: the records won or lost in the period, each counted in every open stage up to the furthest one it had
- * reached when that happened. The outcome is the record's FIRST closing: a record won and later lost counts, as won, up to
+ * Conversion funnel: the records won or lost in the period. A won one counts in every open stage, whichever it skipped on the way; a
+ * lost one only in the open stages it had actually been in, so the chart shows where records are lost. The outcome is the record's FIRST closing: a record won and later lost counts, as won, up to
  * where it was won. A record lost and later won does not count at all. A record lost, reopened and lost again counts as
  * lost, at the last time. Won and Lost are the numbers of such records.
  */
@@ -133,11 +133,11 @@ const CONVERSION_TAIL = `
     SELECT rec, CASE first_sem WHEN 'won' THEN 'won' ELSE 'lost' END AS sem, CASE first_sem WHEN 'won' THEN won_at ELSE lost_at END AS at
       FROM per WHERE NOT (first_sem = 'lost' AND won_at IS NOT NULL)),
   counted AS (
-    SELECT o.rec, o.sem, max(s.position) AS reach
+    SELECT o.rec, o.sem, max(s.position) AS reach, array_agg(s.code) AS passed
       FROM outcome o LEFT JOIN ent e ON e.rec = o.rec AND e.at <= o.at LEFT JOIN stages s ON s.code = e.code AND s.semantic = 'open'
      WHERE o.at >= $1 AND o.at < $2 GROUP BY o.rec, o.sem)
 SELECT 'stage' AS row, s.code AS id, s.name, s.position, count(c.rec)::int AS n, COALESCE(sum(r.value), 0)::bigint AS value
-  FROM stages s LEFT JOIN counted c ON c.reach >= s.position LEFT JOIN recs r ON r.id = c.rec
+  FROM stages s LEFT JOIN counted c ON c.reach IS NOT NULL AND (c.sem = 'won' OR s.code = ANY (c.passed)) LEFT JOIN recs r ON r.id = c.rec
  WHERE s.semantic = 'open' GROUP BY s.code, s.name, s.position
 UNION ALL
 SELECT c.sem, NULL, NULL, NULL, count(*)::int, COALESCE(sum(r.value), 0)::bigint FROM counted c JOIN recs r ON r.id = c.rec GROUP BY c.sem

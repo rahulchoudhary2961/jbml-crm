@@ -1,13 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
-import { canEditSql, requireCan, withCompanyWide } from '../common/access.js';
+import { canEditSql, requireCan, requirePipelineAdd, withCompanyWide } from '../common/access.js';
 import { LINE_COLUMNS } from '../record-products/record-products.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
-export const UNITS = ['days', 'weeks', 'months'] as const;
-const UNIT_WORD: Record<string, [string, string]> = { days: ['day', 'days'], weeks: ['week', 'weeks'], months: ['month', 'months'] };
+export const UNITS = ['days', 'weeks', 'months', 'years'] as const;
+const UNIT_WORD: Record<string, [string, string]> = { days: ['day', 'days'], weeks: ['week', 'weeks'], months: ['month', 'months'], years: ['year', 'years'] };
 
 /** A record's product lines as one value, without their ids, to tell whether two of them are the same. */
 const linesOf = (table: string, parent: string, order: string) =>
@@ -23,11 +23,14 @@ const SELECT = `SELECT t.id, t.name, t.description, t.pipeline_id, p.name AS pip
     (SELECT COALESCE(sum(l.line_total_in_paise + l.tax_in_paise), 0)::bigint FROM deal_recurring_products l WHERE l.template_id = t.id) AS products_total,
     ${SAME_AS_DEAL} AS same_as_deal, t.owner_id,
     t.contact_id, t.company_id, t.source, t.deal_type, t.custom, t.source_deal_id, t.every, t.unit, t.start_date::text AS start_date,
-    t.end_kind, t.max_runs, t.end_date::text AS end_date, t.status, t.last_error, t.created_at, t.updated_at,
+    t.end_kind, t.max_runs, t.end_date::text AS end_date, t.wait_days, t.duration_days, t.status,
+    (SELECT COALESCE(json_agg(json_build_object('id', c.id, 'name', c.first_name || COALESCE(' ' || c.last_name, '')) ORDER BY x.n), '[]')
+       FROM unnest(t.extra_contact_ids) WITH ORDINALITY AS x(id, n) JOIN contacts c ON c.id = x.id) AS extra_contacts,
+    (SELECT count(*)::int FROM deal_recurring_runs r WHERE r.template_id = t.id AND r.manual) AS made_by_hand, t.last_error, t.created_at, t.updated_at,
     (SELECT count(*)::int FROM deal_recurring_runs r WHERE r.template_id = t.id) AS runs_done,
     (SELECT max(r.run_date)::text FROM deal_recurring_runs r WHERE r.template_id = t.id) AS last_run,
     (SELECT CASE WHEN t.status <> 'active' THEN NULL
-                 WHEN t.end_kind = 'after' AND (SELECT count(*) FROM deal_recurring_runs r WHERE r.template_id = t.id) >= t.max_runs THEN NULL
+                 WHEN t.end_kind = 'after' AND (SELECT count(*) FROM deal_recurring_runs r WHERE r.template_id = t.id AND NOT r.manual) >= t.max_runs THEN NULL
                  WHEN t.end_kind = 'on' AND crm_recurring_date(t.unit, t.every, t.start_date, t.next_index) > t.end_date THEN NULL
                  ELSE crm_recurring_date(t.unit, t.every, t.start_date, t.next_index)::text END) AS next_run
   FROM deal_recurring t JOIN pipelines p ON p.id = t.pipeline_id LEFT JOIN pipeline_stages s ON s.id = t.stage_id`;
@@ -40,7 +43,8 @@ function cleanDate(v: unknown, what: string): string {
 /** 2030-03-15 -> 15 Mar 2030. */
 const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-function describe(every: number, unit: string) {
+function describe(every: number, unit: string, once = false) {
+  if (once) return 'once';
   const [one, many] = UNIT_WORD[unit];
   return every === 1 ? `every ${one}` : `every ${every} ${many}`;
 }
@@ -88,11 +92,11 @@ export class RecurringDealsService {
     );
   }
 
-  private schedule(body: Record<string, unknown>, prev?: { every: number; unit: string; start_date: string; end_kind: string; max_runs: number | null; end_date: string | null }) {
+  private schedule(body: Record<string, unknown>, prev?: { every: number; unit: string; start_date: string; end_kind: string; max_runs: number | null; end_date: string | null; wait_days: number; duration_days: number | null }) {
     const every = body.every === undefined ? prev?.every : Number(body.every);
     if (!Number.isInteger(every) || (every as number) < 1 || (every as number) > 365) throw new BadRequestException('Repeat every a whole number from 1 to 365');
     const unit = (body.unit ?? prev?.unit) as string;
-    if (!(UNITS as readonly string[]).includes(unit)) throw new BadRequestException('Repeat in days, weeks or months');
+    if (!(UNITS as readonly string[]).includes(unit)) throw new BadRequestException('Repeat in days, weeks, months or years');
     const start = cleanDate(body.start_date ?? prev?.start_date, 'The start date');
     const endKind = (body.end_kind ?? prev?.end_kind ?? 'never') as string;
     if (!['never', 'after', 'on'].includes(endKind)) throw new BadRequestException('End must be never, after a number of runs, or on a date');
@@ -106,7 +110,18 @@ export class RecurringDealsService {
       endDate = cleanDate(body.end_date ?? prev?.end_date, 'The end date');
       if (endDate < start) throw new BadRequestException('The end date cannot be before the start date');
     }
-    return { every: every as number, unit, start, endKind, maxRuns, endDate };
+    // The deal starts this many days after it is made, so its papers can be got ready; and it is open for this long (CRM-37).
+    const wait = Number(body.wait_days ?? prev?.wait_days ?? 0);
+    if (!Number.isInteger(wait) || wait < 0 || wait > 365) throw new BadRequestException('Wait a whole number of days, from 0 to 365');
+    const rawLong = body.duration_days === undefined ? (prev?.duration_days ?? null) : body.duration_days;
+    const duration = rawLong === null || rawLong === '' ? null : Number(rawLong);
+    if (duration !== null && (!Number.isInteger(duration) || duration < 1 || duration > 3650)) throw new BadRequestException('The deal can be open for 1 to 3650 days');
+    return { every: every as number, unit, start, endKind, maxRuns, endDate, wait, duration };
+  }
+
+  /** Gives a schedule the further contacts its deal has now. */
+  private async takeContacts(client: PoolClient, id: string, dealId: string) {
+    await client.query(`UPDATE deal_recurring SET extra_contact_ids = COALESCE((SELECT array_agg(contact_id ORDER BY position) FROM deal_contacts WHERE deal_id = $2), '{}') WHERE id = $1`, [id, dealId]);
   }
 
   private async assertVisible(client: PoolClient, table: 'contacts' | 'companies' | 'users', id: unknown, what: string) {
@@ -158,13 +173,14 @@ export class RecurringDealsService {
       }
       const r = await client.query(
         `INSERT INTO deal_recurring (tenant_id, source_deal_id, name, description, pipeline_id, stage_id, value, owner_id, contact_id, company_id, source, deal_type, custom,
-                                     every, unit, start_date, end_kind, max_runs, end_date, next_index, created_by, currency, value_manual)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, crm_recurring_index_from($15, $14, $16::date, $20::date), $21, $22, $23) RETURNING id`,
+                                     every, unit, start_date, end_kind, max_runs, end_date, next_index, created_by, currency, value_manual, wait_days, duration_days)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, crm_recurring_index_from($15, $14, $16::date, $20::date), $21, $22, $23, $24, $25) RETURNING id`,
         [ctx.tenantId, deal.id, deal.name, deal.description, deal.pipeline_id, deal.stage_id, deal.value, deal.owner_id ?? ctx.userId ?? null, deal.contact_id, deal.company_id,
-         deal.source, deal.deal_type, JSON.stringify(deal.custom ?? {}), s.every, s.unit, s.start, s.endKind, s.maxRuns, s.endDate, today, ctx.userId ?? null, deal.currency, deal.value_manual]
+         deal.source, deal.deal_type, JSON.stringify(deal.custom ?? {}), s.every, s.unit, s.start, s.endKind, s.maxRuns, s.endDate, today, ctx.userId ?? null, deal.currency, deal.value_manual, s.wait, s.duration]
       );
       await this.takeLines(client, r.rows[0].id, deal.id);
-      await this.log(client, ctx, deal.id, `Made the deal recurring: ${describe(s.every, s.unit)} from ${day(s.start)}`);
+      await this.takeContacts(client, r.rows[0].id, deal.id);
+      await this.log(client, ctx, deal.id, `Made the deal recurring: ${describe(s.every, s.unit, s.endKind === 'after' && s.maxRuns === 1)} from ${day(s.start)}`);
       return r.rows[0].id as string;
     }, ctx).then((id) => this.get(ctx, id));
   }
@@ -207,6 +223,10 @@ export class RecurringDealsService {
         }
         set('stage_id', body.stage_id || null);
       }
+      if (body.wait_days !== undefined || body.duration_days !== undefined) {
+        const s = this.schedule(body, prev);
+        set('wait_days', s.wait); set('duration_days', s.duration);
+      }
       const touchesSchedule = ['every', 'unit', 'start_date', 'end_kind', 'max_runs', 'end_date'].some((k) => body[k] !== undefined);
       let rescheduled = false;
       if (touchesSchedule) {
@@ -229,7 +249,7 @@ export class RecurringDealsService {
   private async restart(client: PoolClient, id: string, activate: boolean) {
     await client.query(
       `UPDATE deal_recurring t SET next_index = crm_recurring_index_from(t.unit, t.every, t.start_date,
-           GREATEST((now() AT TIME ZONE 'Asia/Kolkata')::date, COALESCE((SELECT max(r.run_date) + 1 FROM deal_recurring_runs r WHERE r.template_id = t.id), '0001-01-01'::date))),
+           GREATEST((now() AT TIME ZONE 'Asia/Kolkata')::date, COALESCE((SELECT max(r.run_date) + 1 FROM deal_recurring_runs r WHERE r.template_id = t.id AND NOT r.manual), '0001-01-01'::date))),
          status = CASE WHEN $2 OR t.status = 'ended' THEN 'active' ELSE t.status END, last_error = NULL
        WHERE t.id = $1`,
       [id, activate]
@@ -252,9 +272,23 @@ export class RecurringDealsService {
       if (!deal) throw new BadRequestException('The deal this schedule was made from is deleted or out of your reach, so there is nothing to take from it.');
       await client.query(`UPDATE deal_recurring SET value = $2, value_manual = $3, currency = $4, updated_at = now() WHERE id = $1`, [id, deal.value, deal.value_manual, deal.currency]);
       await this.takeLines(client, id, deal.id);
+      await this.takeContacts(client, id, deal.id);
       await this.log(client, ctx, deal.id, 'The recurring schedule took the products and amount from this deal again');
     }, ctx);
     return this.get(ctx, id);
+  }
+
+  /** "Create deal": one deal now, outside the schedule, for an order that cannot wait for its date. The dates and the repetitions left stay as they are. */
+  async createNow(ctx: Ctx, id: string): Promise<{ deal_id: string }> {
+    await requireCan(this.db, ctx, 'deal', 'add', 'You do not have permission to add deals');
+    const t = await this.get(ctx, id);
+    await requirePipelineAdd(this.db, ctx, t.pipeline_id);
+    const dealId = await this.db.transaction(async (client) => {
+      const deal = (await client.query(`SELECT crm_recurring_deal_now($1, $2) AS id`, [id, ctx.userId ?? null])).rows[0].id as string | null;
+      if (!deal) throw new NotFoundException('Recurring deal not found');
+      return deal;
+    }, ctx);
+    return { deal_id: dealId };
   }
 
   async setPaused(ctx: Ctx, id: string, paused: boolean) {

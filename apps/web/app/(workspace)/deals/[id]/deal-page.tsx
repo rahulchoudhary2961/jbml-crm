@@ -7,7 +7,8 @@ import { Button, Labeled, StatusChip, fieldBase, fieldClass, confirmAction } fro
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
-import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { StageDot, stageTone } from '@/components/crm/StageColor';
+import { finalStages, formatDay, stageNameOf, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { Boxes } from '@/components/crm/Boxes';
 import { ListSelect } from '@/components/crm/ListSelect';
@@ -60,7 +61,8 @@ export function DealPage({ id }: { id: string }) {
   const [logType, setLogType] = useState<string>('note');
   const [logText, setLogText] = useState('');
   const [taskOpen, setTaskOpen] = useState(false);
-  const [losing, setLosing] = useState(false);
+  /** The lost stage being asked about ("lost" is the main one), or null. */
+  const [losing, setLosing] = useState<string | null>(null);
   const [lostReason, setLostReason] = useState('');
   const [form, setForm] = useState<Record<string, string>>({});
   const [custom, setCustom] = useState<Record<string, unknown>>({});
@@ -139,6 +141,8 @@ export function DealPage({ id }: { id: string }) {
     ...(fields ?? []).filter((f) => f.required_stages.some((s) => stageIds.includes(s))).map((f) => f.code),
   ];
   const name = (uid: string | null) => personById(people, uid)?.name ?? 'Someone';
+  const finals = finalStages(pipeline);
+  const finalId = deal.status === 'open' ? null : deal.status === 'won' ? 'won' : (deal.lost_stage_id ?? 'lost');
   const stageIndex = pipeline.stages.findIndex((s) => s.id === deal.stage_id);
   const wa = waNumber(deal.contact_phone);
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
@@ -157,6 +161,7 @@ export function DealPage({ id }: { id: string }) {
         : a.activity_type === 'value_change' ? `changed the value from ${money(currencies, Number(a.old_value), deal.currency)} to ${money(currencies, Number(a.new_value), deal.currency)}`
         : a.activity_type === 'currency_change' ? `changed the currency from ${a.old_value ?? 'INR'} to ${a.new_value}`
         : a.activity_type === 'status_change' ? (a.new_value === 'won' ? 'marked the deal won 🎉' : a.new_value === 'lost' ? 'marked the deal lost' : 'reopened the deal')
+        : a.activity_type === 'lost_stage' ? 'put it in the lost stage'
         : a.activity_type === 'owner_change' ? `gave the deal to ${name(a.new_value)}`
         : a.activity_type === 'close_date_change' ? `changed the close date to ${formatDay(a.new_value)}`
         : a.activity_type === 'probability_change' ? `set the win probability to ${a.new_value}%`
@@ -206,7 +211,7 @@ export function DealPage({ id }: { id: string }) {
         <div>
           <h1 className="flex items-center gap-2 text-3xl font-semibold">
             {deal.name}
-            {deal.status !== 'open' && <StatusChip tone={deal.status === 'won' ? 'success' : 'neutral'}>{deal.status === 'won' ? 'Won' : 'Lost'}</StatusChip>}
+            {deal.status !== 'open' && <StatusChip tone={stageTone(finals.find((s) => s.id === finalId)?.color, deal.status === 'won' ? 'success' : 'neutral')}>{stageNameOf(deal, pipeline)}</StatusChip>}
             {deal.repeat_kind && <StatusChip tone="info">{REPEAT_LABEL[deal.repeat_kind]}</StatusChip>}
           </h1>
           <p className="text-base text-ink-500">
@@ -216,7 +221,7 @@ export function DealPage({ id }: { id: string }) {
         <div className="flex flex-wrap gap-2">
           {deal.status === 'open' ? (
             <>
-              <Button onClick={() => setLosing(true)}>Lost</Button>
+              <Button onClick={() => setLosing('lost')}>Lost</Button>
               <Button variant="primary" onClick={() => void update({ status: 'won' }, 'Deal won!')}>Won</Button>
             </>
           ) : (
@@ -227,14 +232,21 @@ export function DealPage({ id }: { id: string }) {
       {notice && <p role="status" className="rounded-lg border border-line bg-surface-subtle p-3 text-base">{notice}</p>}
       {losing && (
         <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line bg-surface p-3">
+          {finals.length > 2 && (
+            <Labeled label="Lost stage">
+              <select className={fieldBase} value={losing} onChange={(e) => setLosing(e.target.value)}>
+                {finals.slice(1).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </Labeled>
+          )}
           <Labeled label="Why was it lost?">
             <input className={cn(fieldBase, 'w-80')} value={lostReason} onChange={(e) => setLostReason(e.target.value)} placeholder="Price, timing, went with a competitor…" list="lost-reasons" />
             <datalist id="lost-reasons">
               {['Price too high', 'Went with a competitor', 'No budget', 'No response', 'Timing'].map((r) => <option key={r} value={r} />)}
             </datalist>
           </Labeled>
-          <Button variant="danger" onClick={() => { setLosing(false); void update({ status: 'lost', lost_reason: lostReason }, 'Deal marked lost.'); }}>Mark lost</Button>
-          <Button onClick={() => setLosing(false)}>Cancel</Button>
+          <Button variant="danger" onClick={() => { setLosing(null); void update({ stage_id: losing, lost_reason: lostReason }, 'Deal marked lost.'); }}>Mark lost</Button>
+          <Button onClick={() => setLosing(null)}>Cancel</Button>
         </div>
       )}
 
@@ -245,10 +257,23 @@ export function DealPage({ id }: { id: string }) {
             <button
               type="button"
               onClick={() => void update({ stage_id: s.id })}
-              aria-current={s.id === deal.stage_id ? 'step' : undefined}
+              aria-current={deal.status === 'open' && s.id === deal.stage_id ? 'step' : undefined}
               title={s.required_fields?.length ? `Needs: ${s.required_fields.map((f) => REQUIRABLE[f] ?? f).join(', ')}` : undefined}
               className={cn('w-full px-3 py-2 text-sm font-medium', i <= stageIndex && deal.status === 'open' ? 'bg-ink text-white' : 'text-ink-700 hover:bg-surface-subtle', i > 0 && 'border-l border-line')}
             >
+              {s.name}
+            </button>
+          </li>
+        ))}
+        {finals.map((s) => (
+          <li key={s.id} className="min-w-32 flex-1">
+            <button
+              type="button"
+              onClick={() => (s.id === finalId ? undefined : s.id === 'won' ? void update({ stage_id: 'won' }, 'Deal won!') : setLosing(s.id))}
+              aria-current={s.id === finalId ? 'step' : undefined}
+              className={cn('flex w-full items-center justify-center gap-2 border-l border-line px-3 py-2 text-sm font-medium', s.id === finalId ? 'bg-ink text-white' : 'text-ink-700 hover:bg-surface-subtle')}
+            >
+              <StageDot color={s.color ?? (s.id === 'won' ? 'success' : 'danger')} />
               {s.name}
             </button>
           </li>

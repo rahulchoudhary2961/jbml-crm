@@ -64,8 +64,10 @@ export class AutomationService {
     const [people, pipelines, leadStages, docStages, products, templates, forms, custom, recordTypes] = await Promise.all([
       this.db.query(`SELECT id, COALESCE(full_name, email) AS name, role FROM tenant_members() WHERE status = 'active' ORDER BY 2`, [], ctx),
       this.db.query(
-        `SELECT p.id, p.name, p.is_default, COALESCE(json_agg(json_build_object('key', s.id, 'name', s.name) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
-           FROM pipelines p LEFT JOIN pipeline_stages s ON s.pipeline_id = p.id GROUP BY p.id ORDER BY p.is_default DESC, p.name`,
+        `SELECT p.id, p.name, p.is_default, p.won_name, p.lost_name,
+                (SELECT COALESCE(json_agg(json_build_object('key', l.id, 'name', l.name) ORDER BY l.position), '[]') FROM pipeline_lost_stages l WHERE l.pipeline_id = p.id) AS lost_stages,
+                COALESCE(json_agg(json_build_object('key', s.id, 'name', s.name) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
+           FROM pipelines p LEFT JOIN pipeline_stages s ON s.pipeline_id = p.id GROUP BY p.id ORDER BY p.position, p.name`,
         [],
         ctx
       ),
@@ -95,7 +97,10 @@ export class AutomationService {
         ...Object.fromEntries(recordTypes.rows.map((t) => [typeFields(t.id), [...FIELDS.item, ...customBy(typeFields(t.id))]])),
       },
       people: people.rows,
-      pipelines: pipelines.rows.map((p) => ({ ...p, stages: [...p.stages, { key: 'won', name: 'Won' }, { key: 'lost', name: 'Lost' }] })),
+      pipelines: pipelines.rows.map(({ won_name, lost_name, lost_stages, ...p }) => ({
+        ...p,
+        stages: [...p.stages, { key: 'won', name: won_name, final: true }, { key: 'lost', name: lost_name, final: true }, ...lost_stages.map((s: object) => ({ ...s, final: true }))],
+      })),
       stages: { lead: leadStages.rows, quote: docStages.rows.filter((s) => s.kind === 'quote'), invoice: docStages.rows.filter((s) => s.kind === 'invoice') },
       products: products.rows,
       templates: [...BUILTIN.map((t) => ({ key: t.key, name: t.name, record_type: t.recordType })), ...templates.rows],
@@ -464,8 +469,10 @@ export class AutomationService {
         }
       }
       if (!next || next === stage) break;
-      record.stage_id = next === 'won' || next === 'lost' ? record.stage_id : next;
-      if (next === 'won' || next === 'lost') record.status = next;
+      const to = stages.find((s) => s.key === next);
+      record.status = to?.semantic ?? 'open';
+      record.lost_stage_id = record.status === 'lost' && next !== 'lost' ? next : null;
+      if (record.status === 'open') record.stage_id = next;
       stage = next;
     }
     return { deal: { id: deal.id, name: deal.name }, steps: log, changed_nothing: true };

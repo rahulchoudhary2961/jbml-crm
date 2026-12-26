@@ -70,13 +70,14 @@ export class ExportsService {
       header = ['Name', 'Company', 'Title', 'Email', 'Phone', 'Other emails', 'Other phones', 'Address', 'City', 'State code', 'Website', 'Source', 'Source description', 'Status', 'GSTIN', 'Expected value', 'Currency', 'Lost reason', 'Owner', 'Created', 'Added by', 'Changed by', 'UTM source', 'UTM medium', 'UTM campaign', 'UTM content', 'UTM term', 'Notes'];
       cells = (l) => [l.name, l.company_name, l.title, l.email, l.phone, others(l.emails), others(l.phones), l.address, l.city, l.state_code, l.website, l.source, l.source_description, stages.get(l.status) ?? l.status, l.gstin, inCurrency(l.expected_value, l.currency), l.currency ?? 'INR', l.lost_reason, who(l.owner_id), day(l.created_at), who(l.created_by), who(l.updated_by), l.utm_source, l.utm_medium, l.utm_campaign, l.utm_content, l.utm_term, l.notes];
     } else if (k === 'deals') {
+      const finals = new Map((await this.db.query(`SELECT id, won_name, lost_name FROM pipelines`, [], ctx)).rows.map((r: Row) => [r.id as string, r] as const));
       const stages = new Map<string, string>((await this.db.query(`SELECT id, name FROM pipeline_stages`, [], ctx)).rows.map((r: Row) => [r.id, r.name]));
       ({ rows, total } = await pages(async (skip) => {
         const r = await this.deals.list(ctx, f, { skip, take: PAGE, max: PAGE });
         return { rows: r.deals as Row[], total: r.total };
       }));
       header = ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Currency', 'Value in currency', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', 'Lost reason', 'Created'];
-      cells = (d) => [d.name, d.company_name, d.contact_name, stages.get(d.stage_id) ?? '', rupees(d.value_inr ?? d.value), d.currency ?? 'INR', inCurrency(d.value, d.currency), d.win_probability === null || d.win_probability === undefined ? '' : Number(d.win_probability), who(d.owner_id), day(d.expected_close_date), d.source, capital(d.status), d.lost_reason, day(d.created_at)];
+      cells = (d) => [d.name, d.company_name, d.contact_name, d.status === 'won' ? (finals.get(d.pipeline_id)?.won_name ?? 'Won') : d.status === 'lost' ? (d.lost_stage_name ?? finals.get(d.pipeline_id)?.lost_name ?? 'Lost') : stages.get(d.stage_id) ?? '', rupees(d.value_inr ?? d.value), d.currency ?? 'INR', inCurrency(d.value, d.currency), d.win_probability === null || d.win_probability === undefined ? '' : Number(d.win_probability), who(d.owner_id), day(d.expected_close_date), d.source, capital(d.status), d.lost_reason, day(d.created_at)];
     } else if (k === 'contacts') {
       ({ rows, total } = await pages(async (skip) => {
         const r = await this.contacts.list(ctx, f, { skip, take: PAGE, max: PAGE });

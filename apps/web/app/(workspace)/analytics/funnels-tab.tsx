@@ -73,7 +73,7 @@ export function FunnelsTab({ people, pipelines }: { people: Person[]; pipelines:
 
       <p className="text-sm text-ink-500">
         {mode === 'conversion'
-          ? `${noun[0].toUpperCase()}${noun.slice(1)} won or lost between ${formatDay(p.range.from)} and ${formatDay(p.range.to)}, counted in every stage up to where they were won or lost. A record won and later lost counts as won. One lost and later won is left out.`
+          ? `${noun[0].toUpperCase()}${noun.slice(1)} won or lost between ${formatDay(p.range.from)} and ${formatDay(p.range.to)}. A won one counts in every stage, even one it skipped; a lost one only in the stages it was really in, so you see where they are lost. A record won and later lost counts as won. One lost and later won is left out.`
           : `${noun[0].toUpperCase()}${noun.slice(1)} that were in each stage at some time between ${formatDay(p.range.from)} and ${formatDay(p.range.to)}. Each record is counted once per stage.`}
       </p>
 

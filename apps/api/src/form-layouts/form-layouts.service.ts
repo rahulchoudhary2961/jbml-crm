@@ -16,7 +16,7 @@ export const FORM_FIELDS = {
     locked: ['name'],
   },
   deal: {
-    keys: ['name', 'value', 'win_probability', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'owner', 'description'],
+    keys: ['name', 'value', 'win_probability', 'start_date', 'expected_close_date', 'contact_id', 'company_id', 'source', 'deal_type', 'owner', 'description'],
     locked: ['name'],
   },
   // A quote's and an invoice's own details. Its items and totals are not fields: they stay where they are on the form.

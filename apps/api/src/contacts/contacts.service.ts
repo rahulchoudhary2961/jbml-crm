@@ -318,7 +318,7 @@ export class ContactsService {
       this.db.query(
         `SELECT d.id, d.name, d.value, d.status, d.expected_close_date, s.name AS stage_name, d.updated_at
          FROM deals d LEFT JOIN pipeline_stages s ON s.id = d.stage_id
-         WHERE d.contact_id = $1 ORDER BY (d.status = 'open') DESC, d.updated_at DESC LIMIT 50`,
+         WHERE d.contact_id = $1 OR d.id IN (SELECT dc.deal_id FROM deal_contacts dc WHERE dc.contact_id = $1) ORDER BY (d.status = 'open') DESC, d.updated_at DESC LIMIT 50`,
         [contactId],
         { tenantId }
       ),

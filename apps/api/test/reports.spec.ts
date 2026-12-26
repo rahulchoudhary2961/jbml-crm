@@ -128,21 +128,21 @@ describe('Reports', () => {
       expect(f.stages[0].value_in_paise).toBe(100000 + 200000 + 300000 + 400000 + 500000 + 800000);
     });
 
-    it('conversion: each record counts in every stage up to where it was won or lost', async () => {
+    it('conversion: a won record counts in every stage, a lost one only in those it was in', async () => {
       const f = await funnels.funnel(who(ann), { kind: 'deals', mode: 'conversion', ...P, pipeline_id: pipeline });
-      // D1 won at Proposal; D2 lost at Talking; D3 won at New (a later loss does not remove it); D8 won at Talking.
+      // Won, so in every stage whatever they skipped: D1, D3 (from New; a later loss does not remove it), D8 (from Talking). D2 was lost after New and Talking.
       // D4 was lost and then won, so it does not count. D5, D6 are still open; D7 closed before the month.
-      expect(counts(f)).toEqual({ stages: [4, 3, 1], won: 3, lost: 1 });
+      expect(counts(f)).toEqual({ stages: [4, 4, 3], won: 3, lost: 1 });
       expect(f.won.value_in_paise).toBe(100000 + 300000 + 800000);
       expect(f.lost.value_in_paise).toBe(200000);
     });
 
     it('a record moved from won to lost counts, and one moved from lost to won does not', async () => {
       const f = await funnels.funnel(who(ann), { kind: 'deals', mode: 'conversion', from: '2027-01-09', to: '2027-01-09', pipeline_id: pipeline });
-      expect(counts(f)).toEqual({ stages: [1, 0, 0], won: 1, lost: 0 }); // D3 won on the 9th
+      expect(counts(f)).toEqual({ stages: [1, 1, 1], won: 1, lost: 0 }); // D3 won on the 9th
       const later = await funnels.funnel(who(ann), { kind: 'deals', mode: 'conversion', from: '2027-01-15', to: '2027-01-31', pipeline_id: pipeline });
       // On the 15th D4 went from lost to won: not counted. The 20th, D3 went won to lost: not counted again (its win was on the 9th).
-      expect(counts(later)).toEqual({ stages: [1, 1, 0], won: 1, lost: 0 }); // only D8 (won on the 18th)
+      expect(counts(later)).toEqual({ stages: [1, 1, 1], won: 1, lost: 0 }); // only D8 (won on the 18th)
     });
 
     it('the period is read in IST and filters by owner and pipeline', async () => {
@@ -166,7 +166,7 @@ describe('Reports', () => {
       const mine = await as(raj, () => funnels.funnel(who(raj), { kind: 'deals', mode: 'classic', ...P, pipeline_id: pipeline }));
       expect(counts(mine)).toEqual({ stages: [1, 2, 0], won: 1, lost: 0 });
       const conv = await as(raj, () => funnels.funnel(who(raj), { kind: 'deals', mode: 'conversion', ...P, pipeline_id: pipeline }));
-      expect(counts(conv)).toEqual({ stages: [1, 1, 0], won: 1, lost: 0 });
+      expect(counts(conv)).toEqual({ stages: [1, 1, 1], won: 1, lost: 0 });
     });
 
     it('never counts another company', async () => {
@@ -198,8 +198,8 @@ describe('Reports', () => {
       // New: all five. Contacted: L1 L2. Qualified: L1 L4. Converted: L1 L3 L5. Lost: L2 L3 L5.
       expect(counts(classic)).toEqual({ stages: [5, 2, 2], won: 3, lost: 3 });
       const conv = await funnels.funnel(who(ann), { kind: 'leads', mode: 'conversion', ...P });
-      // L1 converted after Qualified; L2 lost after Contacted; L5 converted straight from New; L3 does not count; L4 is open.
-      expect(counts(conv)).toEqual({ stages: [3, 2, 1], won: 2, lost: 1 });
+      // L1 and L5 converted, so in every stage; L2 lost after New and Contacted; L3 does not count; L4 is open.
+      expect(counts(conv)).toEqual({ stages: [3, 3, 2], won: 2, lost: 1 });
     });
 
     it('is limited by owner and by role scope', async () => {
@@ -250,7 +250,8 @@ describe('Reports', () => {
       await lead('Usual', eve, on('03-04'), 'converted', [[on('03-05'), 'new', 'contacted'], [on('03-06'), 'contacted', 'converted']]);
       for (const mode of ['classic', 'conversion']) {
         const f = await get(mode);
-        expect(counts(f)).toEqual({ stages: [1, 1, 0], won: 2, lost: 1 });
+        // The one that went through stages was won: the conversion funnel counts it in all of them.
+        expect(counts(f)).toEqual({ stages: [1, 1, mode === 'conversion' ? 1 : 0], won: 2, lost: 1 });
         expect(f).toMatchObject({ total: 3, direct: 2 });
         sound(f);
         const listed = async (status: string) => (await leads.list({ tenantId: tenant, userId: ann }, { status, owner: eve, ...M } as any)).total;
@@ -309,7 +310,7 @@ describe('Reports', () => {
       // The last change has no line: it is counted when the status last changed.
       const id = await lead('Quiet', eve, '2027-06-02', 'converted', [['2027-06-03', 'new', 'contacted']]);
       await closedAt(id, '2027-06-10T06:00:00Z');
-      expect(counts(await get('conversion', { from: '2027-06-10', to: '2027-06-10' }))).toEqual({ stages: [1, 1, 0], won: 1, lost: 0 });
+      expect(counts(await get('conversion', { from: '2027-06-10', to: '2027-06-10' }))).toEqual({ stages: [1, 1, 1], won: 1, lost: 0 });
     });
   });
 
@@ -321,10 +322,9 @@ describe('Reports', () => {
         .sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
       const stages = new Set<string>([first]);
       let cur = first;
-      let reach = order.indexOf(first);
       let outcome: 'won' | 'lost' | null = null;
       let everWon = false;
-      let reachAtOutcome = 0;
+      let passed = new Set<string>();
       for (const m of moves) {
         const to = m.new_value!;
         const sem: 'won' | 'lost' | null = kind === 'deal' ? (m.activity_type === 'status_change' && (to === 'won' || to === 'lost') ? to : null) : isWon(to) ? 'won' : isLost(to) ? 'lost' : null;
@@ -332,16 +332,15 @@ describe('Reports', () => {
           if (sem === 'won') everWon = true;
           if (outcome === null || (outcome === 'lost' && sem === 'lost')) {
             if (outcome === null) outcome = sem;
-            reachAtOutcome = reach;
+            passed = new Set(stages);
           }
         } else if (kind === 'deal' ? m.activity_type === 'stage_change' : true) {
           cur = to;
           stages.add(cur);
-          if (order.includes(cur)) reach = Math.max(reach, order.indexOf(cur));
         }
       }
       const counted = outcome === 'won' || (outcome === 'lost' && !everWon);
-      return { stages, outcome: counted ? outcome : null, reach: reachAtOutcome };
+      return { stages, outcome: counted ? outcome : null, conv: outcome === 'won' ? order : order.filter((s) => passed.has(s)) };
     };
 
     it('deals moved through the service', async () => {
@@ -382,7 +381,7 @@ describe('Reports', () => {
         if (statuses.some((x: any) => x.new_value === 'won')) expected.won++;
         if (statuses.some((x: any) => x.new_value === 'lost')) expected.lost++;
         if (r.outcome) {
-          for (let i = 0; i <= r.reach; i++) expected.conv[i]++;
+          for (const s of r.conv) expected.conv[order.indexOf(s)]++;
           if (r.outcome === 'won') expected.cwon++;
           else expected.clost++;
         }
@@ -419,7 +418,7 @@ describe('Reports', () => {
         for (const s of r.stages) if (order.includes(s)) exp.classic[order.indexOf(s)]++;
         if (acts.some((x: any) => x.activity_type === 'status_change' && x.new_value === 'unqualified')) exp.lost++;
         if (r.outcome === 'lost') {
-          for (let i = 0; i <= r.reach; i++) exp.conv[i]++;
+          for (const s of r.conv) exp.conv[order.indexOf(s)]++;
           exp.clost++;
         }
       }
@@ -431,7 +430,7 @@ describe('Reports', () => {
       expect(conv.lost.count).toBe(exp.clost);
       // S1 lost after Qualified; S2 lost from New; S3 open; S4 lost after Qualified and then moved back to Contacted: counts at its loss.
       expect(exp.classic).toEqual([4, 3, 2]);
-      expect(exp.conv).toEqual([3, 2, 2]);
+      expect(exp.conv).toEqual([3, 1, 2]);
     });
   });
 

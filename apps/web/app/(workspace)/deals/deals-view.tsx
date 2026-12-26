@@ -11,10 +11,10 @@ import { CustomFilters } from '@/components/crm/CustomFilters';
 import { ExportMenu } from '@/components/crm/ExportMenu';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
-import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
+import { Button, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api, ApiError } from '@/lib/api';
-import { formatDay, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
+import { finalStages, formatDay, stageNameOf, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { currencyOf, money, useCurrencies } from '@/lib/currencies';
 import { formatMoney } from '@/lib/format';
 import { activePeople, personById, type Person } from '@/lib/tasks';
@@ -31,7 +31,7 @@ import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
 
 type View = 'open' | 'won' | 'lost';
-type BulkAction = 'assign' | 'stage' | 'won' | 'lost' | 'open' | 'delete';
+type BulkAction = 'assign' | 'stage' | 'pipeline' | 'won' | 'lost' | 'open' | 'delete';
 
 /** Optional list columns (CRM-03). The deal name is always shown. */
 const DEAL_COLUMNS = [
@@ -149,6 +149,8 @@ export function DealsView() {
   const [notice, setNotice] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [editStages, setEditStages] = useState(false);
+  /** A card is being dragged: the final stages show below the board. */
+  const [dragging, setDragging] = useState(false);
   const [over, setOver] = useState<string | null>(null);
 
   const loadPipelines = useCallback(async () => {
@@ -164,7 +166,7 @@ export function DealsView() {
   }, []);
 
   // A saved view may name a stage that was removed since: it does not filter.
-  const stageGone = pipeline?.id === pipelineId && !pipeline.stages.some((s) => s.id === stageFilter);
+  const stageGone = pipeline?.id === pipelineId && stageFilter !== 'any' && ![...pipeline.stages, ...finalStages(pipeline)].some((s) => s.id === stageFilter);
   // The filters every request carries: the server filters, sorts and pages, so the browser only ever holds a page.
   const filterQs = useMemo(() => {
     const qs = new URLSearchParams();
@@ -317,6 +319,8 @@ export function DealsView() {
         ? { ...which, action: 'assign', owner_id: bulkValue || null }
         : bulk === 'stage'
           ? { ...which, action: 'stage', stage_id: bulkValue }
+          : bulk === 'pipeline'
+          ? { ...which, action: 'pipeline', pipeline_id: bulkValue }
           : bulk === 'delete'
             ? { ...which, action: 'delete' }
             : { ...which, action: 'status', status: bulk, lost_reason: bulk === 'lost' ? bulkValue : undefined };
@@ -400,7 +404,8 @@ export function DealsView() {
     }
   };
 
-  const stageName = (id: string | null) => pipeline?.stages.find((s) => s.id === id)?.name ?? '—';
+  const finals = finalStages(pipeline);
+  const otherPipelines = pipelines.filter((p) => p.id !== pipelineId && (p.access?.add ?? 'all') !== 'none');
   const matching = listData?.total ?? 0;
   // Won and lost deals have no stage to drag between, so they always show as a list.
   // Won and lost deals are always a list, except on the calendar, where their dates are as useful as an open deal's.
@@ -431,7 +436,7 @@ export function DealsView() {
       case 'stage':
         return (
           <td key={id} className="whitespace-nowrap p-3 text-ink-700">
-            <InlineCell label="Stage" kind="select" options={(pipeline?.stages ?? []).map((s) => ({ value: s.id, label: s.name }))} raw={d.stage_id} display={stageName(d.stage_id)} canEdit={canEdit && d.status === 'open'} onSave={(v) => saveDeal(d.id, { stage_id: v })} />
+            <InlineCell label="Stage" kind="select" options={(pipeline?.stages ?? []).map((s) => ({ value: s.id, label: s.name }))} raw={d.stage_id} display={stageNameOf(d, pipeline)} canEdit={canEdit && d.status === 'open'} onSave={(v) => saveDeal(d.id, { stage_id: v })} />
           </td>
         );
       case 'value':
@@ -648,7 +653,7 @@ export function DealsView() {
           </select>
           <select aria-label="Stage" className={cn(fieldBase, 'w-48')} value={stageFilter} onChange={(e) => { setStageFilter(e.target.value); setPage(0); }}>
             <option value="any">Stage: any</option>
-            {pipeline?.stages.map((s) => (
+            {(view === 'open' ? pipeline?.stages : view === 'lost' ? finals.slice(1) : [])?.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
@@ -691,6 +696,7 @@ export function DealsView() {
           )}
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkValue(''); }}>Assign to…</Button>
           <Button size="sm" onClick={() => { setBulk('stage'); setBulkValue(pipeline?.stages[0]?.id ?? ''); }}>Move to stage…</Button>
+          {otherPipelines.length > 0 && <Button size="sm" onClick={() => { setBulk('pipeline'); setBulkValue(otherPipelines[0].id); }}>Move to pipeline…</Button>}
           {view !== 'won' && <Button size="sm" onClick={() => setBulk('won')}>Mark won</Button>}
           {view !== 'lost' && <Button size="sm" onClick={() => { setBulk('lost'); setBulkValue(''); }}>Mark lost</Button>}
           {view !== 'open' && <Button size="sm" onClick={() => setBulk('open')}>Reopen</Button>}
@@ -723,7 +729,24 @@ export function DealsView() {
                       {s.name}
                     </option>
                   ))}
+                  {finals.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
                 </select>
+              )}
+              {bulk === 'pipeline' && (
+                <label className="flex items-center gap-2 px-1">
+                  To the first stage of
+                  <select className={cn(fieldBase, 'h-8')} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}>
+                    {otherPipelines.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
               {bulk === 'lost' && (
                 <input aria-label="Reason lost" placeholder="Reason (optional)" className={cn(fieldBase, 'h-8 w-56')} value={bulkValue} onChange={(e) => setBulkValue(e.target.value)} />
@@ -807,7 +830,7 @@ export function DealsView() {
                           rows={[
                             ['Company', d.company_name],
                             ['Contact', d.contact_name],
-                            ['Stage', stageName(d.stage_id)],
+                            ['Stage', stageNameOf(d, pipeline)],
                             ['Value', money(currencies, d.value, d.currency, d.value_inr)],
                             ['Win %', `${d.win_probability}%`],
                             ['Owner', o?.name ?? 'No owner'],
@@ -854,6 +877,7 @@ export function DealsView() {
           )}
         </>
       ) : (
+        <>
         <div className="flex gap-3 overflow-x-auto pb-2">
           {pipeline.stages.map((stage) => {
             const first = pipeline.stages[0]?.id === stage.id;
@@ -895,7 +919,8 @@ export function DealsView() {
                   <article
                     key={d.id}
                     draggable
-                    onDragStart={(e) => e.dataTransfer.setData('text/plain', d.id)}
+                    onDragStart={(e) => { e.dataTransfer.setData('text/plain', d.id); setTimeout(() => setDragging(true)); }}
+                    onDragEnd={() => setDragging(false)}
                     data-card={d.id}
                     className="group flex cursor-grab flex-col gap-1 rounded-lg border border-line bg-surface p-3"
                   >
@@ -920,6 +945,13 @@ export function DealsView() {
                             {s.name}
                           </option>
                         ))}
+                        <optgroup label="Close the deal">
+                          {finals.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </optgroup>
                       </MoveSelect>
                     </div>
                   </article>
@@ -933,6 +965,33 @@ export function DealsView() {
             );
           })}
         </div>
+        {/* While a card is dragged, the final stages show below the board: dropping it on one closes the deal. */}
+        {dragging && (
+          <div className="sticky bottom-0 flex gap-3 overflow-x-auto rounded-lg border border-line bg-surface p-3">
+            {finals.map((s) => (
+              <div
+                key={s.id}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setOver(s.id);
+                }}
+                onDragLeave={() => setOver(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setOver(null);
+                  setDragging(false);
+                  const deal = shown.find((d) => d.id === e.dataTransfer.getData('text/plain'));
+                  if (deal) void move(deal, s.id);
+                }}
+                className={cn('flex min-w-40 flex-1 items-center justify-center gap-2 rounded-lg p-4 text-base font-medium', s.id === 'won' ? 'bg-success-subtle' : 'bg-surface-subtle', over === s.id && 'ring')}
+              >
+                <StageDot color={s.color ?? (s.id === 'won' ? 'success' : 'danger')} />
+                {s.name}
+              </div>
+            ))}
+          </div>
+        )}
+        </>
       )}
 
       {newOpen && pipeline && (
@@ -962,6 +1021,8 @@ export function DealsView() {
       {editStages && (
         <PipelineEditor
           pipeline={pipeline}
+          pipelines={pipelines}
+          mayArrange={hasRight(access, 'pipelines')}
           onClose={() => setEditStages(false)}
           onSaved={(id, msg) => {
             setEditStages(false);
@@ -976,10 +1037,15 @@ export function DealsView() {
 }
 
 /** Rename, add, reorder and remove stages; set win probability and required fields (CRM-06). */
-function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & { stages: Stage[] }) | null; onClose: () => void; onSaved: (newId: string | null, msg: string) => void }) {
+function PipelineEditor({ pipeline, pipelines, mayArrange, onClose, onSaved }: { pipeline: (Pipeline & { stages: Stage[] }) | null; pipelines: Pipeline[]; mayArrange: boolean; onClose: () => void; onSaved: (newId: string | null, msg: string) => void }) {
   const [name, setName] = useState(pipeline?.name ?? '');
   const [stages, setStages] = useState<Partial<Stage>[]>(pipeline?.stages ?? []);
   const [newName, setNewName] = useState('');
+  const [finals, setFinals] = useState<{ id?: string; name: string; color?: string | null }[]>(finalStages(pipeline));
+  const [newLost, setNewLost] = useState('');
+  const [order, setOrder] = useState(pipelines);
+  /** The copy being set up: its name and what it brings. */
+  const [copying, setCopying] = useState<{ name: string; stages: boolean; permissions: boolean; layout: boolean } | null>(null);
   const [error, setError] = useState('');
   const [atLimit, setAtLimit] = useState(false);
   const update = (i: number, patch: Partial<Stage>) => setStages(stages.map((s, j) => (j === i ? { ...s, ...patch } : s)));
@@ -990,8 +1056,26 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
     [next[i], next[j]] = [next[j], next[i]];
     setStages(next);
   };
+  const setFinal = (i: number, patch: { name?: string; color?: string | null }) => setFinals(finals.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const movePipeline = (i: number, by: number) => {
+    const next = [...order];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    setOrder(next);
+  };
   // One save at a time: a double click must not create two records.
-  const [, once] = useOnce();
+  const [busy, once] = useOnce();
+  const copy = async () => {
+    if (!pipeline || !copying) return;
+    setError('');
+    try {
+      const p = await api<Pipeline>(`/deals/pipelines/${pipeline.id}/copy`, { method: 'POST', body: copying });
+      const brought = [copying.stages && 'stages', copying.permissions && 'permissions', copying.layout && 'form layout'].filter(Boolean).join(', ');
+      onSaved(p.id, `Pipeline “${p.name}” created${brought ? ` with the ${brought} of ${pipeline.name}` : ''}.`);
+    } catch (err) {
+      setAtLimit(err instanceof ApiError && err.status === 402);
+      setError(err instanceof Error ? err.message : 'Could not copy');
+    }
+  };
   const save = async () => {
     setError('');
     try {
@@ -999,8 +1083,14 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
       if (name.trim() && name !== pipeline.name) await api(`/deals/pipelines/${pipeline.id}`, { method: 'PUT', body: { name } });
       await api(`/deals/pipelines/${pipeline.id}/stages`, {
         method: 'PUT',
-        body: { stages: stages.map((s) => ({ id: s.id, name: s.name, win_probability: s.win_probability ?? undefined, required_fields: s.required_fields ?? [], color: s.color ?? null })) },
+        body: {
+          stages: stages.map((s) => ({ id: s.id, name: s.name, win_probability: s.win_probability ?? undefined, required_fields: s.required_fields ?? [], color: s.color ?? null })),
+          won: { name: finals[0].name, color: finals[0].color ?? null },
+          lost: { name: finals[1].name, color: finals[1].color ?? null },
+          lost_stages: finals.slice(2).map((s) => ({ id: s.id, name: s.name, color: s.color ?? null })),
+        },
       });
+      if (order.some((p, i) => p.id !== pipelines[i].id)) await api('/deals/pipelines/order', { method: 'PUT', body: { ids: order.map((p) => p.id) } });
       onSaved(null, 'Pipeline saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save');
@@ -1050,6 +1140,60 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
               Add stage
             </Button>
           </div>
+          <section aria-label="Final stages" className="flex flex-col gap-2 border-t border-line pt-3">
+            <h3 className="text-md font-semibold">Final stages</h3>
+            <p className="text-sm text-ink-500">Where a deal ends. Several lost stages show why deals are lost. Deals in a removed one stay lost.</p>
+            <ol className="flex flex-col gap-2">
+              {finals.map((s, i) => (
+                <li key={s.id ?? `new-${i}`} className="flex flex-wrap items-center gap-2 rounded-md border border-line p-2">
+                  <StatusChip tone={i === 0 ? 'success' : 'neutral'}>{i === 0 ? 'Won' : 'Lost'}</StatusChip>
+                  <input aria-label={i === 0 ? 'Won stage name' : 'Lost stage name'} className={cn(fieldBase, 'w-48')} value={s.name} onChange={(e) => setFinal(i, { name: e.target.value })} />
+                  <StageColorSelect label={`Colour of ${s.name || 'stage'}`} value={s.color} onChange={(c) => setFinal(i, { color: c })} />
+                  {i > 1 && <Button size="sm" onClick={() => setFinals(finals.filter((_, j) => j !== i))}>Remove</Button>}
+                </li>
+              ))}
+            </ol>
+            <div className="flex gap-2">
+              <input aria-label="New lost stage name" placeholder="Price too high" className={cn(fieldBase, 'w-48')} value={newLost} onChange={(e) => setNewLost(e.target.value)} />
+              <Button size="sm" onClick={() => { if (newLost.trim()) { setFinals([...finals, { name: newLost.trim() }]); setNewLost(''); } }}>
+                Add lost stage
+              </Button>
+            </div>
+          </section>
+          {mayArrange && order.length > 1 && (
+            <section aria-label="Order of pipelines" className="flex flex-col gap-2 border-t border-line pt-3">
+              <h3 className="text-md font-semibold">Order of pipelines</h3>
+              <ol className="flex flex-col gap-1">
+                {order.map((p, i) => (
+                  <li key={p.id} className="flex items-center gap-2 text-base">
+                    <Button size="sm" disabled={i === 0} onClick={() => movePipeline(i, -1)} aria-label={`Move ${p.name} up`}>↑</Button>
+                    <Button size="sm" disabled={i === order.length - 1} onClick={() => movePipeline(i, 1)} aria-label={`Move ${p.name} down`}>↓</Button>
+                    {p.name}
+                    {p.is_default && <span className="text-sm text-ink-500">default</span>}
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {copying && (
+            <section aria-label="Copy pipeline" className="flex flex-col gap-2 rounded-md border border-line bg-surface-subtle p-3">
+              <Labeled label="Name of the copy"><input className={fieldClass} value={copying.name} onChange={(e) => setCopying({ ...copying, name: e.target.value })} /></Labeled>
+              <fieldset className="flex flex-wrap gap-4 text-base">
+                <legend className="mb-1 text-sm text-ink-500">What it brings</legend>
+                {([['stages', 'Stages'], ['permissions', 'Permissions'], ['layout', 'Form layout']] as const).map(([k, label]) => (
+                  <label key={k} className="flex items-center gap-1">
+                    <input type="checkbox" checked={copying[k]} onChange={(e) => setCopying({ ...copying, [k]: e.target.checked })} />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+              {!copying.stages && <p className="text-sm text-ink-500">It starts with the usual stages: New, Qualified, Proposal sent and Negotiation.</p>}
+              <div className="flex gap-2">
+                <Button size="sm" variant="primary" loading={busy} disabled={!copying.name.trim()} onClick={() => void once(copy)}>Create the copy</Button>
+                <Button size="sm" onClick={() => setCopying(null)}>Cancel</Button>
+              </div>
+            </section>
+          )}
           {error && (
             <p role="alert" className="text-sm text-danger-text">
               {error}
@@ -1073,19 +1217,7 @@ function PipelineEditor({ pipeline, onClose, onSaved }: { pipeline: (Pipeline & 
               >
                 New pipeline
               </Button>
-              <Button
-                onClick={async () => {
-                  const n = prompt('Name of the copy', `${pipeline.name} (copy)`);
-                  if (!n) return;
-                  try {
-                    const p = await api<Pipeline>(`/deals/pipelines/${pipeline.id}/copy`, { method: 'POST', body: { name: n } });
-                    onSaved(p.id, `Pipeline “${n}” created with the stages, permissions and form layout of ${pipeline.name}.`);
-                  } catch (err) {
-                    setAtLimit(err instanceof ApiError && err.status === 402);
-                    setError(err instanceof Error ? err.message : 'Could not copy');
-                  }
-                }}
-              >
+              <Button onClick={() => setCopying({ name: `${pipeline.name} (copy)`, stages: true, permissions: true, layout: true })}>
                 Copy pipeline
               </Button>
               {!pipeline.is_default && (

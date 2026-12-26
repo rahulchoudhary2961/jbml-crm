@@ -69,7 +69,7 @@ export function SettingInput({ s, value, onChange, cat, target, type, settings, 
       {hint}
     </Labeled>
   );
-  const stagesOfPipeline = cat.pipelines.find((p) => p.id === settings.pipeline_id)?.stages.filter((x) => x.key !== 'won' && x.key !== 'lost');
+  const stagesOfPipeline = cat.pipelines.find((p) => p.id === settings.pipeline_id)?.stages.filter((x) => !x.final);
   const stages = target.entity === 'deal' && settings.pipeline_id && ['change_pipeline', 'tunnel'].includes(type) ? stagesOfPipeline ?? [] : target.stages;
   const typeFields = settings.record_type ? withChoices(cat.fields[`type:${settings.record_type}`] ?? [], cat.people, cat.record_types.find((t) => t.id === settings.record_type)?.stages) : null;
 

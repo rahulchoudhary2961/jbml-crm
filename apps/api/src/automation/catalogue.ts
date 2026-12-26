@@ -291,6 +291,7 @@ export const FIELDS: Record<AutoEntity | 'contact' | 'company' | 'details', Fiel
     { key: 'name', label: 'Name', type: 'text', editable: true },
     { key: 'stage_id', label: 'Stage', type: 'stage' },
     { key: 'value', label: 'Deal value', type: 'money', editable: true },
+    { key: 'start_date', label: 'Start date', type: 'date', editable: true },
     { key: 'expected_close_date', label: 'Close date', type: 'date', editable: true },
     { key: 'win_probability', label: 'Win probability', type: 'number', editable: true },
     { key: 'source', label: 'Source', type: 'text', editable: true },

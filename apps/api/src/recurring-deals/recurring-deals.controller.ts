@@ -35,6 +35,12 @@ export class RecurringDealsController {
     return this.recurring.update(ctx(req), id, body ?? {});
   }
 
+  /** One deal from the schedule now, whatever its next date. */
+  @Post(':id/deal')
+  createNow(@NestRequest() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.recurring.createNow(ctx(req), id);
+  }
+
   @Post(':id/pause')
   pause(@NestRequest() req: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.recurring.setPaused(ctx(req), id, true);

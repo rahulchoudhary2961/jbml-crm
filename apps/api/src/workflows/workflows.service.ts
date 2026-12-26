@@ -59,7 +59,7 @@ export class WorkflowsService {
     const [lead, deal, docs] = await Promise.all([
       q(`SELECT code AS id, name FROM lead_stages ORDER BY position`),
       q(`SELECT s.id::text AS id, CASE WHEN (SELECT count(*) FROM pipelines) > 1 THEN p.name || ': ' || s.name ELSE s.name END AS name
-            FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id ORDER BY p.is_default DESC, p.name, s.position`),
+            FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id ORDER BY p.position, p.name, s.position`),
       q(`SELECT id::text AS id, name, kind FROM document_stages ORDER BY position`),
     ]);
     return { lead, deal, quote: docs.filter((s) => s.kind === 'quote'), invoice: docs.filter((s) => s.kind === 'invoice') };

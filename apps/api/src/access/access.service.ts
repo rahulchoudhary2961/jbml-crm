@@ -61,7 +61,7 @@ export class AccessService {
     const members = (await this.db.query(`SELECT role_id, user_id FROM crm_role_members`, [], ctx)).rows;
     // Deal permissions that differ for one pipeline (CRM-36): only the overrides are stored; everything else follows the role's general deal level.
     const overrides = (await this.db.query(`SELECT role_id, pipeline_id, action, level FROM crm_role_pipeline_permissions`, [], ctx)).rows;
-    const pipelines = (await this.db.query(`SELECT id, name, is_default FROM pipelines ORDER BY is_default DESC, name`, [], ctx)).rows;
+    const pipelines = (await this.db.query(`SELECT id, name, is_default FROM pipelines ORDER BY position, name`, [], ctx)).rows;
     // A company's own record types (CRM-47): each one's levels are its own, the same shape as a pipeline's overrides, but there is
     // no company-wide "item" level to fall back on (a type missing a row is "none" - crm_item_levels works the same way, 110).
     const typePerms = (await this.db.query(`SELECT role_id, record_type_id, action, level FROM crm_role_type_permissions`, [], ctx)).rows;

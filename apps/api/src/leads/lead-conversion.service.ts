@@ -129,10 +129,10 @@ export class LeadConversionService {
         `SELECT p.id, p.name, p.is_default,
                 (SELECT s.id FROM pipeline_stages s WHERE s.pipeline_id = p.id ORDER BY s.position LIMIT 1) AS first_stage_id,
                 COALESCE((SELECT s.required_fields FROM pipeline_stages s WHERE s.pipeline_id = p.id ORDER BY s.position LIMIT 1), '[]'::jsonb) AS first_stage_required
-         FROM pipelines p ORDER BY p.is_default DESC, p.name`
+         FROM pipelines p ORDER BY p.position, p.name`
       )
     ).rows;
-    return { pipelines, default_id: (pipelines[0]?.id as string | undefined) ?? null };
+    return { pipelines, default_id: ((pipelines.find((p) => p.is_default) ?? pipelines[0])?.id as string | undefined) ?? null };
   }
 
   /** What the convert form starts with, and what already exists (GET /leads/:id/convert-preview). */

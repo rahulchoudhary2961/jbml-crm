@@ -906,11 +906,11 @@ function DetailPanel({
     creatingDeal.current = true;
     setBusy(true);
     try {
-      const pipelines = await api<{ id: string }[]>('/deals/pipelines');
+      const pipelines = await api<{ id: string; is_default: boolean }[]>('/deals/pipelines');
       if (!pipelines[0]) throw new Error('No sales pipeline exists yet');
       const deal = await api<{ id: string }>('/deals', {
         method: 'POST',
-        body: { name: `Deal with ${company?.name ?? fullName(person)}`, pipeline_id: pipelines[0].id, contact_id: person.id },
+        body: { name: `Deal with ${company?.name ?? fullName(person)}`, pipeline_id: (pipelines.find((p) => p.is_default) ?? pipelines[0]).id, contact_id: person.id },
       });
       router.push(`/deals/${deal.id}`);
     } catch (err) {

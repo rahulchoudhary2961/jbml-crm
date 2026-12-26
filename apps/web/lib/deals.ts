@@ -9,15 +9,33 @@ export interface Stage {
   /** A chip colour chosen for the stage (CRM-27); null means none. */
   color?: string | null;
 }
+/** A stage a deal ends in (CRM-06): "won", "lost" (the main lost stage) or the id of a further lost stage. */
+export interface FinalStage {
+  id: string;
+  name: string;
+  color?: string | null;
+}
 export interface Pipeline {
   id: string;
   name: string;
   is_default: boolean;
   open_deals?: number;
   stages?: Stage[];
+  won?: { name: string; color: string | null };
+  lost?: { name: string; color: string | null };
+  lost_stages?: FinalStage[];
   /** What this person may do with deals in the pipeline (CRM-36): none, own, shared or all; add is none or all. */
   access?: { read: string; add: string; edit: string; delete: string };
 }
+/** The pipeline's final stages, the won one first. A deal is won or lost by moving it to one, with `stage_id` as for any stage. */
+export const finalStages = (p: Pipeline | null | undefined): FinalStage[] =>
+  p ? [{ id: 'won', name: p.won?.name ?? 'Deal won', color: p.won?.color }, { id: 'lost', name: p.lost?.name ?? 'Deal lost', color: p.lost?.color }, ...(p.lost_stages ?? [])] : [];
+/** The name of the stage a deal is in: a closed deal is in one of the final stages. */
+export const stageNameOf = (d: Pick<Deal, 'status' | 'stage_id' | 'lost_stage_id' | 'lost_stage_name'>, p: Pipeline | null | undefined): string =>
+  d.status === 'won' ? (p?.won?.name ?? 'Won')
+  : d.status === 'lost' ? (d.lost_stage_name ?? p?.lost?.name ?? 'Lost')
+  : (p?.stages?.find((s) => s.id === d.stage_id)?.name ?? '—');
+
 /** How a deal's repeat label reads (CRM-30). */
 export const REPEAT_LABEL = { deal: 'Repeat deal', enquiry: 'Repeat enquiry' } as const;
 
@@ -65,6 +83,9 @@ export interface Deal {
   contact_email: string | null;
   status: 'open' | 'won' | 'lost';
   lost_reason: string | null;
+  /** Which of the further lost stages a lost deal is in; null for the main one. */
+  lost_stage_id?: string | null;
+  lost_stage_name?: string | null;
   created_at: string;
   updated_at: string;
 }

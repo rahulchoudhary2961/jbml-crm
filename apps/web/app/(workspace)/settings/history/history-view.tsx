@@ -65,6 +65,8 @@ function describe(l: Line, currencies: CurrencyList | null): string {
       if (l.type === 'lead') return `Stage: ${from} → ${to}${l.body ? `. ${l.body}` : ''}`;
       if (l.type === 'deal') return `${l.new_value === 'won' ? 'Marked won' : l.new_value === 'lost' ? 'Marked lost' : 'Opened again'}${l.body ? `. Reason: ${l.body}` : ''}`;
       return describeLine(l);
+    case 'lost_stage':
+      return `Lost stage: ${l.body ?? 'a removed stage'}`;
     case 'stage_change':
       return `Stage: ${l.old_value ?? 'a removed stage'} → ${l.new_value ?? 'a removed stage'}`;
     case 'value_change':

@@ -28,7 +28,7 @@ export interface Def {
 }
 /** A field rules can read, the record's own or a custom one ("custom.<code>"). `options` are its choices. */
 export interface FieldDef { key: string; label: string; type: string; editable?: boolean; options?: { id: string; name: string }[] }
-export interface StageRow { key: string; name: string; semantic?: string }
+export interface StageRow { key: string; name: string; semantic?: string; final?: boolean }
 export interface Catalogue {
   rules: Def[];
   triggers: Def[];

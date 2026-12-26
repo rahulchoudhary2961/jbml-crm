@@ -160,7 +160,7 @@ export class AutomationExecutors {
       const r = await this.leads.updateLead(x.tenantId, x.recordId, { status: stage, ...(target!.semantic === 'lost' ? { lost_reason: reason } : {}) }, x.userId);
       if (!r) fail('The lead was not found');
     } else if (x.entity === 'deal') {
-      await this.deals.updateDeal(this.ctx(x), x.recordId, stage === 'won' || stage === 'lost' ? { status: stage, ...(stage === 'lost' ? { lost_reason: reason } : {}) } : { stage_id: stage });
+      await this.deals.updateDeal(this.ctx(x), x.recordId, { stage_id: stage, ...(target!.semantic === 'lost' ? { lost_reason: reason } : {}) });
     } else if (x.entity === 'item') {
       await this.items.changeStage(this.ctx(x), x.recordId, stage);
     } else {
@@ -255,7 +255,7 @@ export class AutomationExecutors {
     // The amount, currency, product lines and visibility come from the deal itself, in the creation, with a link back to it.
     const copy = await this.deals.createDeal(this.ctx(x), {
       name, pipeline_id: pipelineId, stage_id: stage && stage !== 'won' && stage !== 'lost' ? stage : undefined, owner_id: owner,
-      expected_close_date: d.expected_close_date ?? undefined, contact_id: d.contact_id ?? undefined, company_id: d.company_id ?? undefined,
+      start_date: d.start_date ?? undefined, expected_close_date: d.expected_close_date ?? undefined, contact_id: d.contact_id ?? undefined, company_id: d.company_id ?? undefined,
       source: d.source ?? undefined, deal_type: d.deal_type ?? undefined, description: d.description ?? undefined, custom: d.custom ?? undefined,
     }, x.recordId);
     if (timeline) {

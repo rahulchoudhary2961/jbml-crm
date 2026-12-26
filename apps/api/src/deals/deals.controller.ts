@@ -65,6 +65,13 @@ export class DealsController {
     return this.deals.copyPipeline(ctx(req), pipelineId, body ?? {});
   }
 
+  /** The order the pipelines are listed in (CRM-36). */
+  @Put('pipelines/order')
+  async orderPipelines(@NestRequest() req: any, @Body() body: any) {
+    await requireRight(this.db, ctx(req), 'pipelines', 'change pipelines');
+    return this.deals.orderPipelines(ctx(req), body?.ids);
+  }
+
   @Put('pipelines/:pipelineId')
   async updatePipeline(@NestRequest() req: any, @Param('pipelineId') pipelineId: string, @Body() body: any) {
     await requireRight(this.db, ctx(req), 'pipelines', 'change pipelines');
