@@ -1,14 +1,13 @@
 # CRM: what is pending
 
-Checked on 26 Dec 2026, branch `feature/tasks-and-fixes`.
+Checked on 26 Dec 2026, branch `feature/crm-docs-parity` (not merged yet).
 
 ## Summary
 
-- The listed CRM features are built and committed, including role switches (ADM-05), the change history page (ADM-05, ADM-10) and hiding and reordering boxes and tabs on record pages (ADM-13).
-- Migrations 057, 137, 138 and 139 are applied to the dev database `jbml_crm` (26 Dec 2026).
-- API tests: last full run 760 of 761 passed. The one failure (deals funnel, `reports.spec.ts`) comes from the database clock in Docker on this PC, which steps back about 0.1 s now and then, so two quick moves can be stored in the wrong order. That file passes when run again (29 of 29).
-- All 92 migrations apply in order to a new Postgres 18 server. API and web type-check and build.
-- Web lint reports 55 problems in many screens, mostly "setState in an effect". They do not stop the build.
+- Every Bitrix24 CRM document the owner gave was compared with our CRM. What was missing is built, except what needs an outside account and what is left out on purpose. [CRM-COVERAGE.md](CRM-COVERAGE.md) lists it document by document.
+- Migrations 180 to 185, 190, 191, 200 to 204 and 210 to 214 are new. They are applied to the test copy only; `jbml_crm` stands at 139. All 110 migrations apply in order to a new Postgres 18 server, to a copy of `jbml_crm`, and to a copy of it together with 140 to 143 of the tasks branch.
+- API tests: last full run 949 of 949 passed, in 90 files (26 Dec 2026).
+- API and web type-check and build. Web lint reports 59 problems, 4 more than before this work, mostly "setState in an effect". They do not stop the build.
 
 ## 1. Dev database
 
@@ -20,6 +19,8 @@ Every workspace and settings screen at desktop and 390 px width: no page errors 
 
 Second pass on 26 Dec 2026: a repeating deal and the "Copy deal" rule with products in USD (CRM-37, CRM-44), a workflow loop with several blocks (CRM-46), conversion report numbers (CRM-43), stopping a bulk action on 451 leads (CRM-25), quote and invoice status rules (CRM-39), keyboard-only use, error, no-access and limit states, and old saved views, layouts, roles and shared links. The bugs found were fixed and checked again, except those in section 3.
 
+Third pass on 26 Dec 2026, for the document work: every CRM and settings page as owner at desktop and 390 px, and as a person with only the Employee role. Also clicked through: a product with its own field, the product layout, importing invoices with a wrong row, a new client made inside a deal, a deal from a quote, merging two deals, the restart-rules question, the sales plan, the tunnel form, ready-made web forms, quick add on the board and the observers window. Not clicked through: saving a tunnel, sending a personalised form, and merging contacts and companies (these have API tests).
+
 ## 3. Known gaps
 
 - After some actions keyboard focus goes back to the top of the page: saving roles or form layouts, Won and Lost on a deal, Escape from an inline edit and from the account menu.
@@ -27,6 +28,7 @@ Second pass on 26 Dec 2026: a repeating deal and the "Copy deal" rule with produ
 - After a failed load and "Try again", the sidebar can miss the company and user names until the page is reloaded.
 - There is no way to reverse a recorded payment, and a payment date in the future is accepted.
 - Not checked: a real screen reader, the Activities and Calendar layouts by keyboard, server errors while saving, repeating deals with several missed dates, loops over more than 100 records.
+- From the Bitrix24 guides, not built yet: merging quotes and own record types, ticking cards on a board for a group action, and choosing the columns of the product table.
 
 ## 4. Clean-up
 
@@ -37,12 +39,11 @@ Second pass on 26 Dec 2026: a repeating deal and the "Copy deal" rule with produ
 
 ## 5. Needed from the owner
 
-1. **"Outstanding" and "Total billed":** should they include draft invoices? They do today.
-2. **"New invoice":** should it ask first? Today one click uses up an invoice number.
-3. **Push** the branch: yes or no?
-4. **Provider accounts** for WhatsApp, email, SMS and calling. The screens exist, but real messages and calls need these accounts. Callback forms and Facebook lead ads wait for providers too.
-5. **The "Won" stage in the first Sales pipeline:** it is an ordinary stage, so moving a deal there leaves it open; only the Won button closes it. Newer pipelines do not have it. Keep, rename or remove it?
-6. **Catalog:** anyone in the company can add products, whatever their role. Should a role decide that?
+1. **Merge** `feature/crm-docs-parity` into the main work once the tasks work is finished: yes or no? A trial merge has conflicts in three files (`access.service.ts`, `body-limits.ts`, `custom-fields.service.ts`), where both branches added lines. It also needs a backup and the new migrations on `jbml_crm`.
+2. **Push** the branches: yes or no?
+3. **"Outstanding" and "Total billed":** should they include draft invoices? They do today, so imported invoices count at once.
+4. **Outside accounts** for WhatsApp, email, SMS, calling, online payments and e-signature. The rules that need them are listed but cannot be switched on.
+5. **The "Won" stage in the first Sales pipeline:** it is an ordinary stage, so a deal there stays open. Pipelines now end in real "Deal won" and "Deal lost" stages. Keep, rename or remove the old one?
 
 ## 6. Not planned now
 
