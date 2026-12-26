@@ -64,6 +64,29 @@ describe('Quotes and invoices: customer, rights and messages', () => {
     expect(await has()).toBe(false);
   });
 
+  it('saves a new document together with its items, and uses no number when it is refused (CRM-11, CRM-39)', async () => {
+    const make = (extra: object) => as(ann, () => invoices.createInvoice(tenant, { invoice_type: 'invoice', company_id: company, ...extra } as any, ann));
+    const first = await make({ line_items: [{ description: 'Cloth', quantity: 2, unit_price_in_paise: 10000, gst_rate: 18 }, { description: 'Thread', unit_price_in_paise: 5000, gst_rate: 0 }] });
+    expect(first.line_items.map((l: any) => l.description)).toEqual(['Cloth', 'Thread']);
+    expect(first.total_in_paise).toBe(28600);
+    const count = async () => (await admin.query('SELECT count(*)::int AS n FROM invoices WHERE tenant_id = $1', [tenant])).rows[0].n;
+    const before = await count();
+    await expect(make({ line_items: [{ description: 'Fine', unit_price_in_paise: 1 }, { description: '', unit_price_in_paise: 1 }] })).rejects.toThrow('Describe the item');
+    await expect(make({ line_items: 'x' })).rejects.toThrow('must be a list');
+    expect(await count()).toBe(before);
+    const next = await make({});
+    const n = (x: any) => Number(/(\d+)$/.exec(x.invoice_number)![1]);
+    expect(n(next)).toBe(n(first) + 1);
+  });
+
+  it('adds the items after the ones a deal brings', async () => {
+    const pipe = (await admin.query("INSERT INTO pipelines (tenant_id, name) VALUES ($1, 'Sales') RETURNING id", [tenant])).rows[0];
+    pipe.stage = (await admin.query("INSERT INTO pipeline_stages (pipeline_id, name, position) VALUES ($1, 'New', 0) RETURNING id", [pipe.id])).rows[0].id;
+    const deal = (await admin.query("INSERT INTO deals (tenant_id, pipeline_id, stage_id, name, value, owner_id) VALUES ($1, $2, $3, 'Silk order', 100000, $4) RETURNING id", [tenant, pipe.id, pipe.stage, ann])).rows[0].id;
+    const q = await as(ann, () => invoices.createInvoice(tenant, { invoice_type: 'quote', deal_id: deal, line_items: [{ description: 'Delivery', unit_price_in_paise: 5000, gst_rate: 0 }] } as any, ann));
+    expect(q.line_items.map((l: any) => l.description)).toEqual(['Silk order', 'Delivery']);
+  });
+
   it('refuses a person who can only look, instead of reporting success or "not found"', async () => {
     const id = await quote();
     await expect(as(vic, () => invoices.removeInvoice(tenant, id, vic))).rejects.toBeInstanceOf(ForbiddenException);

@@ -20,6 +20,7 @@ import { formatCompactINR, plural } from '@/lib/format';
 import { GST_SLABS, PAYMENT_METHODS, SEMANTIC_TONE, STATUS_LABEL, STATUS_TONE, shareText, upiLink, type DocumentStage, type Invoice, type InvoiceSummary } from '@/lib/invoices';
 import { stageTone } from '@/components/crm/StageColor';
 import { MoveSelect } from '@/components/crm/MoveSelect';
+import { NewDocumentDialog, type DocumentStart } from './new-document';
 import { InvoiceBoard, InvoiceDeadlines, confirmCancelStage } from './invoice-views';
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
@@ -126,7 +127,8 @@ export function InvoicesView() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [todayIST] = useState(() => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10));
   const created = useRef(false);
-  const creating = useRef(false);
+  /** The new quote or invoice being written, not saved yet (CRM-39). */
+  const [draft, setDraft] = useState<DocumentStart | null>(null);
   const fields = useCustomFields(tab);
   // The editor arranges its fields by this; asked for here, it is known before a document opens.
   useFormLayout(tab);
@@ -210,33 +212,16 @@ export function InvoicesView() {
     [tab],
   );
 
-  const create = useCallback(
-    async (type: Tab, link: { contact_id?: string; deal_id?: string; company_id?: string } = {}) => {
-      // A double click must not use up two invoice numbers.
-      if (creating.current) return;
-      creating.current = true;
-      try {
-        const inv = await api<Invoice>('/invoices', { method: 'POST', body: { invoice_type: type, ...link } });
-        switchTab(type);
-        setOpenId(inv.id);
-        setNotice({ ok: true, text: `${type === 'quote' ? 'Quote' : 'Invoice'} ${inv.invoice_number} created. Add items below.` });
-        await load();
-      } catch (err) {
-        setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not create' });
-      } finally {
-        creating.current = false;
-      }
-    },
-    [load, switchTab],
-  );
-
-  // Arriving from a contact or deal with ?new=invoice&contact=… creates the document once.
+  // Arriving from a contact, company or deal with ?new=invoice&contact=… opens the form with that customer; nothing is stored until Save.
   useEffect(() => {
     const kind = params.get('new');
     if (created.current || (kind !== 'quote' && kind !== 'invoice')) return;
     created.current = true;
-    void create(kind, { contact_id: params.get('contact') ?? undefined, deal_id: params.get('deal') ?? undefined, company_id: params.get('company') ?? undefined }).then(() => router.replace('/invoices'));
-  }, [params, create, router]);
+    // The address is what asked for the form; it is cleared so that a reload does not ask again.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDraft({ kind, contact_id: params.get('contact') ?? undefined, deal_id: params.get('deal') ?? undefined, company_id: params.get('company') ?? undefined });
+    router.replace('/invoices');
+  }, [params, router]);
 
   const showing = data?.kind === tab ? data : null;
   const rows = useMemo(() => showing?.invoices ?? [], [showing]);
@@ -417,8 +402,8 @@ export function InvoicesView() {
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, tab === 'quote' ? 'quote' : 'invoice', 'export') && <ExportMenu onExport={exportList} disabled={total === 0} />}
-          {can(access, 'quote', 'add') && <Button onClick={() => void create('quote')}>New quote</Button>}
-          {can(access, 'invoice', 'add') && <Button variant="primary" onClick={() => void create('invoice')}>New invoice</Button>}
+          {can(access, 'quote', 'add') && <Button onClick={() => setDraft({ kind: 'quote' })}>New quote</Button>}
+          {can(access, 'invoice', 'add') && <Button variant="primary" onClick={() => setDraft({ kind: 'invoice' })}>New invoice</Button>}
         </div>
       </div>
 
@@ -510,7 +495,7 @@ export function InvoicesView() {
       ) : error ? (
         <ErrorState error={error} what={tab === 'quote' ? 'quotes' : 'invoices'} onRetry={() => { reload(); loadTeam(); }} />
       ) : (showing?.all_count ?? 0) === 0 ? (
-        <StateBox title={tab === 'quote' ? 'No quotes yet' : 'No invoices yet'} action={can(access, tab, 'add') ? <Button variant="primary" onClick={() => void create(tab)}>{tab === 'quote' ? 'New quote' : 'New invoice'}</Button> : undefined}>
+        <StateBox title={tab === 'quote' ? 'No quotes yet' : 'No invoices yet'} action={can(access, tab, 'add') ? <Button variant="primary" onClick={() => setDraft({ kind: tab })}>{tab === 'quote' ? 'New quote' : 'New invoice'}</Button> : undefined}>
           Set your GSTIN and state in Settings → Company profile so GST splits correctly.
         </StateBox>
       ) : total === 0 ? (
@@ -557,6 +542,19 @@ export function InvoicesView() {
         </>
       )}
 
+      {draft && (
+        <NewDocumentDialog
+          start={draft}
+          onClose={() => setDraft(null)}
+          onCreated={(inv) => {
+            setDraft(null);
+            switchTab(inv.invoice_type);
+            setOpenId(inv.id);
+            setNotice({ ok: true, text: `${inv.invoice_type === 'quote' ? 'Quote' : 'Invoice'} ${inv.invoice_number} saved.` });
+            void load();
+          }}
+        />
+      )}
       {openId && (
         <InvoiceEditor
           key={openId}

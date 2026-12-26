@@ -37,6 +37,16 @@ function cleanState(v: unknown): string | null {
   return s;
 }
 
+export interface NewLine {
+  product_id?: string;
+  description?: string;
+  quantity?: number;
+  unit_price_in_paise?: number;
+  gst_rate?: number;
+  hsn_sac_code?: string;
+  unit?: string;
+}
+
 export interface NewInvoice {
   deal_id?: string;
   contact_id?: string;
@@ -54,7 +64,11 @@ export interface NewInvoice {
   owner_id?: string;
   /** Custom field values by field code, for this kind of document (ADM-13). */
   custom?: Record<string, unknown>;
+  /** Items written in the form before the first save; they come after the ones a deal brings (CRM-39). */
+  line_items?: NewLine[];
 }
+
+const MAX_NEW_LINES = 200;
 
 @Injectable()
 export class InvoicesService {
@@ -317,6 +331,9 @@ export class InvoicesService {
     // A quote made without the date is valid for as long as the company's CRM settings say; a date given, or left empty on purpose, stays.
     const dueDate = data.invoice_type === 'quote' && data.due_date === undefined ? await this.usualValidity(client, tenantId, invoiceDate) : cleanDate(data.due_date, 'Due date');
     checkLastDay(data.invoice_type, invoiceDate, dueDate);
+    const lines = data.line_items ?? [];
+    if (!Array.isArray(lines)) throw new BadRequestException('line_items must be a list');
+    if (lines.length > MAX_NEW_LINES) throw new BadRequestException(`Add at most ${MAX_NEW_LINES} items at once`);
     const financialYear = this.getCurrentFinancialYear();
     await requireCan(this.db, { tenantId, userId }, data.invoice_type, 'add');
 
@@ -352,6 +369,10 @@ export class InvoicesService {
     ));
     const id = r.rows[0].id as string;
     if (data.deal_id) await this.fromDeal(client, tenantId, id, data, number, userId);
+    if (lines.length) {
+      for (const line of lines) await this.insertLine(client, id, line);
+      await this.recalculate(client, tenantId, id);
+    }
     return id;
   }
 
@@ -449,35 +470,35 @@ export class InvoicesService {
     return this.getInvoice(tenantId, invoiceId);
   }
 
-  /** Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). */
-  async addLineItem(
-    tenantId: string,
-    invoiceId: string,
-    data: { product_id?: string; description?: string; quantity: number; unit_price_in_paise?: number; gst_rate?: number; hsn_sac_code?: string; unit?: string }
-  ) {
+  /** Checks one item and adds it as the last line. Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). */
+  private async insertLine(client: PoolClient, invoiceId: string, data: NewLine) {
+    let product: { name: string; description: string | null; price_in_paise: number; gst_rate: string; hsn_sac_code: string | null; unit: string | null } | undefined;
+    if (data?.product_id) {
+      product = (await client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id])).rows[0];
+      if (!product) throw new BadRequestException('That product does not exist');
+    }
+    const description = (data?.description?.trim() || product?.name || '').slice(0, 255);
+    const quantity = Number(data?.quantity ?? 1);
+    const unitPrice = data?.unit_price_in_paise ?? product?.price_in_paise;
+    const gstRate = Number(data?.gst_rate ?? product?.gst_rate ?? 0);
+    if (!description) throw new BadRequestException('Describe the item');
+    if (!(quantity > 0) || quantity > 1e7) throw new BadRequestException('Quantity must be more than 0');
+    if (!Number.isInteger(unitPrice) || (unitPrice as number) < 0) throw new BadRequestException('Price must be a whole number of paise, 0 or more');
+    if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(gstRate)) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
+    await client.query(
+      `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
+                                       line_total_in_paise, hsn_sac_code, unit, position)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+               COALESCE((SELECT max(position) + 1 FROM invoice_line_items WHERE invoice_id = $1), 0))`,
+      [invoiceId, data?.product_id || null, description, quantity, unitPrice, gstRate, Math.round(quantity * (unitPrice as number)),
+       (data?.hsn_sac_code ?? product?.hsn_sac_code ?? null) || null, (data?.unit ?? product?.unit ?? null) || null]
+    );
+  }
+
+  async addLineItem(tenantId: string, invoiceId: string, data: NewLine) {
     await this.db.transaction(async (client) => {
       await this.editable(client, invoiceId);
-      let product: { name: string; description: string | null; price_in_paise: number; gst_rate: string; hsn_sac_code: string | null; unit: string | null } | undefined;
-      if (data?.product_id) {
-        product = (await client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id])).rows[0];
-        if (!product) throw new BadRequestException('That product does not exist');
-      }
-      const description = (data?.description?.trim() || product?.name || '').slice(0, 255);
-      const quantity = Number(data?.quantity ?? 1);
-      const unitPrice = data?.unit_price_in_paise ?? product?.price_in_paise;
-      const gstRate = Number(data?.gst_rate ?? product?.gst_rate ?? 0);
-      if (!description) throw new BadRequestException('Describe the item');
-      if (!(quantity > 0) || quantity > 1e7) throw new BadRequestException('Quantity must be more than 0');
-      if (!Number.isInteger(unitPrice) || (unitPrice as number) < 0) throw new BadRequestException('Price must be a whole number of paise, 0 or more');
-      if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(gstRate)) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
-      await client.query(
-        `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
-                                         line_total_in_paise, hsn_sac_code, unit, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-                 COALESCE((SELECT max(position) + 1 FROM invoice_line_items WHERE invoice_id = $1), 0))`,
-        [invoiceId, data?.product_id || null, description, quantity, unitPrice, gstRate, Math.round(quantity * (unitPrice as number)),
-         (data?.hsn_sac_code ?? product?.hsn_sac_code ?? null) || null, (data?.unit ?? product?.unit ?? null) || null]
-      );
+      await this.insertLine(client, invoiceId, data);
       await this.recalculate(client, tenantId, invoiceId);
     }, { tenantId });
     return this.getInvoice(tenantId, invoiceId);
