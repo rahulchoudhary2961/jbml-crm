@@ -597,6 +597,8 @@ export class LeadsService {
       await withCompanyWide(client, async () => {
         for (const t of ['calls', 'conversations']) await client.query(`UPDATE ${t} SET lead_id = $1 WHERE lead_id = ANY($2::uuid[])`, [keepId, others]);
         await client.query(`UPDATE form_submissions SET record_id = $1 WHERE record_type = 'lead' AND record_id = ANY($2::uuid[])`, [keepId, others]);
+        // The chat first: whoever becomes an observer of the kept lead then joins it (182, 212).
+        await client.query(`SELECT crm_merge_chats('lead', $1, $2::uuid[])`, [keepId, others]);
         await client.query(
           `INSERT INTO lead_observers (tenant_id, lead_id, user_id) SELECT DISTINCT tenant_id, $1::uuid, user_id FROM lead_observers WHERE lead_id = ANY($2::uuid[]) ON CONFLICT DO NOTHING`,
           [keepId, others]

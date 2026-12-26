@@ -1,11 +1,35 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { buildUpdate } from '../common/db-helpers.js';
+import { hasRight, requireRight, type Right } from '../common/access.js';
+import { GST_SLABS } from '../common/gst.js';
+import { UUID } from '../common/list-sql.js';
+import { SectionsService, allSections, MAX_DEPTH, MAX_SECTIONS, pathOf, withInner, type Section } from './sections.service.js';
+import { allPages, cleanFormat, exportFile, EXPORT_CAP, type Cell } from '../exports/table.js';
 
-const GST_SLABS = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+export const MAX_IMPORT = 5000;
+/** What each right lets a person do, for the sentence that says no (210). The database refuses the same things by itself. */
+const WHAT = {
+  catalog_view: 'see the product catalogue',
+  catalog_create: 'add products',
+  catalog_edit: 'edit products',
+  catalog_delete: 'delete products',
+  catalog_price: 'change the selling price of products',
+  catalog_import: 'import products',
+  catalog_export: 'export products',
+  purchase_price: 'set the purchase price',
+} satisfies Partial<Record<Right, string>>;
+/** A cell of a sheet as text. The database refuses a zero character, which a damaged file can hold. */
+const cell = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).replaceAll('\0', '').trim() : '');
+const rupeesCell = (v: unknown, what: string): number | null => {
+  const t = cell(v).replace(/^(₹|rs\.?|inr)\s*/i, '').replace(/[,\s]/g, '');
+  if (!t) return null;
+  if (!/^\d+(\.\d+)?$/.test(t)) throw new BadRequestException(`${what}: enter an amount in rupees`);
+  return Math.round(Number(t) * 100);
+};
 
 /** The catalogue columns; the purchase price only for people with the right (CRM-09). */
-const cols = (purchase: boolean) => `id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at${purchase ? ', purchase_price_in_paise' : ''}`;
+const cols = (purchase: boolean) => `id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at, section_id, (photo_file_id IS NOT NULL) AS has_photo${purchase ? ', purchase_price_in_paise' : ''}`;
 
 function cleanPurchase(v: unknown): number | null {
   if (v === undefined || v === null || v === '') return null;
@@ -35,18 +59,39 @@ function checkProduct(data: Record<string, unknown>, partial: boolean) {
 export class ProductsService {
   constructor(private db: DatabaseService) {}
 
-  async getProducts(tenantId: string, { skip = 0, take = 50 } = {}, purchase = false) {
+  /** Refuses the person behind this request when none of their roles gives the right. */
+  private need(tenantId: string, right: keyof typeof WHAT) {
+    return requireRight(this.db, { tenantId }, right, WHAT[right]);
+  }
+
+  /** Products by name. `section` is a section's id (with the ones inside it) or "none"; `q` looks in the name, SKU, HSN/SAC and description. */
+  async getProducts(tenantId: string, { skip = 0, take = 50, q, section }: { skip?: number; take?: number; q?: string; section?: string } = {}, purchase = false) {
+    await this.need(tenantId, 'catalog_view');
+    const params: unknown[] = [tenantId];
+    let where = 'tenant_id = $1 AND is_active = true';
+    const find = typeof q === 'string' ? q.replaceAll('\0', '').trim().slice(0, 200) : '';
+    if (find) {
+      params.push(`%${find.replace(/[\\%_]/g, '\\$&')}%`);
+      where += ` AND (name ILIKE $${params.length} OR sku ILIKE $${params.length} OR hsn_sac_code ILIKE $${params.length} OR description ILIKE $${params.length})`;
+    }
+    if (section === 'none') where += ' AND section_id IS NULL';
+    else if (section) {
+      if (typeof section !== 'string' || !UUID.test(section)) throw new BadRequestException('That section does not exist');
+      params.push(withInner((await this.sectionList(tenantId)) as Section[], section));
+      where += ` AND section_id = ANY($${params.length}::uuid[])`;
+    }
+    const n = params.length;
     const result = await this.db.query(
       `SELECT ${cols(purchase)}
-       FROM products WHERE tenant_id = $1 AND is_active = true
-       ORDER BY name LIMIT $2 OFFSET $3`,
-      [tenantId, take, skip],
+       FROM products WHERE ${where}
+       ORDER BY name, id LIMIT $${n + 1} OFFSET $${n + 2}`,
+      [...params, take, skip],
       { tenantId }
     );
 
     const countResult = await this.db.query(
-      `SELECT COUNT(*) as count FROM products WHERE tenant_id = $1 AND is_active = true`,
-      [tenantId],
+      `SELECT COUNT(*) as count FROM products WHERE ${where}`,
+      params,
       { tenantId }
     );
 
@@ -57,6 +102,14 @@ export class ProductsService {
       })),
       total: parseInt(countResult.rows[0].count),
     };
+  }
+
+  private sectionList(tenantId: string) {
+    return allSections({ query: (sql) => this.db.query(sql, [], { tenantId }) });
+  }
+  /** The section a product goes in: null, or one of the company's own. */
+  private sectionOf(tenantId: string, v: unknown) {
+    return SectionsService.check({ query: (sql, params) => this.db.query(sql, params, { tenantId }) }, v);
   }
 
   async createProduct(
@@ -70,15 +123,20 @@ export class ProductsService {
       price_in_paise: number;
       unit?: string;
       purchase_price_in_paise?: number | null;
+      section_id?: string | null;
     },
     purchase = false
   ) {
+    // A new product needs a price, so adding one includes setting it; changing it later is a right of its own.
+    await this.need(tenantId, 'catalog_view');
+    await this.need(tenantId, 'catalog_create');
     checkProduct(data as unknown as Record<string, unknown>, false);
     const cost = purchase ? cleanPurchase(data.purchase_price_in_paise) : null;
+    const section = await this.sectionOf(tenantId, data.section_id ?? null);
     const sku = data.sku?.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
     const result = await this.db.query(
-      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING ${cols(purchase)}`,
       [
         tenantId,
@@ -90,6 +148,7 @@ export class ProductsService {
         data.price_in_paise,
         data.unit || 'piece',
         cost,
+        section,
       ],
       { tenantId }
     );
@@ -102,6 +161,7 @@ export class ProductsService {
   }
 
   async getProduct(tenantId: string, productId: string, purchase = false) {
+    await this.need(tenantId, 'catalog_view');
     const result = await this.db.query(
       `SELECT ${cols(purchase)}
        FROM products WHERE id = $1`,
@@ -130,21 +190,35 @@ export class ProductsService {
       unit: string;
       is_active: boolean;
       purchase_price_in_paise: number | null;
+      section_id: string | null;
     }>,
     purchase = false
   ) {
     checkProduct(data as Record<string, unknown>, true);
     if (!purchase) delete data.purchase_price_in_paise;
     else if (data.purchase_price_in_paise !== undefined) data.purchase_price_in_paise = cleanPurchase(data.purchase_price_in_paise) as number;
+    if (data.section_id !== undefined) data.section_id = await this.sectionOf(tenantId, data.section_id);
     const update = buildUpdate(data, [
-      'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'is_active', ...(purchase ? ['purchase_price_in_paise'] : []),
+      'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'is_active', 'section_id', ...(purchase ? ['purchase_price_in_paise'] : []),
     ]);
     const fields = update.fields;
     const values: unknown[] = [productId, ...update.values];
 
-    if (fields.length === 0) {
-      return this.getProduct(tenantId, productId, purchase);
-    }
+    // Judged by what really changes: the form sends every field, also the ones left as they were.
+    await this.need(tenantId, 'catalog_view');
+    const cur = (await this.db.query(`SELECT * FROM products WHERE id = $1`, [productId], { tenantId })).rows[0];
+    if (!cur) return null;
+    const differs = (k: string) => {
+      const v = (data as Record<string, unknown>)[k];
+      if (v === undefined) return false;
+      if (k === 'gst_rate') return Number(v) !== Number(cur[k]);
+      return (v === '' ? null : v) !== (cur[k] === '' ? null : cur[k]);
+    };
+    if (cur.is_active && data.is_active === false) await this.need(tenantId, 'catalog_delete');
+    if (differs('price_in_paise')) await this.need(tenantId, 'catalog_price');
+    if (['name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'unit', 'section_id'].some(differs) || (!cur.is_active && data.is_active)) await this.need(tenantId, 'catalog_edit');
+    // Nothing sent, or everything as it was: there is nothing to write.
+    if (!Object.keys(data).some(differs)) return this.getProduct(tenantId, productId, purchase);
 
     const result = await this.db.query(
       `UPDATE products SET ${fields.join(', ')}, updated_at = now() WHERE id = $1
@@ -162,6 +236,7 @@ export class ProductsService {
   }
 
   async deleteProduct(tenantId: string, productId: string) {
+    await this.need(tenantId, 'catalog_delete');
     const result = await this.db.query(
       `UPDATE products SET is_active = false, updated_at = now() WHERE id = $1 RETURNING id`,
       [productId],
@@ -169,5 +244,100 @@ export class ProductsService {
     );
 
     return result.rows.length > 0;
+  }
+
+  /** The catalogue as a file, Excel or CSV, which an import reads back. The purchase price only for people with that right. */
+  async exportFile(tenantId: string, raw: Record<string, unknown>, purchase = false) {
+    const format = cleanFormat(raw?.format);
+    await this.need(tenantId, 'catalog_export');
+    const sections = (await this.sectionList(tenantId)) as Section[];
+    // The list's own search and section, so the file holds what the screen shows.
+    const { rows, total } = await allPages(2000, async (skip) => {
+      const r = await this.getProducts(tenantId, { skip, take: 2000, q: raw?.q as string, section: raw?.section as string }, purchase);
+      return { rows: r.products, total: r.total };
+    });
+    const header = ['Name', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %', 'Description', 'Section', ...(purchase ? ['Purchase price'] : [])];
+    const cells = (p: Record<string, any>): Cell[] => [p.name, p.sku, p.hsn_sac_code, p.unit, { amount: p.price_in_paise }, Number(p.gst_rate), p.description, pathOf(sections, p.section_id), ...(purchase ? [{ amount: p.purchase_price_in_paise }] : [])];
+    return { ...(await exportFile(format, 'products', 'Products', header, rows.map(cells))), rows: rows.length, matching: total, truncated: total > EXPORT_CAP };
+  }
+
+  /**
+   * Adds products from a sheet (CRM-09). Each row is checked like a product typed on the form; one that cannot go in is named with the
+   * reason and the rest go in. A row whose SKU is already in the catalogue is left out, so the same file can be brought in twice.
+   */
+  async importRows(tenantId: string, body: { rows?: unknown }, purchase = false) {
+    await this.need(tenantId, 'catalog_import');
+    await this.need(tenantId, 'catalog_view');
+    await this.need(tenantId, 'catalog_create');
+    const rows = Array.isArray(body?.rows) ? (body.rows as Record<string, unknown>[]) : [];
+    if (!rows.length) throw new BadRequestException('The file has no rows');
+    const mayEdit = await hasRight(this.db, { tenantId }, 'catalog_edit');
+    if (rows.length > MAX_IMPORT) throw new BadRequestException(`Import at most ${MAX_IMPORT.toLocaleString('en-IN')} rows at a time`);
+    return this.db.transaction(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('product_sections:' || $1))`, [tenantId]);
+      const skus = new Set((await client.query(`SELECT lower(sku) AS s FROM products WHERE is_active`)).rows.map((r) => r.s as string));
+      const errors: { row: number; message: string }[] = [];
+      const skipped: { row: number; name: string }[] = [];
+      const good: Record<string, unknown>[] = [];
+      const sections = await allSections(client);
+      const byPath = new Map(sections.map((s) => [pathOf(sections, s.id).toLowerCase(), s.id]));
+      /** "Sarees / Silk": the section with this path, made when it is new and the person may change sections. */
+      const sectionFor = async (v: string): Promise<string | null> => {
+        const names = v.split('/').map((x) => x.trim().replace(/\s+/g, ' ')).filter(Boolean);
+        if (!names.length) return null;
+        const whole = byPath.get(names.join(' / ').toLowerCase());
+        if (whole) return whole;
+        if (!mayEdit) throw new BadRequestException(`There is no section “${names.join(' / ')}”`);
+        if (names.length > MAX_DEPTH) throw new BadRequestException(`Sections can be at most ${MAX_DEPTH} deep`);
+        if (names.some((x) => x.length > 80)) throw new BadRequestException('Section names are at most 80 characters');
+        let parent: string | null = null;
+        for (let i = 1; i <= names.length; i++) {
+          const key = names.slice(0, i).join(' / ').toLowerCase();
+          let id = byPath.get(key);
+          if (!id) {
+            if (byPath.size >= MAX_SECTIONS) throw new BadRequestException(`A catalogue can have up to ${MAX_SECTIONS} sections`);
+            id = (await client.query(`INSERT INTO product_sections (tenant_id, parent_id, name) VALUES ($1, $2, $3) RETURNING id`, [tenantId, parent, names[i - 1]])).rows[0].id as string;
+            byPath.set(key, id);
+          }
+          parent = id;
+        }
+        return parent;
+      };
+      const stamp = Date.now().toString(36).toUpperCase();
+      for (const [i, r] of rows.entries()) {
+        const row = i + 2;
+        try {
+          const cost = cell(r?.purchase_price);
+          if (cost && !purchase) throw new BadRequestException('You do not have permission to set the purchase price. Leave that column out');
+          const gst = cell(r?.gst).replace('%', '').trim();
+          const p = {
+            name: cell(r?.name).slice(0, 255), description: cell(r?.description) || null, sku: cell(r?.sku), unit: cell(r?.unit).slice(0, 20) || 'piece',
+            hsn_sac_code: cell(r?.hsn) || null, gst_rate: gst === '' ? 0 : Number(gst), price_in_paise: rupeesCell(r?.price, 'Price'), purchase_price_in_paise: rupeesCell(cost, 'Purchase price'),
+          };
+          if (p.price_in_paise === null) throw new BadRequestException('Price is empty');
+          if (p.sku.length > 50) throw new BadRequestException('SKU can have at most 50 characters');
+          checkProduct(p, false);
+          if (p.sku && skus.has(p.sku.toLowerCase())) {
+            skipped.push({ row, name: p.name });
+            continue;
+          }
+          const section_id = await sectionFor(cell(r?.section));
+          if (p.sku) skus.add(p.sku.toLowerCase());
+          good.push({ ...p, section_id, sku: p.sku || `SKU-${stamp}-${row}` });
+        } catch (err) {
+          if (!(err instanceof BadRequestException)) throw err;
+          errors.push({ row, message: err.message });
+        }
+      }
+      if (good.length) {
+        await client.query(
+          `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id)
+           SELECT $1, x.name, x.description, x.sku, x.hsn_sac_code, x.gst_rate, x.price_in_paise, x.unit, x.purchase_price_in_paise, x.section_id
+             FROM jsonb_to_recordset($2::jsonb) AS x(name text, description text, sku text, hsn_sac_code text, gst_rate numeric, price_in_paise bigint, unit text, purchase_price_in_paise bigint, section_id uuid)`,
+          [tenantId, JSON.stringify(good)]
+        );
+      }
+      return { created: good.length, skipped, errors };
+    }, { tenantId });
   }
 }

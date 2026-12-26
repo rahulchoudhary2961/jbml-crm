@@ -1,6 +1,7 @@
 'use client';
 
-import { can, useAccess } from '@/lib/access';
+import { can, hasRight, useAccess } from '@/lib/access';
+import { ProductPicker } from '@/components/crm/ProductPicker';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -714,6 +715,8 @@ function DocumentFields({
 /** Edit lines and details, share, record payments, convert, cancel. */
 function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: (msg?: string, newId?: string) => void }) {
   const access = useAccess();
+  // Without this right a line is a product at its own price (CRM-09).
+  const mayPrice = hasRight(access, 'catalog_crm_price');
   const [inv, setInv] = useState<Invoice | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [stages, setStages] = useState<DocumentStage[]>([]);
@@ -725,6 +728,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
   const [states, setStates] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState<unknown>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [line, setLine] = useState({ product_id: '', description: '', quantity: '1', price: '', gst_rate: '18' });
   const [pay, setPay] = useState<{ amount: string; method: string; ref: string; date: string } | null>(null);
   const [origin] = useState(() => (typeof window === 'undefined' ? '' : window.location.origin));
@@ -956,6 +960,16 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
         </table>
       </div>
 
+      {browsing && (
+        <ProductPicker
+          onClose={() => setBrowsing(false)}
+          onPick={(p) => {
+            setProducts((all) => (all.some((x) => x.id === p.id) ? all : [...all, p as unknown as Product]));
+            setLine({ ...line, product_id: p.id, description: p.name, price: String(p.price_in_paise / 100), gst_rate: String(Number(p.gst_rate)) });
+            setBrowsing(false);
+          }}
+        />
+      )}
       {!locked && (
         <form
           className="grid grid-cols-2 items-end gap-2 rounded-md border border-line p-2 md:grid-cols-6"
@@ -972,25 +986,26 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
               const p = products.find((x) => x.id === e.target.value);
               setLine({ ...line, product_id: e.target.value, description: p?.name ?? line.description, price: p ? String(p.price_in_paise / 100) : line.price, gst_rate: p ? String(Number(p.gst_rate)) : line.gst_rate });
             }}>
-              <option value="">Type an item instead…</option>
+              <option value="">{mayPrice ? 'Type an item instead…' : 'Choose a product'}</option>
               {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {rupees(p.price_in_paise)} · {Number(p.gst_rate)}%</option>)}
             </select>
           </Labeled>
-          {!line.product_id && (
+          {products.length > 0 && <Button size="sm" onClick={() => setBrowsing(true)}>Browse sections</Button>}
+          {!line.product_id && mayPrice && (
             <Labeled label="Description" className="col-span-2">
               <input className={fieldClass} value={line.description} onChange={(e) => setLine({ ...line, description: e.target.value })} required />
             </Labeled>
           )}
           <Labeled label="Qty"><input inputMode="decimal" className={fieldClass} value={line.quantity} onChange={(e) => setLine({ ...line, quantity: e.target.value })} required /></Labeled>
-          <Labeled label="Rate (₹)"><input inputMode="decimal" className={fieldClass} value={line.price} onChange={(e) => setLine({ ...line, price: e.target.value })} required={!line.product_id} /></Labeled>
-          {!line.product_id && (
+          <Labeled label="Rate (₹)"><input inputMode="decimal" className={fieldClass} value={line.price} onChange={(e) => setLine({ ...line, price: e.target.value })} required={!line.product_id} disabled={!mayPrice} title={mayPrice ? undefined : 'Your role does not let you change the price'} /></Labeled>
+          {!line.product_id && mayPrice && (
             <Labeled label="GST %">
               <select className={fieldClass} value={line.gst_rate} onChange={(e) => setLine({ ...line, gst_rate: e.target.value })}>
                 {GST_SLABS.map((g) => <option key={g} value={g}>{g}%</option>)}
               </select>
             </Labeled>
           )}
-          <Button type="submit" size="sm">Add line</Button>
+          <Button type="submit" size="sm" disabled={!line.product_id && !mayPrice}>Add line</Button>
           {products.length === 0 && <p className="col-span-2 text-xs text-ink-500 md:col-span-6">Tip: add your products in <Link href="/catalog" className="text-primary underline">Catalog</Link> so price, GST and HSN fill in by themselves.</p>}
         </form>
       )}

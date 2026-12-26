@@ -7,7 +7,7 @@ import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelec
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { Button, Labeled, Modal, fieldClass } from '@/components/ui';
-import { can, useAccess } from '@/lib/access';
+import { can, hasRight, useAccess } from '@/lib/access';
 import { api } from '@/lib/api';
 import { customPayload, useCustomFields } from '@/lib/custom-fields';
 import { parseRupees, rupees } from '@/lib/deals';
@@ -101,6 +101,8 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
     };
   }, [start, attempt]);
 
+  // Without the right to set prices a line comes from the catalogue, at its price (CRM-09).
+  const mayPrice = hasRight(access, 'catalog_crm_price');
   const title = isQuote ? 'New quote' : 'New invoice';
   if (access && !can(access, kind, 'add'))
     return (
@@ -249,13 +251,13 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
                     patch(l.key, p ? { product_id: p.id, description: p.name, price: String(p.price_in_paise / 100), gst_rate: String(Number(p.gst_rate)) } : { product_id: '' });
                   }}
                 >
-                  <option value="">Type an item</option>
+                  <option value="">{mayPrice ? 'Type an item' : 'Choose a product'}</option>
                   {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {rupees(p.price_in_paise)}</option>)}
                 </select>
               </Labeled>
               <Labeled label="Description" className="col-span-2 md:col-span-3"><input className={fieldClass} maxLength={255} value={l.description} onChange={(e) => patch(l.key, { description: e.target.value })} /></Labeled>
               <Labeled label="Qty" className="md:col-span-1"><input inputMode="decimal" className={fieldClass} value={l.quantity} onChange={(e) => patch(l.key, { quantity: e.target.value })} /></Labeled>
-              <Labeled label="Rate (₹)" className="md:col-span-2"><input inputMode="decimal" className={fieldClass} value={l.price} onChange={(e) => patch(l.key, { price: e.target.value })} /></Labeled>
+              <Labeled label="Rate (₹)" className="md:col-span-2"><input inputMode="decimal" className={fieldClass} disabled={!mayPrice} value={l.price} onChange={(e) => patch(l.key, { price: e.target.value })} /></Labeled>
               <Labeled label="GST %" className="md:col-span-2">
                 <select className={fieldClass} value={l.gst_rate} onChange={(e) => patch(l.key, { gst_rate: e.target.value })}>
                   {[...new Set([...GST_SLABS.map(String), l.gst_rate])].map((g) => <option key={g} value={g}>{g}%</option>)}

@@ -76,7 +76,8 @@ const DEAL_SOURCE = `
   tr AS (
     SELECT a.deal_id AS rec, a.created_at AS at, a.old_value AS from_code, a.new_value AS to_code
       FROM deal_activities a JOIN recs r ON r.id = a.deal_id
-     WHERE a.activity_type = 'stage_change' AND a.new_value IS NOT NULL),
+     -- Lines of a deal that was merged into this one tell that deal's story (212).
+     WHERE a.activity_type = 'stage_change' AND a.new_value IS NOT NULL AND a.merged_from IS NULL),
   first_tr AS (SELECT DISTINCT ON (rec) rec, from_code FROM tr ORDER BY rec, at),
   ent AS (
     SELECT r.id AS rec, r.created_at AS at, COALESCE(f.from_code, r.stage_id::text) AS code
@@ -85,12 +86,12 @@ const DEAL_SOURCE = `
   fin AS (
     SELECT a.deal_id AS rec, a.created_at AS at, a.new_value AS sem
       FROM deal_activities a JOIN recs r ON r.id = a.deal_id
-     WHERE a.activity_type = 'status_change' AND a.new_value IN ('won', 'lost')
+     WHERE a.activity_type = 'status_change' AND a.new_value IN ('won', 'lost') AND a.merged_from IS NULL
     UNION ALL
     -- Deals that were closed before their history was kept: one closing at the time the status last changed.
     SELECT r.id, COALESCE(r.status_updated_at, r.created_at), r.status FROM recs r
      WHERE r.status IN ('won', 'lost')
-       AND NOT EXISTS (SELECT 1 FROM deal_activities a WHERE a.deal_id = r.id AND a.activity_type = 'status_change')),
+       AND NOT EXISTS (SELECT 1 FROM deal_activities a WHERE a.deal_id = r.id AND a.activity_type = 'status_change' AND a.merged_from IS NULL)),
   mark AS (SELECT rec, at FROM fin)`;
 
 /**

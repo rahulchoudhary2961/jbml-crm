@@ -6,9 +6,12 @@ import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { amountText, currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
 import { rupees } from '@/lib/deals';
+import type { Product } from '@/lib/products';
 import { formatMoney, type MoneyCurrency } from '@/lib/format';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState } from '@/app/(workspace)/tasks/task-ui';
+import { ProductPhoto } from './ProductPhoto';
+import { ProductPicker } from './ProductPicker';
 
 interface Line {
   id: string;
@@ -23,6 +26,7 @@ interface Line {
   line_total_in_paise: number;
   tax_in_paise: number;
   total_in_paise: number;
+  has_photo?: boolean;
 }
 interface Products {
   lines: Line[];
@@ -33,13 +37,9 @@ interface Products {
   currency?: string;
   can_edit: boolean;
   allow_free_lines: boolean;
-}
-interface CatalogueItem {
-  id: string;
-  name: string;
-  price_in_paise: number;
-  gst_rate: number;
-  unit: string | null;
+  can_see_catalog: boolean;
+  can_set_price: boolean;
+  can_discount: boolean;
 }
 const GST = [0, 5, 12, 18, 28, 40];
 const MAX_LINES = 100;
@@ -56,7 +56,6 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
   const [data, setData] = useState<Products | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [problem, setProblem] = useState('');
-  const [catalogue, setCatalogue] = useState<CatalogueItem[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, once] = useOnce();
 
@@ -83,10 +82,6 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
         setProblem(err instanceof Error ? err.message : 'Could not change the products');
       }
     });
-  const openAdd = () => {
-    setAdding(true);
-    if (!catalogue) api<{ products: CatalogueItem[] }>('/products?take=200').then((r) => setCatalogue(r.products)).catch(() => setCatalogue([]));
-  };
   const change = (line: Line, patch: Record<string, unknown>) => run(() => api<Products>(`/record-products/${kind}/${id}/lines/${line.id}`, { method: 'PUT', body: patch }));
 
   if (error) return <ErrorState error={error} what="products" onRetry={load} />;
@@ -94,11 +89,14 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
   const cur = currencyOf(currencies, data.currency);
   const show = (minor: number | null) => formatMoney(minor, cur);
   const atLimit = data.lines.length >= MAX_LINES;
+  // Without the catalogue and without lines of their own there is nothing a person could add.
+  const canAdd = data.can_edit && (data.can_see_catalog || data.allow_free_lines);
+  const photos = data.lines.some((l) => l.has_photo);
 
   return (
     <section aria-label="Products" className="flex flex-col gap-2">
       {data.lines.length === 0 ? (
-        <p className="rounded-md border border-dashed border-line p-3 text-sm text-ink-500">No products yet.{data.can_edit ? ' Add one from the catalogue or type a line.' : ''}</p>
+        <p className="rounded-md border border-dashed border-line p-3 text-sm text-ink-500">No products yet.{canAdd ? ' Add one from the catalogue or type a line.' : ''}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -117,8 +115,13 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
               {data.lines.map((l) => (
                 <tr key={l.id} className="border-t border-line-subtle">
                   <td className="py-1 pr-2">
-                    {l.name}
-                    {l.unit && <span className="text-ink-500"> · {l.unit}</span>}
+                    <span className="flex items-center gap-2">
+                      {photos && <ProductPhoto id={l.product_id ?? ''} has={l.has_photo === true} name={l.name} className="h-8 w-8" />}
+                      <span>
+                        {l.name}
+                        {l.unit && <span className="text-ink-500"> · {l.unit}</span>}
+                      </span>
+                    </span>
                   </td>
                   <td className="py-1 pr-2 text-right">
                     {data.can_edit ? (
@@ -128,14 +131,14 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
                     )}
                   </td>
                   <td className="py-1 pr-2 text-right">
-                    {data.can_edit ? (
+                    {data.can_edit && data.can_set_price ? (
                       <input aria-label={`Price of ${l.name}`} inputMode="decimal" className={cn(fieldBase, 'h-8 w-28 text-right')} key={`${l.id}-${l.unit_price_in_paise}-${cur.decimals}`} defaultValue={amountText(l.unit_price_in_paise, cur.decimals) || '0'} onBlur={(e) => { const p = e.target.value.includes('-') ? null : parseAmount(e.target.value, cur.decimals); if (p === null) return setProblem('Type a price of 0 or more'); if (p !== l.unit_price_in_paise) change(l, { unit_price_in_paise: p }); }} />
                     ) : (
                       show(l.unit_price_in_paise)
                     )}
                   </td>
                   <td className="py-1 pr-2 text-right">
-                    {data.can_edit ? (
+                    {data.can_edit && data.can_discount ? (
                       <input aria-label={`Discount on ${l.name}`} inputMode="decimal" className={cn(fieldBase, 'h-8 w-16 text-right')} defaultValue={l.discount_percent} onBlur={(e) => Number(e.target.value) !== l.discount_percent && change(l, { discount_percent: Number(e.target.value || 0) })} />
                     ) : (
                       pct(l.discount_percent)
@@ -196,9 +199,9 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
       )}
 
       {problem && <p role="alert" className="text-sm text-danger-text">{problem}</p>}
-      {data.can_edit && !adding && (
+      {canAdd && !adding && (
         <div>
-          <Button size="sm" disabled={atLimit} onClick={openAdd}>
+          <Button size="sm" disabled={atLimit} onClick={() => setAdding(true)}>
             Add a product
           </Button>
           {atLimit && <span className="ml-2 text-sm text-ink-500">A record can have at most {MAX_LINES} lines.</span>}
@@ -207,7 +210,7 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
       {adding && (
         <AddLine
           currency={cur}
-          catalogue={catalogue}
+          catalog={data.can_see_catalog}
           allowFree={data.allow_free_lines}
           busy={busy}
           onCancel={() => setAdding(false)}
@@ -224,13 +227,18 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
   );
 }
 
-function AddLine({ currency, catalogue, allowFree, busy, onCancel, onAdd }: { currency: MoneyCurrency; catalogue: CatalogueItem[] | null; allowFree: boolean; busy: boolean; onCancel: () => void; onAdd: (body: Record<string, unknown>) => void }) {
-  const [productId, setProductId] = useState('');
+function AddLine({ currency, catalog, allowFree, busy, onCancel, onAdd }: { currency: MoneyCurrency; catalog: boolean; allowFree: boolean; busy: boolean; onCancel: () => void; onAdd: (body: Record<string, unknown>) => void }) {
+  const [product, setProduct] = useState<Product | null>(null);
+  // With nothing but the catalogue to choose from, the choice opens at once.
+  const [browsing, setBrowsing] = useState(catalog && !allowFree);
+  const productId = product?.id ?? '';
   const [name, setName] = useState('');
   const [qty, setQty] = useState('1');
   const [price, setPrice] = useState('');
   const [tax, setTax] = useState('18');
   return (
+    <>
+    {browsing && <ProductPicker onClose={() => setBrowsing(false)} onPick={(p) => { setProduct(p); setBrowsing(false); }} />}
     <form
       className="flex flex-wrap items-end gap-2 rounded-md border border-line bg-surface-subtle p-2"
       onSubmit={(e) => {
@@ -238,17 +246,14 @@ function AddLine({ currency, catalogue, allowFree, busy, onCancel, onAdd }: { cu
         onAdd(productId ? { product_id: productId, quantity: Number(qty) } : { name, quantity: Number(qty), unit_price_in_paise: parseAmount(price, currency.decimals) ?? 0, tax_rate: Number(tax) });
       }}
     >
-      <label className="flex flex-col gap-1 text-sm">
-        From the catalogue
-        <select className={cn(fieldBase, 'w-56')} value={productId} onChange={(e) => setProductId(e.target.value)}>
-          <option value="">{catalogue === null ? 'Loading…' : allowFree ? 'A line not in the catalogue' : 'Choose a product'}</option>
-          {(catalogue ?? []).map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} · {rupees(p.price_in_paise)}
-            </option>
-          ))}
-        </select>
-      </label>
+      {product && (
+        <p className="flex items-center gap-2 text-base">
+          <ProductPhoto id={product.id} has={product.has_photo} name={product.name} className="h-8 w-8" />
+          <span><span className="font-medium">{product.name}</span> · {rupees(product.price_in_paise)}</span>
+          {allowFree && <Button size="sm" variant="ghost" aria-label={`Do not use ${product.name}`} onClick={() => setProduct(null)}>×</Button>}
+        </p>
+      )}
+      {catalog && <Button size="sm" onClick={() => setBrowsing(true)}>{product ? 'Choose another' : 'Choose from the catalogue'}</Button>}
       {!productId && allowFree && (
         <>
           <label className="flex flex-col gap-1 text-sm">
@@ -281,5 +286,6 @@ function AddLine({ currency, catalogue, allowFree, busy, onCancel, onAdd }: { cu
         Cancel
       </Button>
     </form>
+    </>
   );
 }

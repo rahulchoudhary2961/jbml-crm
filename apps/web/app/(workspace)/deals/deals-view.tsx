@@ -10,6 +10,7 @@ import { BoardSettings, CardFields, QuickAdd, useCardSetup } from '@/components/
 import { MoveSelect } from '@/components/crm/MoveSelect';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { ExportMenu } from '@/components/crm/ExportMenu';
+import { ImportDeals } from '@/components/crm/ImportDeals';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
@@ -537,6 +538,7 @@ export function DealsView() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <ImportDeals pipelines={pipelines} pipelineId={pipelineId} onAdded={(text) => { setNotice({ ok: true, text }); void loadBoard(); announce(); }} />
           {can(access, 'deal', 'export') && (
             <ExportMenu onExport={exportList} disabled={matching === 0} />
           )}

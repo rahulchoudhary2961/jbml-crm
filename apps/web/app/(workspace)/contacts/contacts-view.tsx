@@ -33,6 +33,9 @@ import { PersonFilter } from '@/components/crm/PersonFilter';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
 import { BulkObserversDialog, Observers } from '@/components/crm/Observers';
+import { ImportCompanies } from './import-companies';
+import { FindDuplicates } from '@/components/crm/DuplicatesDialog';
+import { MergeButton } from '@/components/crm/MergeRecords';
 import { ImportContacts } from './import-contacts';
 
 export interface Contact {
@@ -581,7 +584,8 @@ export function ContactsView() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
+          <FindDuplicates key={`dup-${tab}`} kind={tab === 'people' ? 'contact' : 'company'} onMerged={changed} />
+          {can(access, tab === 'people' ? 'contact' : 'company', 'import') && <Button onClick={() => setImportOpen(true)}>Import</Button>}
           {can(access, tab === 'people' ? 'contact' : 'company', 'export') && <ExportMenu onExport={exportList} disabled={total === 0} />}
           {can(access, 'company', 'add') && <Button onClick={() => setEditing({ type: 'company' })}>New company</Button>}
           {can(access, 'contact', 'add') && (
@@ -657,6 +661,7 @@ export function ContactsView() {
           <Button size="sm" onClick={() => { setBulk('assign'); setBulkOwner(''); }}>Hand over to…</Button>
           <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
           <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>
+          {!allMatching && <MergeButton kind={tab === 'people' ? 'contact' : 'company'} ids={pageTicked} onMerged={(m) => { setTicked(new Set()); changed(m); }} />}
           <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
           <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
@@ -711,7 +716,7 @@ export function ContactsView() {
                   {tab === 'people' ? 'New contact' : 'New company'}
                 </Button>
               )}
-              {can(access, 'contact', 'import') && <Button onClick={() => setImportOpen(true)}>Import a sheet</Button>}
+              {can(access, tab === 'people' ? 'contact' : 'company', 'import') && <Button onClick={() => setImportOpen(true)}>Import a sheet</Button>}
             </span>
           }
         >
@@ -883,9 +888,8 @@ export function ContactsView() {
           }}
         />
       )}
-      {importOpen && (
-        <ImportContacts onClose={() => setImportOpen(false)} onAdded={changed} />
-      )}
+      {importOpen && tab === 'people' && <ImportContacts onClose={() => setImportOpen(false)} onAdded={changed} />}
+      {importOpen && tab !== 'people' && <ImportCompanies onClose={() => setImportOpen(false)} onAdded={changed} />}
     </div>
   );
 }

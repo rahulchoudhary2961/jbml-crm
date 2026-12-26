@@ -107,10 +107,10 @@ function downloadBytes(filename: string, base64: string, type: string) {
 
 /**
  * Downloads the file the server makes for a list (CRM-34), as Excel or CSV: the list's filters, the person's reach, the export right.
- * `list` is a list's name, or the path of a record type's own export. Resolves with a sentence to show when records were left out or
+ * `list` is a list's name, or the path of an export of its own (a record type's, the catalogue's). Resolves with a sentence to show when records were left out or
  * the file was cut, or '' when the file is the whole answer.
  */
-export async function downloadExport(list: 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `/record-types/${string}`, qs: string, format: ExportFormat = 'csv'): Promise<string> {
+export async function downloadExport(list: 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | '/products/export' | `/record-types/${string}`, qs: string, format: ExportFormat = 'csv'): Promise<string> {
   const r = await api<ExportAnswer>(`${list.startsWith('/') ? list : `/exports/${list}`}?${qs}${qs ? '&' : ''}format=${format}`);
   if (r.xlsx) downloadBytes(r.filename, r.xlsx, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   else downloadText(r.filename, r.csv ?? '');

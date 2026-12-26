@@ -13,13 +13,14 @@ import {
   Request as NestRequest,
 } from '@nestjs/common';
 import { CompaniesService } from './companies.service.js';
+import { CompanyImportService } from './company-import.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
 
 @Controller('companies')
 @UseGuards(AuthGuard)
 export class CompaniesController {
-  constructor(private companies: CompaniesService, private recordTasks: RecordTasksService) {}
+  constructor(private companies: CompaniesService, private recordTasks: RecordTasksService, private companyImport: CompanyImportService) {}
 
   /** One filtered, sorted page of companies with the real total (CRM-34). */
   @Get('list')
@@ -56,6 +57,12 @@ export class CompaniesController {
   @Post()
   async create(@NestRequest() req: any, @Body() body: any) {
     return this.companies.createCompany(req.tenantId, body, req.userId);
+  }
+
+  /** Companies from a sheet (CRM-34). */
+  @Post('import')
+  async importRows(@NestRequest() req: any, @Body() body: any) {
+    return this.companyImport.importRows({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
   }
 
   /** Companies that look like the one being typed. `hidden`: those the person's role does not show, only as "exists, owned by". */

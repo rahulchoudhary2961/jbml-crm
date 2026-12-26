@@ -6,7 +6,7 @@ import { GST_STATES, documentTotals, gstSplit, lineAmounts } from '../common/gst
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { formatMoney } from '../common/money.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, canEditSql, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, hasRight, requireCan, requireRightIn, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE } from '../common/list-sql.js';
@@ -337,6 +337,7 @@ export class InvoicesService {
     if (lines.length > MAX_NEW_LINES) throw new BadRequestException(`Add at most ${MAX_NEW_LINES} items at once`);
     const financialYear = this.getCurrentFinancialYear();
     await requireCan(this.db, { tenantId, userId }, data.invoice_type, 'add');
+    const mayPrice = !lines.length || (await hasRight(this.db, { tenantId, userId }, 'catalog_crm_price'));
 
     if (data.deal_id && (await client.query(`SELECT 1 FROM deals WHERE id = $1`, [data.deal_id])).rows.length === 0) {
       throw new BadRequestException('That deal does not exist');
@@ -371,7 +372,7 @@ export class InvoicesService {
     const id = r.rows[0].id as string;
     if (data.deal_id) await this.fromDeal(client, tenantId, id, data, number, userId);
     if (lines.length) {
-      for (const line of lines) await this.insertLine(client, id, line);
+      for (const line of lines) await this.insertLine(client, id, line, mayPrice);
       await this.recalculate(client, tenantId, id);
     }
     return id;
@@ -471,11 +472,15 @@ export class InvoicesService {
     return this.getInvoice(tenantId, invoiceId);
   }
 
-  /** Checks one item and adds it as the last line. Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). */
-  private async insertLine(client: PoolClient, invoiceId: string, data: NewLine) {
+  /**
+   * Checks one item and adds it as the last line. Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). A price
+   * other than the catalogue's, and a line that is not in it, need the right to set prices on records (210). `copy`: automation copies a line as it is.
+   */
+  private async insertLine(client: PoolClient, invoiceId: string, data: NewLine, mayPrice: boolean, copy = false) {
     let product: { name: string; description: string | null; price_in_paise: number; gst_rate: string; hsn_sac_code: string | null; unit: string | null } | undefined;
     if (data?.product_id) {
-      product = (await client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id])).rows[0];
+      const find = () => client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id]);
+      product = (await (copy ? withCompanyWide(client, find) : find())).rows[0];
       if (!product) throw new BadRequestException('That product does not exist');
     }
     const description = (data?.description?.trim() || product?.name || '').slice(0, 255);
@@ -485,6 +490,9 @@ export class InvoicesService {
     if (!description) throw new BadRequestException('Describe the item');
     if (!(quantity > 0) || quantity > 1e7) throw new BadRequestException('Quantity must be more than 0');
     if (!Number.isInteger(unitPrice) || (unitPrice as number) < 0) throw new BadRequestException('Price must be a whole number of paise, 0 or more');
+    if (!mayPrice && (!product || Number(unitPrice) !== Number(product.price_in_paise))) {
+      throw new ForbiddenException(product ? 'Your role does not let you change the price. The line takes the price of the catalogue.' : 'Your role does not let you set prices. Choose a product from the catalogue.');
+    }
     if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(gstRate)) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
     await client.query(
       `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
@@ -496,10 +504,12 @@ export class InvoicesService {
     );
   }
 
-  async addLineItem(tenantId: string, invoiceId: string, data: NewLine) {
+  /** Only the server passes `copy`: automation copying an existing line as it is. */
+  async addLineItem(tenantId: string, invoiceId: string, data: NewLine, copy = false) {
+    const mayPrice = copy || (await hasRight(this.db, { tenantId }, 'catalog_crm_price'));
     await this.db.transaction(async (client) => {
       await this.editable(client, invoiceId);
-      await this.insertLine(client, invoiceId, data);
+      await this.insertLine(client, invoiceId, data, mayPrice, copy);
       await this.recalculate(client, tenantId, invoiceId);
     }, { tenantId });
     return this.getInvoice(tenantId, invoiceId);
@@ -515,6 +525,7 @@ export class InvoicesService {
       const g = data.gst_rate !== undefined ? Number(data.gst_rate) : Number(item.gst_rate);
       if (!(q > 0)) throw new BadRequestException('Quantity must be more than 0');
       if (!Number.isInteger(p) || p < 0) throw new BadRequestException('Price must be a whole number of paise');
+      if (p !== Number(item.unit_price_in_paise)) await requireRightIn(client, 'catalog_crm_price', 'change the price on a record');
       if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(g)) throw new BadRequestException('GST rate must be a valid slab');
       await client.query(
         `UPDATE invoice_line_items SET description = $3, quantity = $4, unit_price_in_paise = $5, gst_rate = $6, line_total_in_paise = $7, discount_in_paise = $8

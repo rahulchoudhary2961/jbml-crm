@@ -41,10 +41,21 @@ export const RIGHTS = {
   history: 'See the full change history',
   stage_totals: 'See stage totals',
   purchase_price: "See and set the products' purchase price",
+  catalog_view: 'See the product catalogue',
+  catalog_create: 'Add products',
+  catalog_edit: 'Edit products, sections and photos',
+  catalog_delete: 'Delete products',
+  catalog_price: 'Change selling prices in the catalogue',
+  catalog_import: 'Import products',
+  catalog_export: 'Export products',
+  catalog_crm_price: 'Set prices on records',
+  catalog_discount: 'Give discounts on records',
 } as const;
 export type Right = keyof typeof RIGHTS;
 /** Rights that only show something, and the right to change the same thing: whoever may change it may see it (200). */
 export const VIEW_OF: Partial<Record<Right, Right>> = { exceptions_view: 'exceptions', sales_plan_view: 'sales_plan' };
+/** The rights about products and prices (210), which the roles page shows together. */
+export const CATALOG_RIGHTS = ['catalog_view', 'catalog_create', 'catalog_edit', 'catalog_delete', 'catalog_price', 'catalog_import', 'catalog_export', 'catalog_crm_price', 'catalog_discount'] as const satisfies readonly Right[];
 
 type Who = { tenantId: string; userId?: string };
 
@@ -72,6 +83,11 @@ export async function hasRight(db: DatabaseService, who: Who, right: Right): Pro
 
 export async function requireRight(db: DatabaseService, who: Who, right: Right, what: string): Promise<void> {
   if (!(await hasRight(db, who, right))) throw new ForbiddenException(`You do not have permission to ${what}`);
+}
+
+/** requireRight inside a transaction that is already open, on its own connection. */
+export async function requireRightIn(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }, right: Right, what: string): Promise<void> {
+  if ((await client.query('SELECT crm_right($1) AS ok', [right])).rows[0].ok !== true) throw new ForbiddenException(`You do not have permission to ${what}`);
 }
 
 /** Whether the person may change the rules, triggers and workflows of a kind of record; for an item, of its record type (137). */

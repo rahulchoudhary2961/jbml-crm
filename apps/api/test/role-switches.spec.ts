@@ -118,7 +118,8 @@ describe('Role switches (ADM-05)', () => {
     for (const t of ['crm_role_permissions', 'crm_role_pipeline_permissions', 'crm_role_type_permissions', 'crm_role_stage_permissions']) await q(`DELETE FROM ${t} WHERE role_id IN ($1, $2)`, [main, second]);
     await q(`DELETE FROM crm_role_stage_permissions WHERE tenant_id = $1`, [tenant]);
     await q(`DELETE FROM crm_role_permissions WHERE tenant_id = $1 AND action IN ('move', 'automation', 'observer')`, [tenant]);
-    await q(`UPDATE crm_roles SET rights = '{}' WHERE id IN ($1, $2)`, [main, second]);
+    // The rights about prices (210) are not what these tests are about: as on every role that was there before them.
+    await q(`UPDATE crm_roles SET rights = '{"catalog_view": true, "catalog_crm_price": true, "catalog_discount": true}' WHERE id IN ($1, $2)`, [main, second]);
     for (const t of ['leads', 'deals', 'invoices', 'crm_items', 'automation_rules', 'form_layouts']) await q(`DELETE FROM ${t} WHERE tenant_id = $1`, [tenant]);
     await set(main, { permissions: everyKind(levels('all', 'all', 'all')), type_permissions: { [type.id]: levels('all', 'all', 'all'), [type2.id]: levels('all', 'all', 'all') } });
   });

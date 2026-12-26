@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
-import { requireRight } from '../common/access.js';
+import { requireRight, withCompanyWide } from '../common/access.js';
 
 type Ctx = { tenantId: string; userId?: string };
 
@@ -226,7 +226,8 @@ export class CurrenciesService {
       `SELECT u.id, u.code, u.name, u.position,
               (EXISTS (SELECT 1 FROM products p WHERE lower(p.unit) = lower(u.code))) AS in_use
          FROM crm_units u ORDER BY u.position, lower(u.name), u.id`,
-      [], ctx
+      // Whether a unit is in use is counted over the whole catalogue, also for somebody who may not see it (CRM-09).
+      [], { ...ctx, system: true }
     );
     return { units: r.rows, max: MAX_UNITS };
   }
@@ -259,7 +260,8 @@ export class CurrenciesService {
         if ((err as { code?: string }).code === '23505') throw new BadRequestException(`“${code}” is already in the list`);
         throw err;
       }
-      if (code !== cur.code) await client.query(`UPDATE products SET unit = $2 WHERE lower(unit) = lower($1)`, [cur.code, code]);
+      // Settings work: it reaches every product, whatever the person may do in the catalogue.
+      if (code !== cur.code) await withCompanyWide(client, () => client.query(`UPDATE products SET unit = $2 WHERE lower(unit) = lower($1)`, [cur.code, code]));
     }, ctx);
     return this.units(ctx);
   }

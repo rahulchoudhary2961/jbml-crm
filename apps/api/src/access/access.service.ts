@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { ACTIONS, ENTITIES, LEVELS, RIGHTS, STAGED, STAGE_ACTIONS, VIEW_OF, switchesOf, type Action, type Entity, type Level, type Staged, type Switch } from '../common/access.js';
+import { ACTIONS, CATALOG_RIGHTS, ENTITIES, LEVELS, RIGHTS, STAGED, STAGE_ACTIONS, VIEW_OF, switchesOf, type Action, type Entity, type Level, type Staged, type Switch } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -105,6 +105,7 @@ export class AccessService {
       actions: ACTIONS,
       levels: LEVELS,
       rights: RIGHTS,
+      catalog_rights: CATALOG_RIGHTS,
     };
   }
 
@@ -267,7 +268,7 @@ export class AccessService {
           }
           const stored = (await client.query(`SELECT rights FROM crm_roles WHERE id = $1`, [id])).rows[0].rights as Record<string, boolean>;
           // A right left out is off, except these, which must not change behind the back of a caller that does not name them.
-          for (const k of ['own_layout', 'automation', ...Object.keys(VIEW_OF)]) if (!(k in clean) && k in stored) clean[k] = stored[k];
+          for (const k of ['own_layout', 'automation', ...Object.keys(VIEW_OF), ...CATALOG_RIGHTS]) if (!(k in clean) && k in stored) clean[k] = stored[k];
           // The general automation right answers for every kind of record that has no answer of its own. Changing it is meant for all of them.
           if ((clean.automation === true) !== (stored.automation === true)) {
             await client.query(`DELETE FROM crm_role_permissions WHERE role_id = $1 AND action = 'automation'`, [id]);

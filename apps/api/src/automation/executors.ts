@@ -635,11 +635,11 @@ export class AutomationExecutors {
     if (entity === 'deal') return (await this.q(x).query(`SELECT id, product_id, name, quantity, unit_price_in_paise, tax_rate AS gst_rate, line_total_in_paise FROM record_products WHERE deal_id = $1 ORDER BY position`, [id])).rows;
     return (await this.q(x).query(`SELECT id, product_id, description AS name, quantity, unit_price_in_paise, gst_rate, line_total_in_paise FROM invoice_line_items WHERE invoice_id = $1 ORDER BY position`, [id])).rows;
   }
-  private async addLine(x: X, entity: AutoEntity, id: string, line: { product_id?: string | null; name?: string; quantity: number; price?: number | null; gst_rate?: number }) {
+  private async addLine(x: X, entity: AutoEntity, id: string, line: { product_id?: string | null; name?: string; quantity: number; price?: number | null; gst_rate?: number }, copy = false) {
     if (entity === 'deal') {
-      await this.products.addLine(this.ctx(x), 'deals', id, { product_id: line.product_id ?? undefined, name: line.name, quantity: line.quantity, ...(line.price != null ? { unit_price_in_paise: line.price } : {}), ...(line.gst_rate != null ? { tax_rate: line.gst_rate } : {}) });
+      await this.products.addLine(this.ctx(x), 'deals', id, { product_id: line.product_id ?? undefined, name: line.name, quantity: line.quantity, ...(line.price != null ? { unit_price_in_paise: line.price } : {}), ...(line.gst_rate != null ? { tax_rate: line.gst_rate } : {}) }, copy);
     } else {
-      await this.invoices.addLineItem(x.tenantId, id, { product_id: line.product_id ?? undefined, description: line.name, quantity: line.quantity, ...(line.price != null ? { unit_price_in_paise: line.price } : {}), ...(line.gst_rate != null ? { gst_rate: line.gst_rate } : {}) });
+      await this.invoices.addLineItem(x.tenantId, id, { product_id: line.product_id ?? undefined, description: line.name, quantity: line.quantity, ...(line.price != null ? { unit_price_in_paise: line.price } : {}), ...(line.gst_rate != null ? { gst_rate: line.gst_rate } : {}) }, copy);
     }
   }
 
@@ -678,7 +678,7 @@ export class AutomationExecutors {
     }
     if (target!.id === x.recordId) fail('Copy the items to another record');
     if (x.test) return { message: `Would ${x.s.mode === 'move' ? 'move' : 'copy'} ${from.length} product items` };
-    for (const l of from) await this.addLine(x, target!.entity, target!.id, { product_id: l.product_id, name: l.name, quantity: Number(l.quantity), price: Number(l.unit_price_in_paise), gst_rate: Number(l.gst_rate) });
+    for (const l of from) await this.addLine(x, target!.entity, target!.id, { product_id: l.product_id, name: l.name, quantity: Number(l.quantity), price: Number(l.unit_price_in_paise), gst_rate: Number(l.gst_rate) }, true);
     if (x.s.mode === 'move') await this.removeLines(x, from.map((l) => l.id));
     return { message: `${x.s.mode === 'move' ? 'Moved' : 'Copied'} ${from.length} product items`, result: { record_id: target!.id } };
   }
