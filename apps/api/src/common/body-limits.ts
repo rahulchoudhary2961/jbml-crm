@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
-const IMPORTS = /^\/(leads|contacts|companies|deals|products|record-types\/[0-9a-f-]{36})\/import\/?(\?|$)/;
+const IMPORTS = /^\/(leads|contacts|companies|deals|products|invoices|record-types\/[0-9a-f-]{36})\/import\/?(\?|$)/;
 const isJson = (req: IncomingMessage) => /^application\/json\b/i.test(req.headers['content-type'] ?? '');
 
 /**

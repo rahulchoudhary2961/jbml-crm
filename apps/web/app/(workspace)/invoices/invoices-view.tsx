@@ -27,6 +27,7 @@ import { InvoiceBoard, InvoiceDeadlines, confirmCancelStage } from './invoice-vi
 import { activePeople, personById, type Person } from '@/lib/tasks';
 import { RecordTimeline } from '@/components/crm/RecordTimeline';
 import { createCarried, loadCarried } from '@/components/crm/CarriedFields';
+import { ImportDocuments } from '@/components/crm/ImportDocuments';
 import { RestartProgress, RestartRules } from '@/components/crm/RestartRules';
 import { BulkObserversDialog, Observers } from '@/components/crm/Observers';
 import { DocumentsPanel } from '@/components/crm/DocumentsPanel';
@@ -408,6 +409,7 @@ export function InvoicesView() {
         </div>
         <div className="flex flex-wrap gap-2">
           {can(access, tab === 'quote' ? 'quote' : 'invoice', 'export') && <ExportMenu onExport={exportList} disabled={total === 0} />}
+          <ImportDocuments key={`import-${tab}`} kind={tab} onAdded={(text) => { setNotice({ ok: true, text }); void reload(); }} />
           {can(access, 'quote', 'add') && <Button onClick={() => setDraft({ kind: 'quote' })}>New quote</Button>}
           {can(access, 'invoice', 'add') && <Button variant="primary" onClick={() => setDraft({ kind: 'invoice' })}>New invoice</Button>}
         </div>
@@ -889,6 +891,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
           </div>
         )}
         {!isQuote && inv.status !== 'paid' && <StatusChip tone={inv.payment_status === 'paid' ? 'success' : inv.payment_status === 'partial' ? 'warning' : 'neutral'}>{inv.payment_status === 'paid' ? 'Paid' : inv.payment_status === 'partial' ? 'Part paid' : 'Unpaid'}</StatusChip>}
+        {inv.import_number && <span className="text-sm text-ink-500">Imported as {inv.import_number}</span>}
         {inv.deal_id && <Link href={`/deals/${inv.deal_id}`} className="text-sm text-primary hover:underline">Deal: {inv.deal_name}</Link>}
       </div>
 

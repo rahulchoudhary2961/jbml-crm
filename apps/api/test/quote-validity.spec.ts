@@ -54,7 +54,7 @@ describe('How long a new quote is valid', () => {
     stage = (await q(`INSERT INTO pipeline_stages (pipeline_id, name, position, win_probability, required_fields) VALUES ($1, 'New', 1, 10, '[]') RETURNING id`, [pipeline]))[0].id;
     db = new DatabaseService();
     await db.onModuleInit();
-    http = new InvoicesController(new InvoicesService(db, new CustomFieldsService(db)));
+    http = new InvoicesController(new InvoicesService(db, new CustomFieldsService(db)), undefined as never);
     settings = new CrmSettingsController(db);
   });
   beforeEach(() => setDays(null).then(() => undefined));

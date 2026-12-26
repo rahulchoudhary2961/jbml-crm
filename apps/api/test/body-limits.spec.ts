@@ -12,7 +12,7 @@ class Echo {
 }
 Body()(Echo.prototype, 'size', 0);
 Reflect.defineMetadata('design:paramtypes', [Object], Echo.prototype, 'size');
-Post(['leads/import', 'deals/import', 'companies/import', 'products/import', 'record-types/:id/import', 'deals'])(Echo.prototype, 'size', Object.getOwnPropertyDescriptor(Echo.prototype, 'size')!);
+Post(['leads/import', 'deals/import', 'companies/import', 'products/import', 'invoices/import', 'record-types/:id/import', 'deals'])(Echo.prototype, 'size', Object.getOwnPropertyDescriptor(Echo.prototype, 'size')!);
 Controller()(Echo);
 class Root {}
 Module({ controllers: [Echo] })(Root);
@@ -33,7 +33,7 @@ describe('Request size limits', () => {
 
   it('takes 5,000 rows on the import addresses', async () => {
     expect(await post('/leads/import', 5000)).toEqual([201, 5000]);
-    for (const list of ['deals', 'companies', 'products']) expect(await post(`/${list}/import`, 5000)).toEqual([201, 5000]);
+    for (const list of ['deals', 'companies', 'products', 'invoices']) expect(await post(`/${list}/import`, 5000)).toEqual([201, 5000]);
     expect(await post('/record-types/3f2b8c1e-0000-4000-8000-000000000000/import', 5000)).toEqual([201, 5000]);
   });
   it('reads the body of every other address, up to the usual size', async () => {

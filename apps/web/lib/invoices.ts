@@ -67,6 +67,8 @@ export interface DocumentStage {
 /** The kind of stage a document is in, as the tone of its chip when the company has not chosen a colour. */
 export const SEMANTIC_TONE: Record<'open' | 'won' | 'lost', 'info' | 'success' | 'danger'> = { open: 'info', won: 'success', lost: 'danger' };
 export interface Invoice extends InvoiceSummary {
+  /** The number it had in the file it was imported from (CRM-34). */
+  import_number?: string | null;
   place_of_supply: string | null;
   place_of_supply_name: string | null;
   cgst_amount_in_paise: number;

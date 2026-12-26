@@ -108,7 +108,7 @@ describe('Quote and invoice status rules', () => {
     );
     db = new DatabaseService();
     await db.onModuleInit();
-    http = new InvoicesController(new InvoicesService(db, new CustomFieldsService(db)));
+    http = new InvoicesController(new InvoicesService(db, new CustomFieldsService(db)), undefined as never);
   });
 
   afterAll(async () => {

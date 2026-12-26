@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, NotFoundException, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { InvoicesService } from './invoices.service.js';
+import { DocumentImportService } from './document-import.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { found } from '../common/db-helpers.js';
 
@@ -7,7 +8,7 @@ import { found } from '../common/db-helpers.js';
 @Controller('invoices')
 @UseGuards(AuthGuard)
 export class InvoicesController {
-  constructor(private invoices: InvoicesService) {}
+  constructor(private invoices: InvoicesService, private importer: DocumentImportService) {}
 
   /** One filtered, sorted page of quotes or invoices with the real total and the money figures (CRM-34). */
   @Get('list')
@@ -28,6 +29,12 @@ export class InvoicesController {
   async deadlines(@NestRequest() req: any, @Query() query: Record<string, string>) {
     const { take, ...filters } = query;
     return this.invoices.deadlines({ tenantId: req.tenantId, userId: req.userId }, filters, take ? parseInt(take) || 25 : 25);
+  }
+
+  /** Quotes or invoices from a sheet (CRM-34, CRM-39). `kind` says which. */
+  @Post('import')
+  async importRows(@NestRequest() req: any, @Body() body: any) {
+    return this.importer.importRows({ tenantId: req.tenantId, userId: req.userId }, body ?? {});
   }
 
   /** Hand over many, or delete quotes (CRM-34). */

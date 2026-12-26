@@ -326,7 +326,7 @@ export class InvoicesService {
   }
 
   /** Creates a numbered quote or invoice inside the caller's transaction and returns its id. */
-  private async insertInvoice(client: PoolClient, tenantId: string, data: NewInvoice, userId?: string): Promise<string> {
+  async insertInvoice(client: PoolClient, tenantId: string, data: NewInvoice, userId?: string): Promise<string> {
     if (!['quote', 'invoice'].includes(data?.invoice_type)) throw new BadRequestException('invoice_type must be quote or invoice');
     const invoiceDate = cleanDate(data.invoice_date, 'Invoice date') ?? this.todayInIST();
     // A quote made without the date is valid for as long as the company's CRM settings say; a date given, or left empty on purpose, stays.
