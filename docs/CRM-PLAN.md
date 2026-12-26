@@ -298,6 +298,15 @@ CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved view
 - **After sending:** a message, a redirect (http or https only) or a cleared form. English and Hindi built-in texts, light or dark theme, a fixed accent palette, optional "Powered by", and an embed script.
 - Old four-field forms keep working. Not yet: callback (telephony) and Facebook lead ads, which wait on providers.
 
+**Added 26 Dec 2026** (migration 204):
+
+- **Two more things a form makes:** only the client (contact, company or both), or an item of one of our own record types: always a new item, linked to its client. When that type is deleted, the form closes until another is chosen.
+- **"Use the client’s active deal"** next to replace and merge: the open deal made last takes the answers. Merge fills its empty fields, replace sets them.
+- **Personal links:** made from the ⋯ menu of a deal, valid for 14 days. The page gets only the first name, surname and company name, and only where the form uses them. Answers are saved on that deal: only its empty fields, unless the form says replace. Only a fingerprint of the secret is stored. Sending the link by an automation rule waits on the email and message providers.
+- **Google Analytics:** a measurement ID only (G-…), never a script. If the form asks for consent, it loads after the box is ticked.
+- **Kept as before, unlike the Bitrix24 page:** one matching phone or email is enough to count as a duplicate (Bitrix24 needs two of three); merge and replace do not add a second phone or email next to the first. There is no middle name field.
+- **Not built:** custom fonts, background pictures, and colours for single elements.
+
 ### CRM-38: what is built
 - **CRM mode** (migration 054; Settings → CRM settings → "How you work with new enquiries"; needs the CRM settings right). *With leads* (classic, the default): unchanged. *Without leads* (simple): the Leads page leaves the sidebar, new leads cannot be added (the lead form, import and the API refuse, with a plain message), and every enquiry becomes a deal with a contact. Switching changes nothing stored: leads already there stay, shown on the Leads page (by its address) with a banner and no "New lead" or import, and everything returns when the company switches back.
 - **The web form without leads:** a known client (matched by phone or email) keeps their contact; a stranger gets a new contact (name split into first and last name, phone and email stored as the lists' primary entries). The deal is "Enquiry from <name>" in the default pipeline's first stage, linked to the contact and company, with a timeline that starts with where it came from, plus an incoming "New enquiry" activity. Repeat sales still apply: a known client gets a new deal (labelled repeat enquiry or repeat deal), or, if the company chose to add enquiries to what is open, the enquiry goes on their open deal. The assignment rules give the new deal an owner (`assignDeal`), the timeline names the rule, and the waiting enquiry goes to the owner. A company with no pipeline yet still gets a lead, so no enquiry is lost.
@@ -327,15 +336,6 @@ CRM-34 is complete: server-side lists, sort, timelines, bulk actions, saved view
 - **Sales plan:** a target per person and month (₹ and optionally a deal count), set with the sales plan right, shown against deals won by month in IST with a percentage. People without the right see only their own line.
 - **Scheduled email:** choose a report, a period, recipients, a weekday and a time in IST. A once-a-minute sweep sends each due slot once (`UNIQUE (schedule_id, slot)`), with the numbers the schedule's owner can see, up to 6 hours late and never for a slot before the schedule existed. Sending goes through a `ReportMailer` interface; until a provider is chosen the default mailer writes each message to a per-company outbox table, shown on the screen. 20 schedules per company (402 beyond). A failed send is recorded and "Send now" retries.
 - Not done: open records appear only in the classic funnel. Leads that were won or lost with no move before are counted in the conversion funnel and shown as "added directly". CRM-18, the custom report builder, is untouched.
-
-**Added 26 Dec 2026** (migration 204):
-
-- **Two more things a form makes:** only the client (contact, company or both), or an item of one of our own record types: always a new item, linked to its client. When that type is deleted, the form closes until another is chosen.
-- **"Use the client’s active deal"** next to replace and merge: the open deal made last takes the answers. Merge fills its empty fields, replace sets them.
-- **Personal links:** made from the ⋯ menu of a deal, valid for 14 days. The page gets only the first name, surname and company name, and only where the form uses them. Answers are saved on that deal: only its empty fields, unless the form says replace. Only a fingerprint of the secret is stored. Sending the link by an automation rule waits on the email and message providers.
-- **Google Analytics:** a measurement ID only (G-…), never a script. If the form asks for consent, it loads after the box is ticked.
-- **Kept as before, unlike the Bitrix24 page:** one matching phone or email is enough to count as a duplicate (Bitrix24 needs two of three); merge and replace do not add a second phone or email next to the first. There is no middle name field.
-- **Not built:** custom fonts, background pictures, and colours for single elements.
 
 ### CRM-35: what is built
 - **Exceptions list** (migration 051, Settings → Exceptions). Phone numbers and emails, one per line with an optional "| comment", added in any format (98765 43210, +91 98765-43210 and 09876543210 are one number; emails ignore case). Lines that are neither a valid Indian mobile number nor an email come back with the reason and do not stop the rest; ones already listed are counted, not added twice. The list is searchable, comments can be edited in place, entries are removed one by one or in bulk, and it is paged. Changing it needs the "manage exclusions and exceptions" right (Administrators and the owner have it; any role can be given it, and it applies at once).
