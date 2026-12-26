@@ -22,11 +22,17 @@ export interface RecurringDeal {
   owner_id: string | null;
   source_deal_id: string | null;
   every: number;
-  unit: 'days' | 'weeks' | 'months';
+  unit: 'days' | 'weeks' | 'months' | 'years';
   start_date: string;
   end_kind: 'never' | 'after' | 'on';
   max_runs: number | null;
   end_date: string | null;
+  /** The new deal starts this many days after it is made. */
+  wait_days: number;
+  /** How many days it is open for: sets its expected close date. */
+  duration_days: number | null;
+  extra_contacts?: { id: string; name: string }[];
+  made_by_hand?: number;
   status: 'active' | 'paused' | 'ended';
   last_error: string | null;
   runs_done: number;
@@ -34,12 +40,18 @@ export interface RecurringDeal {
   next_run: string | null;
 }
 
-const WORD = { days: ['day', 'days'], weeks: ['week', 'weeks'], months: ['month', 'months'] } as const;
+const WORD = { days: ['day', 'days'], weeks: ['week', 'weeks'], months: ['month', 'months'], years: ['year', 'years'] } as const;
 
 /** "Every month", "Every 2 weeks". */
 export function everyText(every: number, unit: RecurringDeal['unit']): string {
   return every === 1 ? `Every ${WORD[unit][0]}` : `Every ${every} ${WORD[unit][1]}`;
 }
+
+/** A schedule that makes one deal and ends. */
+export const runsOnce = (t: Pick<RecurringDeal, 'end_kind' | 'max_runs'>) => t.end_kind === 'after' && t.max_runs === 1;
+/** "Starts 2 days after it is made · open for 7 days", or nothing when neither is set. */
+export const timingText = (t: Pick<RecurringDeal, 'wait_days' | 'duration_days'>): string =>
+  [t.wait_days > 0 && `Starts ${plural(t.wait_days, 'day')} after it is made`, t.duration_days && `open for ${plural(t.duration_days, 'day')}`].filter(Boolean).join(' · ');
 
 /** What every new deal gets, in words: "₹1,67,880 and 3 products". */
 export function carriesText(currencies: CurrencyList | null, c: Pick<RecurringDeal, 'value' | 'currency' | 'products_count'>): string {

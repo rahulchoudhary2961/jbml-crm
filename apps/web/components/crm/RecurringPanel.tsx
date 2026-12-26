@@ -7,8 +7,9 @@ import { RecurringDialog, TakeAgain } from '@/components/crm/RecurringDialog';
 import { api } from '@/lib/api';
 import { useCurrencies } from '@/lib/currencies';
 import { formatDay } from '@/lib/deals';
-import { carriesText, everyText, type RecurringDeal } from '@/lib/recurring';
+import { carriesText, everyText, runsOnce, timingText, type RecurringDeal } from '@/lib/recurring';
 import type { Person } from '@/lib/tasks';
+import { useOnce } from '@/lib/use-once';
 
 interface ForDeal {
   template: RecurringDeal | null;
@@ -27,6 +28,7 @@ export function RecurringPanel({ dealId, people, canChange, refreshKey, onChange
   const [failed, setFailed] = useState('');
   const [dialog, setDialog] = useState(false);
   const [notice, setNotice] = useState('');
+  const [busy, once] = useOnce();
 
   const load = useCallback(async () => {
     try {
@@ -77,8 +79,8 @@ export function RecurringPanel({ dealId, people, canChange, refreshKey, onChange
       {t ? (
         <>
           <p className="text-base">
-            {everyText(t.every, t.unit)} from {formatDay(t.start_date)}
-            {t.end_kind === 'after' ? `, ${t.max_runs} deals in all` : t.end_kind === 'on' ? `, until ${formatDay(t.end_date)}` : ''}
+            {runsOnce(t) ? `Once, on ${formatDay(t.start_date)}` : `${everyText(t.every, t.unit)} from ${formatDay(t.start_date)}`}
+            {runsOnce(t) ? '' : t.end_kind === 'after' ? `, ${t.max_runs} deals in all` : t.end_kind === 'on' ? `, until ${formatDay(t.end_date)}` : ''}
           </p>
           <p className="flex flex-wrap items-center gap-2 text-sm text-ink-500">
             {t.status === 'paused' && <StatusChip tone="neutral">Paused</StatusChip>}
@@ -88,6 +90,7 @@ export function RecurringPanel({ dealId, people, canChange, refreshKey, onChange
             <span>· {t.runs_done} made</span>
           </p>
           <p className="text-sm text-ink-500">Each new deal gets <span className="font-medium text-ink">{carriesText(currencies, t)}</span>.</p>
+          {timingText(t) && <p className="text-sm text-ink-500">{timingText(t)}.</p>}
           {t.last_error && <p role="alert" className="text-sm text-danger-text">{t.last_error}</p>}
           <TakeAgain
             template={t}
@@ -101,6 +104,7 @@ export function RecurringPanel({ dealId, people, canChange, refreshKey, onChange
           />
           {canChange && (
             <div className="flex flex-wrap gap-2">
+              <Button size="sm" loading={busy} onClick={() => void once(async () => { await act(`/recurring-deals/${t.id}/deal`, 'POST', 'Deal created. The schedule goes on as before.'); })}>Create deal now</Button>
               <Button size="sm" onClick={() => setDialog(true)}>Change</Button>
               {t.status === 'paused' ? (
                 <Button size="sm" onClick={() => void act(`/recurring-deals/${t.id}/resume`, 'POST', 'Schedule resumed.')}>Resume</Button>

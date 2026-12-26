@@ -7,6 +7,9 @@ import { Button, Labeled, StatusChip, fieldBase, fieldClass, confirmAction } fro
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { waNumber } from '@/lib/csv';
+import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
+import { ContactList, contactsOfCompany, joinContacts } from '@/components/crm/ContactList';
+import type { ContactChoice } from '@/components/crm/ContactSelect';
 import { StageDot, stageTone } from '@/components/crm/StageColor';
 import { finalStages, formatDay, stageNameOf, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
@@ -26,7 +29,6 @@ import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { useCustomFields } from '@/lib/custom-fields';
 import { ErrorState, NewTaskDialog } from '../../tasks/task-ui';
-import type { Contact } from '../../contacts/contacts-view';
 
 interface Timeline {
   deal: Deal;
@@ -45,6 +47,8 @@ const LOG_TYPES = [
   ['whatsapp', 'WhatsApp'],
 ] as const;
 
+const idsOf = (list: ContactChoice[]) => list.map((c) => c.id).join();
+
 /** Deal page (CRM-07): details, stage, won/lost, and one timeline, newest first. */
 export function DealPage({ id }: { id: string }) {
   const router = useRouter();
@@ -53,8 +57,8 @@ export function DealPage({ id }: { id: string }) {
   const [data, setData] = useState<Timeline | null>(null);
   const [pipeline, setPipeline] = useState<(Pipeline & { stages: Stage[] }) | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
+  const [contacts, setContacts] = useState<ContactChoice[]>([]);
+  const [company, setCompany] = useState<CompanyChoice | null>(null);
   const [me, setMe] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
@@ -70,7 +74,7 @@ export function DealPage({ id }: { id: string }) {
   const logging = useRef(false);
 
   // What the form was filled with last. What the person typed since then stays when something else on the page reloads the deal.
-  const filled = useRef<{ form: Record<string, string>; custom: Record<string, unknown> }>({ form: {}, custom: {} });
+  const filled = useRef<{ form: Record<string, string>; custom: Record<string, unknown>; contacts: ContactChoice[]; company: CompanyChoice | null }>({ form: {}, custom: {}, contacts: [], company: null });
   /** `saved`: the form itself was saved, so it shows what the server kept. */
   const load = useCallback(async (saved = false) => {
     try {
@@ -84,15 +88,21 @@ export function DealPage({ id }: { id: string }) {
         currency: t.deal.currency ?? 'INR',
         expected_close_date: t.deal.expected_close_date ?? '',
         owner_id: t.deal.owner_id ?? '',
-        contact_id: t.deal.contact_id ?? '',
-        company_id: t.deal.company_id ?? '',
+        start_date: t.deal.start_date ?? '',
         source: t.deal.source ?? '',
         deal_type: t.deal.deal_type ?? '',
         win_probability: String(t.deal.win_probability ?? 0),
         description: t.deal.description ?? '',
       };
       const custom = (t.deal.custom ?? {}) as Record<string, unknown>;
-      filled.current = { form, custom };
+      const contacts = [
+        ...(t.deal.contact_id ? [{ id: t.deal.contact_id, name: t.deal.contact_name ?? 'A contact you cannot see' }] : []),
+        ...(t.deal.extra_contacts ?? []).map((c) => ({ id: c.id, name: c.name })),
+      ];
+      const company = t.deal.company_id ? { id: t.deal.company_id, name: t.deal.company_name ?? 'A company you cannot see' } : null;
+      filled.current = { form, custom, contacts, company };
+      setContacts((now) => (saved || idsOf(now) === idsOf(was.contacts) ? contacts : now));
+      setCompany((now) => (saved || now?.id === was.company?.id ? company : now));
       setForm((now) => (saved ? form : Object.fromEntries(Object.entries(form).map(([k, v]) => [k, k in was.form && now[k] !== was.form[k] ? now[k] : v]))));
       setCustom((now) => (saved ? custom : { ...custom, ...Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(was.custom[k]))) }));
       setPipeline(await api<Pipeline & { stages: Stage[] }>(`/deals/pipelines/${t.deal.pipeline_id}`));
@@ -104,8 +114,6 @@ export function DealPage({ id }: { id: string }) {
 
   const loadChoices = useCallback(() => {
     api<{ people: Person[]; me: string }>('/people').then((d) => { setPeople(d.people); setMe(d.me); }).catch(() => {});
-    api<{ contacts: Contact[] }>('/contacts').then((d) => setContacts(d.contacts)).catch(() => {});
-    api<{ companies: { id: string; name: string }[] }>('/companies').then((d) => setCompanies(d.companies)).catch(() => {});
   }, []);
   useEffect(() => {
     // Loading data from the API when the page opens is what this effect is for.
@@ -124,6 +132,12 @@ export function DealPage({ id }: { id: string }) {
       setNotice(err instanceof Error ? err.message : 'Could not save');
     }
     await load(saved);
+  };
+
+  /** Choosing a company brings its contacts along (CRM-06); any of them can be taken off before saving. */
+  const addPeople = async (companyId: string) => {
+    const at = await contactsOfCompany(companyId).catch(() => []);
+    if (at.length) setContacts((now) => joinContacts(now, at));
   };
 
   const cust = useCustomFieldNodes('deal', custom, setCustom, data?.deal.stage_id);
@@ -165,6 +179,8 @@ export function DealPage({ id }: { id: string }) {
         : a.activity_type === 'owner_change' ? `gave the deal to ${name(a.new_value)}`
         : a.activity_type === 'close_date_change' ? `changed the close date to ${formatDay(a.new_value)}`
         : a.activity_type === 'probability_change' ? `set the win probability to ${a.new_value}%`
+        : a.activity_type === 'start_date_change' ? `changed the start date to ${a.new_value ? formatDay(a.new_value) : 'none'}`
+        : a.activity_type === 'contacts_change' ? 'changed the other contacts'
         : a.activity_type === 'contact_change' ? 'changed the contact'
         : a.activity_type === 'company_change' ? 'changed the company'
         : a.activity_type === 'renamed' ? `renamed the deal to “${a.new_value}”`
@@ -369,8 +385,10 @@ export function DealPage({ id }: { id: string }) {
                   ...(currencyChanged && sameAmount ? {} : { value }),
                   expected_close_date: form.expected_close_date || null,
                   owner_id: form.owner_id || null,
-                  contact_id: form.contact_id || null,
-                  company_id: form.company_id || null,
+                  start_date: form.start_date || null,
+                  // Only what was changed: a new main contact at another company moves the deal there, unless a company was chosen too.
+                  ...(idsOf(contacts) !== idsOf(filled.current.contacts) ? { contact_ids: contacts.map((c) => c.id) } : {}),
+                  ...(company?.id !== filled.current.company?.id ? { company_id: company?.id ?? null } : {}),
                   source: form.source,
                   deal_type: form.deal_type,
                   custom,
@@ -407,35 +425,22 @@ export function DealPage({ id }: { id: string }) {
                   ),
                 },
                 win_probability: { node: <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={form.win_probability} onChange={set('win_probability')} /></Labeled> },
+                start_date: { node: <Labeled label="Start date"><input type="date" className={fieldClass} value={form.start_date} onChange={set('start_date')} /></Labeled> },
                 expected_close_date: { node: <Labeled label="Expected close date"><input type="date" className={fieldClass} value={form.expected_close_date} onChange={set('expected_close_date')} /></Labeled> },
                 contact_id: {
                   node: (
-                    <Labeled label="Contact">
-                      <select
-                        className={fieldClass}
-                        value={form.contact_id}
-                        onChange={(e) => {
-                          // A deal is with the contact's company unless you pick another.
-                          const c = contacts.find((x) => x.id === e.target.value);
-                          setForm({ ...form, contact_id: e.target.value, company_id: c?.company_id ?? form.company_id });
-                        }}
-                      >
-                        <option value="">None</option>
-                        {contacts.map((c) => (
-                          <option key={c.id} value={c.id}>{[c.first_name, c.last_name].filter(Boolean).join(' ')}{c.company_name ? ` · ${c.company_name}` : ''}</option>
-                        ))}
-                      </select>
-                    </Labeled>
+                    <div role="group" aria-label="Contacts" className="flex flex-col gap-1">
+                      <span className="text-sm font-medium text-ink-700">Contacts</span>
+                      <ContactList links value={contacts} onChange={setContacts} />
+                    </div>
                   ),
                 },
                 company_id: {
                   node: (
-                    <Labeled label="Company">
-                      <select className={fieldClass} value={form.company_id} onChange={set('company_id')}>
-                        <option value="">None</option>
-                        {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
-                    </Labeled>
+                    <div role="group" aria-label="Company" className="flex flex-col gap-1">
+                      <span className="text-sm font-medium text-ink-700">Company</span>
+                      <CompanySelect value={company} onChange={(v) => { setCompany(v); if (v) void addPeople(v.id); }} />
+                    </div>
                   ),
                 },
                 source: { node: <Labeled label="Source"><ListSelect list="source" value={form.source} onChange={(v) => setForm({ ...form, source: v })} empty="Not set" className="w-full" /></Labeled> },
@@ -461,6 +466,12 @@ export function DealPage({ id }: { id: string }) {
               {deal.contact_id && deal.contact_name && (
                 <Link className="font-medium hover:underline" href={`/contacts?open=${deal.contact_id}`}>{deal.contact_name}</Link>
               )}
+              {(deal.extra_contacts ?? []).map((c) => (
+                <p key={c.id} className="text-base">
+                  <Link className="hover:underline" href={`/contacts?open=${c.id}`}>{c.name}</Link>
+                  {(c.phone || c.email) && <span className="text-sm text-ink-500"> · {c.phone ?? c.email}</span>}
+                </p>
+              ))}
               {deal.company_id && deal.company_name && (
                 <Link className="text-sm text-ink-500 hover:underline" href={`/contacts?company=${deal.company_id}`}>
                   {deal.company_name}{deal.company_gstin ? ` · ${deal.company_gstin}` : ''}

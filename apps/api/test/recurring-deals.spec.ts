@@ -203,7 +203,7 @@ describe('Recurring deals', () => {
     expect(rows.map((r) => r.run_date)).toEqual(['2030-12-01', '2030-12-08']);
     expect(rows[1]).toMatchObject({ name: 'Renamed retainer', value: 2000000, owner_id: raj });
     await expect(as(ann, () => rec.update(ctx(ann), t.id, { every: 0 }))).rejects.toThrow(/1 to 365/);
-    await expect(as(ann, () => rec.update(ctx(ann), t.id, { unit: 'years' }))).rejects.toThrow(/days, weeks or months/);
+    await expect(as(ann, () => rec.update(ctx(ann), t.id, { unit: 'decades' }))).rejects.toThrow(/days, weeks, months or years/);
     await expect(as(ann, () => rec.update(ctx(ann), t.id, {}))).rejects.toThrow(/Nothing to change/);
   });
 

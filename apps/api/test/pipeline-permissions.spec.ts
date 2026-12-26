@@ -119,14 +119,14 @@ describe('Pipeline permissions and copies', () => {
     expect(forSam.find((p: { name: string }) => p.name === 'Renewals').access).toEqual({ read: 'own', add: 'all', edit: 'all', delete: 'none' });
     expect(forSam.find((p: { name: string }) => p.name === 'Sales').access).toEqual({ read: 'all', add: 'all', edit: 'own', delete: 'own' });
     const forAnn = await as(ann, () => deals.getPipelines(tenant));
-    expect(forAnn.map((p: { name: string }) => p.name)).toEqual(['Sales', 'Partners', 'Renewals'].sort((a, b) => (a === 'Sales' ? -1 : b === 'Sales' ? 1 : a.localeCompare(b))));
+    expect(forAnn.map((p: { name: string }) => p.name)).toEqual(['Sales', 'Renewals', 'Partners']); // The company's own order (CRM-36), not the alphabet.
     expect(forAnn[0].access).toEqual({ read: 'all', add: 'all', edit: 'all', delete: 'all' });
   });
 
   it('edits the overrides through the roles screen, and a role copy keeps them', async () => {
     const before = (await as(ann, () => access.list(ctx(ann)))).roles.find((r: { name: string }) => r.name === 'Seller')!;
     expect(before.pipeline_permissions[renewals]).toEqual({ read: 'own', edit: 'all' });
-    expect((await as(ann, () => access.list(ctx(ann)))).pipelines.map((p: { name: string }) => p.name)).toEqual(['Sales', 'Partners', 'Renewals']);
+    expect((await as(ann, () => access.list(ctx(ann)))).pipelines.map((p: { name: string }) => p.name)).toEqual(['Sales', 'Renewals', 'Partners']);
     await as(ann, () => access.update(ctx(ann), seller, { pipeline_permissions: { [renewals]: { read: null, edit: 'inherit' }, [partners]: { read: 'shared' } } }));
     const after = (await as(ann, () => access.list(ctx(ann)))).roles.find((r: { name: string }) => r.name === 'Seller')!;
     expect(after.pipeline_permissions[renewals]).toBeUndefined();

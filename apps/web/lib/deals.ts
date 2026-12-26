@@ -51,10 +51,13 @@ export interface Deal {
   /** The value in paise as totals count it: a closed deal at its closing day's rate, an open one at today's. */
   value_inr?: number | null;
   win_probability: number;
+  start_date?: string | null;
   expected_close_date: string | null;
   owner_id: string | null;
   contact_id: string | null;
   contact_name: string | null;
+  /** The deal's further contacts, in order; `contact_id` is the first one. On the deal's own page only. */
+  extra_contacts?: { id: string; name: string; phone: string | null; email: string | null }[];
   company_id: string | null;
   company_name: string | null;
   company_gstin?: string | null;

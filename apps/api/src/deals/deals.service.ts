@@ -120,7 +120,7 @@ export class DealsService {
 
   /** Writes a deal's further contacts and says whether anything changed. Those the person cannot see stay: they were not on the list to keep. */
   private async saveExtraContacts(client: PoolClient, ctx: Ctx, dealId: string, first: string | null, ids: string[]): Promise<boolean> {
-    for (const id of ids) await this.assertVisible(client, 'contacts', id, 'contact');
+    for (const id of ids) if (id !== first) await this.assertVisible(client, 'contacts', id, 'contact');
     const seen = (await client.query(`SELECT dc.contact_id AS id FROM deal_contacts dc JOIN contacts c ON c.id = dc.contact_id WHERE dc.deal_id = $1 ORDER BY dc.position, c.first_name`, [dealId])).rows.map((r) => r.id as string);
     const next = ids.filter((id) => id !== first);
     if (seen.join() === next.join()) return false;
@@ -756,10 +756,11 @@ export class DealsService {
           next.owner_id = data.owner_id || null;
         }
         if (data.contact_id !== undefined) {
-          await this.assertVisible(client, 'contacts', data.contact_id, 'contact');
+          // The contact it already has may be one this person cannot see: sending it back changes nothing.
+          if (data.contact_id !== cur.contact_id) await this.assertVisible(client, 'contacts', data.contact_id, 'contact');
           next.contact_id = data.contact_id || null;
           // Picking a contact at another company moves the deal with them, unless a company is also sent.
-          if (data.contact_id && data.company_id === undefined) {
+          if (data.contact_id && data.contact_id !== cur.contact_id && data.company_id === undefined) {
             const co = (await client.query(`SELECT company_id FROM contacts WHERE id = $1`, [data.contact_id])).rows[0]?.company_id;
             if (co) next.company_id = co;
           }

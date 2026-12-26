@@ -42,7 +42,7 @@ export const FIELD_LABELS: Record<Exclude<RecordKind, `type:${string}`>, Record<
     employee_count: 'Employees', billing_address: 'Billing address', shipping_address: 'Shipping address',
   },
   deal: {
-    name: 'Deal name', value: 'Value', win_probability: 'Win probability', expected_close_date: 'Expected close date', contact_id: 'Contact', company_id: 'Company',
+    name: 'Deal name', value: 'Value', win_probability: 'Win probability', start_date: 'Start date', expected_close_date: 'Expected close date', contact_id: 'Contacts', company_id: 'Company',
     source: 'Source', deal_type: 'Deal type', owner: 'Owner', description: 'Description',
   },
   // The items and the totals are not part of the layout: they stay below these fields.

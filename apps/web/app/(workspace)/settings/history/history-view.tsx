@@ -65,6 +65,10 @@ function describe(l: Line, currencies: CurrencyList | null): string {
       if (l.type === 'lead') return `Stage: ${from} → ${to}${l.body ? `. ${l.body}` : ''}`;
       if (l.type === 'deal') return `${l.new_value === 'won' ? 'Marked won' : l.new_value === 'lost' ? 'Marked lost' : 'Opened again'}${l.body ? `. Reason: ${l.body}` : ''}`;
       return describeLine(l);
+    case 'start_date_change':
+      return `Start date: ${l.old_value ? formatDay(l.old_value) : 'blank'} → ${l.new_value ? formatDay(l.new_value) : 'blank'}`;
+    case 'contacts_change':
+      return 'Changed the other contacts';
     case 'lost_stage':
       return `Lost stage: ${l.body ?? 'a removed stage'}`;
     case 'stage_change':

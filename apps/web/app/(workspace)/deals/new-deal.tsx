@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
-import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelect';
+import { ContactList, contactsOfCompany, joinContacts } from '@/components/crm/ContactList';
+import type { ContactChoice } from '@/components/crm/ContactSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
 import { ListSelect } from '@/components/crm/ListSelect';
@@ -29,8 +30,8 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
   const [pipeline, setPipeline] = useState(first);
   const [pipelineId, setPipelineId] = useState(first.id);
   const [stageId, setStageId] = useState(first.stages[0]?.id ?? '');
-  const [f, setF] = useState({ name: '', value: '', currency: 'INR', win_probability: '', expected_close_date: '', owner_id: '', source: '', deal_type: '', description: '' });
-  const [contact, setContact] = useState<ContactChoice | null>(null);
+  const [f, setF] = useState({ name: '', value: '', currency: 'INR', win_probability: '', start_date: '', expected_close_date: '', owner_id: '', source: '', deal_type: '', description: '' });
+  const [contacts, setContacts] = useState<ContactChoice[]>([]);
   const [company, setCompany] = useState<CompanyChoice | null>(null);
   const [custom, setCustom] = useState<Record<string, unknown>>({});
   /** Fields the person has filled in or changed: a new arrangement never hides them. */
@@ -85,6 +86,12 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
   const set = (key: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => put(key, e.target.value);
   const mustShow = ['name', ...required, ...touched, ...cust.mustShow, ...(fields ?? []).filter((x) => isRequired(x, stageId) || x.code in custom).map((x) => x.code)];
 
+  /** Choosing a company brings its contacts along (CRM-06); any of them can be taken off before saving. */
+  const addPeople = async (companyId: string) => {
+    const people = await contactsOfCompany(companyId).catch(() => []);
+    if (people.length) setContacts((now) => joinContacts(now, people));
+  };
+
   const save = async () => {
     setError('');
     const value = f.value.includes('-') ? null : parseAmount(f.value, currency.decimals);
@@ -101,7 +108,8 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
             stage_id: stageId || undefined,
             win_probability: f.win_probability === '' ? undefined : Number(f.win_probability),
             expected_close_date: f.expected_close_date || undefined,
-            contact_id: contact?.id,
+            start_date: f.start_date || undefined,
+            contact_ids: contacts.length ? contacts.map((c) => c.id) : undefined,
             company_id: company?.id,
             source: f.source || undefined,
             deal_type: f.deal_type || undefined,
@@ -172,13 +180,14 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
               ),
             },
             win_probability: { node: <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={f.win_probability} onChange={set('win_probability')} placeholder={`${stage?.win_probability ?? 0}, from the stage`} /></Labeled> },
+            start_date: { node: <Labeled label="Start date"><input type="date" className={fieldClass} value={f.start_date} onChange={set('start_date')} /></Labeled> },
             expected_close_date: { node: <Labeled label={star('expected_close_date', 'Expected close date')}><input type="date" required={required.has('expected_close_date')} className={fieldClass} value={f.expected_close_date} onChange={set('expected_close_date')} /></Labeled> },
             // The two pickers are not inside a label: a click in a label is passed on to its first button, which removes the choice.
             contact_id: {
               node: (
-                <div role="group" aria-label="Contact" data-picker className="flex flex-col gap-1">
-                  <span className="text-sm font-medium text-ink-700">{star('contact_id', 'Contact')}</span>
-                  <ContactSelect value={contact} onChange={(v) => { setContact(v); touch('contact_id'); }} />
+                <div role="group" aria-label="Contacts" data-picker className="flex flex-col gap-1">
+                  <span className="text-sm font-medium text-ink-700">{star('contact_id', 'Contacts')}</span>
+                  <ContactList value={contacts} onChange={(v) => { setContacts(v); touch('contact_id'); }} />
                 </div>
               ),
             },
@@ -186,8 +195,8 @@ export function NewDealDialog({ pipelines, first, people, onClose, onCreated }: 
               node: (
                 <div role="group" aria-label="Company" data-picker className="flex flex-col gap-1">
                   <span className="text-sm font-medium text-ink-700">Company</span>
-                  <CompanySelect value={company} onChange={(v) => { setCompany(v); touch('company_id'); }} />
-                  {contact && !company && <p className="text-xs text-ink-500">Left empty, the deal gets the contact’s company.</p>}
+                  <CompanySelect value={company} onChange={(v) => { setCompany(v); touch('company_id'); if (v) void addPeople(v.id); }} />
+                  {contacts.length > 0 && !company && <p className="text-xs text-ink-500">Left empty, the deal gets the contact’s company.</p>}
                 </div>
               ),
             },

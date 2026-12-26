@@ -5,7 +5,7 @@ import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { api } from '@/lib/api';
 import { currencyOf, parseAmount, useCurrencies } from '@/lib/currencies';
 import { formatMoney, plural } from '@/lib/format';
-import { carriesText, istTomorrow, type RecurringDeal } from '@/lib/recurring';
+import { carriesText, istTomorrow, runsOnce, type RecurringDeal } from '@/lib/recurring';
 import type { Person } from '@/lib/tasks';
 
 /** Shown when the deal a schedule came from has other products or another amount by now: one button gives the schedule those. */
@@ -66,6 +66,10 @@ export function RecurringDialog({
   const [every, setEvery] = useState(String(template?.every ?? 1));
   const [unit, setUnit] = useState<string>(template?.unit ?? 'months');
   const [start, setStart] = useState(template?.start_date ?? istTomorrow());
+  const [once, setOnce] = useState(template ? runsOnce(template) : false);
+  const [wait, setWait] = useState(String(template?.wait_days ?? 0));
+  // A new schedule gives its deals a week, as the usual length; one from before keeps having none until it is filled in.
+  const [duration, setDuration] = useState(template ? (template.duration_days === null ? '' : String(template.duration_days)) : '7');
   const [endKind, setEndKind] = useState<string>(template?.end_kind ?? 'never');
   const [maxRuns, setMaxRuns] = useState(String(template?.max_runs ?? 12));
   const [endDate, setEndDate] = useState(template?.end_date ?? '');
@@ -81,12 +85,18 @@ export function RecurringDialog({
     e.preventDefault();
     if (busy) return;
     const schedule = {
-      every: Number(every),
-      unit,
-      start_date: start,
-      end_kind: endKind,
-      ...(endKind === 'after' ? { max_runs: Number(maxRuns) } : {}),
-      ...(endKind === 'on' ? { end_date: endDate } : {}),
+      ...(once
+        ? { every: 1, unit: 'days', start_date: start, end_kind: 'after', max_runs: 1 }
+        : {
+            every: Number(every),
+            unit,
+            start_date: start,
+            end_kind: endKind,
+            ...(endKind === 'after' ? { max_runs: Number(maxRuns) } : {}),
+            ...(endKind === 'on' ? { end_date: endDate } : {}),
+          }),
+      wait_days: Number(wait || 0),
+      duration_days: duration === '' ? null : Number(duration),
     };
     setBusy(true);
     setError('');
@@ -153,7 +163,12 @@ export function RecurringDialog({
             />
           </>
         )}
-        <fieldset className="flex flex-col gap-2">
+        <fieldset className="flex flex-wrap gap-4">
+          <legend className="mb-1 text-sm font-medium text-ink-700">Repeat</legend>
+          <label className="flex items-center gap-2 text-base"><input type="radio" name="how" checked={!once} onChange={() => setOnce(false)} /> On a schedule</label>
+          <label className="flex items-center gap-2 text-base"><input type="radio" name="how" checked={once} onChange={() => setOnce(true)} /> Only once, on a date</label>
+        </fieldset>
+        {!once && <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm font-medium text-ink-700">Repeat every</legend>
           <div className="flex gap-2">
             <input aria-label="Number" type="number" min={1} max={365} className={`${fieldBase} w-24`} value={every} onChange={(e) => setEvery(e.target.value)} required />
@@ -161,11 +176,17 @@ export function RecurringDialog({
               <option value="days">days</option>
               <option value="weeks">weeks</option>
               <option value="months">months</option>
+              <option value="years">years</option>
             </select>
           </div>
-        </fieldset>
-        <Labeled label="First deal on"><input type="date" className={fieldClass} value={start} onChange={(e) => setStart(e.target.value)} required /></Labeled>
-        <fieldset className="flex flex-col gap-2">
+        </fieldset>}
+        <Labeled label={once ? 'Make the deal on' : 'First deal on'}><input type="date" className={fieldClass} value={start} onChange={(e) => setStart(e.target.value)} required /></Labeled>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Labeled label="Wait before it starts (days)"><input type="number" min={0} max={365} className={fieldClass} value={wait} onChange={(e) => setWait(e.target.value)} /></Labeled>
+          <Labeled label="How long it is open (days)"><input type="number" min={1} max={3650} className={fieldClass} value={duration} placeholder="No close date" onChange={(e) => setDuration(e.target.value)} /></Labeled>
+        </div>
+        <p className="text-sm text-ink-500">The deal is made on its date. Waiting sets a later start date, so papers can be got ready first. The length sets its expected close date.</p>
+        {!once && <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm font-medium text-ink-700">Stop</legend>
           <label className="flex items-center gap-2 text-base"><input type="radio" name="end" checked={endKind === 'never'} onChange={() => setEndKind('never')} /> Never</label>
           <label className="flex items-center gap-2 text-base">
@@ -176,7 +197,7 @@ export function RecurringDialog({
             <input type="radio" name="end" checked={endKind === 'on'} onChange={() => setEndKind('on')} /> On
             <input aria-label="End date" type="date" disabled={endKind !== 'on'} className={`${fieldBase} w-44`} value={endDate} onChange={(e) => setEndDate(e.target.value)} required={endKind === 'on'} />
           </label>
-        </fieldset>
+        </fieldset>}
         <p className="text-sm text-ink-500">Dates are India dates. A deal is made at the start of its day. A month with no matching day (31st) uses its last day.</p>
         {error && <p role="alert" className="rounded-md border border-danger-line bg-danger-faint p-2 text-base text-danger-strong">{error}</p>}
         <div className="flex gap-2">
