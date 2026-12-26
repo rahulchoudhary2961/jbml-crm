@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { GST_SLABS, documentTotals, lineAmounts } from '../common/gst.js';
-import { canEditSql, hasRight, refuseEdit, requireRight, withCompanyWide } from '../common/access.js';
+import { canEditSql, hasRight, refuseEdit, requireRight, requireRightIn, withCompanyWide } from '../common/access.js';
 
 type Ctx = { tenantId: string; userId?: string };
 export type Kind = 'deals' | 'leads' | 'items';
@@ -183,8 +183,10 @@ export class RecordProductsService {
   /** The lines, totals and amount mode of one record. People who may not see the record get "not found". */
   async get(ctx: Ctx, kindRaw: string, id: string) {
     const kind = cleanKind(kindRaw);
-    const cost = await hasRight(this.db, ctx, 'purchase_price');
     return this.db.transaction(async (client) => {
+      const { cost, may_view, may_price, may_discount } = (await client.query(
+        `SELECT crm_right('purchase_price') AS cost, crm_right('catalog_view') AS may_view, crm_right('catalog_crm_price') AS may_price, crm_right('catalog_discount') AS may_discount`
+      )).rows[0] as Record<'cost' | 'may_view' | 'may_price' | 'may_discount', boolean>;
       const valueCol = VALUE[kind];
       const manualCol = MANUAL[kind];
       const alias = ALIAS[kind];
@@ -211,7 +213,11 @@ export class RecordProductsService {
         currency: (rec.currency as string) ?? 'INR',
         can_edit: rec.can_edit === true && !(kind === 'leads' && rec.status === 'converted'),
         can_see_cost: cost,
-        allow_free_lines: await this.allowFree(client),
+        // A line outside the catalogue has the person's own price, so it takes that right too.
+        allow_free_lines: may_price && (await this.allowFree(client)),
+        can_see_catalog: may_view,
+        can_set_price: may_price,
+        can_discount: may_discount,
         ...(await this.columnsFor(client, ctx, cost)),
       };
     }, ctx);
@@ -240,8 +246,15 @@ export class RecordProductsService {
     if (kind === 'leads' && r.rows[0].status === 'converted') throw new BadRequestException('This lead was converted; its products are on the deal');
   }
 
-  async addLine(ctx: Ctx, kindRaw: string, id: string, body: Record<string, unknown>) {
+  /**
+   * Adds a line. A price other than the catalogue's, and a discount, need their rights (210); so does a line that is not in the catalogue,
+   * whose price is always the person's own. With `copy` the line is an existing one that automation copies as it is: nobody sets a price then.
+   * Only the server passes it; a request's body cannot.
+   */
+  async addLine(ctx: Ctx, kindRaw: string, id: string, body: Record<string, unknown>, copy = false) {
     const kind = cleanKind(kindRaw);
+    const mayPrice = copy || (await hasRight(this.db, ctx, 'catalog_crm_price'));
+    const mayDiscount = copy || (await hasRight(this.db, ctx, 'catalog_discount'));
     await this.db.transaction(async (client) => {
       await this.lock(client, kind, id);
       if (kind === 'items' && !(await client.query(`SELECT 1 FROM crm_items i JOIN crm_record_types t ON t.id = i.record_type_id WHERE i.id = $1 AND t.has_products`, [id])).rows.length) {
@@ -250,7 +263,8 @@ export class RecordProductsService {
       let product: Record<string, any> | undefined;
       if (body?.product_id) {
         if (typeof body.product_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.product_id)) throw new BadRequestException('Choose a product');
-        product = (await client.query(`SELECT id, name, description, unit, hsn_sac_code, price_in_paise, gst_rate, purchase_price_in_paise FROM products WHERE id = $1 AND is_active`, [body.product_id])).rows[0];
+        const find = () => client.query(`SELECT id, name, description, unit, hsn_sac_code, price_in_paise, gst_rate, purchase_price_in_paise FROM products WHERE id = $1 AND is_active`, [body.product_id]);
+        product = (await (copy ? withCompanyWide(client as never, find) : find())).rows[0];
         if (!product) throw new BadRequestException('That product does not exist');
       } else if (!(await this.allowFree(client))) {
         throw new BadRequestException('Choose a product from the catalogue. Your company does not allow other lines.');
@@ -269,6 +283,10 @@ export class RecordProductsService {
       const quantity = cleanQuantity(body?.quantity ?? 1);
       const price = cleanPrice(body?.unit_price_in_paise ?? product?.price_in_paise ?? 0);
       const discount = cleanDiscount(body?.discount_percent);
+      if (!mayPrice && (!product || price !== Number(product.price_in_paise))) {
+        throw new ForbiddenException(product ? 'Your role does not let you change the price. The line takes the price of the catalogue.' : 'Your role does not let you set prices. Choose a product from the catalogue.');
+      }
+      if (!mayDiscount && discount !== 0) throw new ForbiddenException('Your role does not let you give a discount');
       const tax = cleanTax(body?.tax_rate ?? product?.gst_rate ?? 0);
       const a = lineAmounts({ quantity, unit_price_in_paise: price, discount_percent: discount, tax_rate: tax });
       await client.query(
@@ -298,6 +316,8 @@ export class RecordProductsService {
       const quantity = body.quantity !== undefined ? cleanQuantity(body.quantity) : Number(cur.quantity);
       const price = body.unit_price_in_paise !== undefined ? cleanPrice(body.unit_price_in_paise) : Number(cur.unit_price_in_paise);
       const discount = body.discount_percent !== undefined ? cleanDiscount(body.discount_percent) : Number(cur.discount_percent);
+      if (price !== Number(cur.unit_price_in_paise)) await requireRightIn(client, 'catalog_crm_price', 'change the price on a record');
+      if (discount !== Number(cur.discount_percent)) await requireRightIn(client, 'catalog_discount', 'give a discount');
       const tax = body.tax_rate !== undefined ? cleanTax(body.tax_rate) : Number(cur.tax_rate);
       // A line from the catalogue keeps its product's name; a free line can be renamed.
       const name = body.name !== undefined && !cur.product_id ? String(body.name).trim().slice(0, 255) : cur.name;

@@ -5,7 +5,7 @@ import { GST_STATES, documentTotals, gstSplit, lineAmounts } from '../common/gst
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { formatMoney } from '../common/money.js';
 import { moveToBin, showDeleted } from '../common/recycle.js';
-import { asSystem, canEditSql, requireCan, withCompanyWide } from '../common/access.js';
+import { asSystem, canEditSql, hasRight, requireCan, requireRightIn, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE } from '../common/list-sql.js';
@@ -449,17 +449,23 @@ export class InvoicesService {
     return this.getInvoice(tenantId, invoiceId);
   }
 
-  /** Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). */
+  /**
+   * Adding a product fills its description, price, GST rate, HSN/SAC and unit (CRM-09). A price other than the catalogue's, and a line that
+   * is not in it, need the right to set prices on records (210). With `copy` automation copies an existing line as it is; only the server passes it.
+   */
   async addLineItem(
     tenantId: string,
     invoiceId: string,
-    data: { product_id?: string; description?: string; quantity: number; unit_price_in_paise?: number; gst_rate?: number; hsn_sac_code?: string; unit?: string }
+    data: { product_id?: string; description?: string; quantity: number; unit_price_in_paise?: number; gst_rate?: number; hsn_sac_code?: string; unit?: string },
+    copy = false
   ) {
+    const mayPrice = copy || (await hasRight(this.db, { tenantId }, 'catalog_crm_price'));
     await this.db.transaction(async (client) => {
       await this.editable(client, invoiceId);
       let product: { name: string; description: string | null; price_in_paise: number; gst_rate: string; hsn_sac_code: string | null; unit: string | null } | undefined;
       if (data?.product_id) {
-        product = (await client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id])).rows[0];
+        const find = () => client.query(`SELECT name, description, price_in_paise, gst_rate, hsn_sac_code, unit FROM products WHERE id = $1`, [data.product_id]);
+        product = (await (copy ? withCompanyWide(client, find) : find())).rows[0];
         if (!product) throw new BadRequestException('That product does not exist');
       }
       const description = (data?.description?.trim() || product?.name || '').slice(0, 255);
@@ -469,6 +475,9 @@ export class InvoicesService {
       if (!description) throw new BadRequestException('Describe the item');
       if (!(quantity > 0) || quantity > 1e7) throw new BadRequestException('Quantity must be more than 0');
       if (!Number.isInteger(unitPrice) || (unitPrice as number) < 0) throw new BadRequestException('Price must be a whole number of paise, 0 or more');
+      if (!mayPrice && (!product || Number(unitPrice) !== Number(product.price_in_paise))) {
+        throw new ForbiddenException(product ? 'Your role does not let you change the price. The line takes the price of the catalogue.' : 'Your role does not let you set prices. Choose a product from the catalogue.');
+      }
       if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(gstRate)) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
       await client.query(
         `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
@@ -493,6 +502,7 @@ export class InvoicesService {
       const g = data.gst_rate !== undefined ? Number(data.gst_rate) : Number(item.gst_rate);
       if (!(q > 0)) throw new BadRequestException('Quantity must be more than 0');
       if (!Number.isInteger(p) || p < 0) throw new BadRequestException('Price must be a whole number of paise');
+      if (p !== Number(item.unit_price_in_paise)) await requireRightIn(client, 'catalog_crm_price', 'change the price on a record');
       if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40].includes(g)) throw new BadRequestException('GST rate must be a valid slab');
       await client.query(
         `UPDATE invoice_line_items SET description = $3, quantity = $4, unit_price_in_paise = $5, gst_rate = $6, line_total_in_paise = $7, discount_in_paise = $8

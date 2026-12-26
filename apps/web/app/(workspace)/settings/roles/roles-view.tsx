@@ -47,6 +47,8 @@ interface RolesData {
   actions: Action[];
   levels: Level[];
   rights: Record<string, string>;
+  /** Which of the rights are about the catalogue and prices; they have a group of their own. */
+  catalog_rights?: string[];
 }
 
 const YES_NO: [Action, string][] = [['add', 'Add new ones'], ['import', 'Import from a file'], ['export', 'Export to a file']];
@@ -386,7 +388,7 @@ export function RolesView() {
             <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
               <legend className="px-1 text-base font-medium">Settings this role may change</legend>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {Object.entries(data.rights).filter(([key]) => key !== 'automation').map(([key, label]) => (
+                {Object.entries(data.rights).filter(([key]) => key !== 'automation' && !data.catalog_rights?.includes(key)).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 text-base">
                     <input type="checkbox" checked={locked || draft.rights[key] === true} onChange={(e) => setRight(key, e.target.checked)} />
                     {label}
@@ -394,6 +396,20 @@ export function RolesView() {
                 ))}
               </div>
             </fieldset>
+            {!!data.catalog_rights?.length && (
+              <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
+                <legend className="px-1 text-base font-medium">Products and prices</legend>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {data.catalog_rights.map((key) => (
+                    <label key={key} className="flex items-center gap-2 text-base">
+                      <input type="checkbox" checked={locked || draft.rights[key] === true} onChange={(e) => setRight(key, e.target.checked)} />
+                      {data.rights[key]}
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-sm text-ink-500">Without “Set prices on records” a line takes the price of the catalogue, and lines that are not in the catalogue cannot be added.</p>
+              </fieldset>
+            )}
 
             <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-line bg-surface p-2">
               <span className="flex-1 text-sm text-ink-500">{dirty ? 'You have changes that are not saved.' : ''}</span>

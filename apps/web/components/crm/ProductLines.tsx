@@ -33,6 +33,9 @@ interface Products {
   currency?: string;
   can_edit: boolean;
   allow_free_lines: boolean;
+  can_see_catalog: boolean;
+  can_set_price: boolean;
+  can_discount: boolean;
 }
 interface CatalogueItem {
   id: string;
@@ -128,14 +131,14 @@ export function ProductLines({ kind, id, version, onChanged }: { kind: 'items' |
                     )}
                   </td>
                   <td className="py-1 pr-2 text-right">
-                    {data.can_edit ? (
+                    {data.can_edit && data.can_set_price ? (
                       <input aria-label={`Price of ${l.name}`} inputMode="decimal" className={cn(fieldBase, 'h-8 w-28 text-right')} key={`${l.id}-${l.unit_price_in_paise}-${cur.decimals}`} defaultValue={amountText(l.unit_price_in_paise, cur.decimals) || '0'} onBlur={(e) => { const p = e.target.value.includes('-') ? null : parseAmount(e.target.value, cur.decimals); if (p === null) return setProblem('Type a price of 0 or more'); if (p !== l.unit_price_in_paise) change(l, { unit_price_in_paise: p }); }} />
                     ) : (
                       show(l.unit_price_in_paise)
                     )}
                   </td>
                   <td className="py-1 pr-2 text-right">
-                    {data.can_edit ? (
+                    {data.can_edit && data.can_discount ? (
                       <input aria-label={`Discount on ${l.name}`} inputMode="decimal" className={cn(fieldBase, 'h-8 w-16 text-right')} defaultValue={l.discount_percent} onBlur={(e) => Number(e.target.value) !== l.discount_percent && change(l, { discount_percent: Number(e.target.value || 0) })} />
                     ) : (
                       pct(l.discount_percent)

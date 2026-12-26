@@ -45,6 +45,18 @@ export class ProductsController {
     }, await this.seesCost(req));
   }
 
+  /** The whole catalogue as Excel or CSV (the export right). */
+  @Get('export')
+  async exportFile(@NestRequest() req: any, @Query() query: Record<string, string>) {
+    return this.products.exportFile(req.tenantId, query, await this.seesCost(req));
+  }
+
+  /** Products from a sheet (the import right, and the right to add products). */
+  @Post('import')
+  async importRows(@NestRequest() req: any, @Body() body: any) {
+    return this.products.importRows(req.tenantId, body ?? {}, await this.seesCost(req));
+  }
+
   @Post()
   async create(@NestRequest() req: any, @Body() body: any) {
     return this.products.createProduct(req.tenantId, body, await this.seesCostFor(req, body));
