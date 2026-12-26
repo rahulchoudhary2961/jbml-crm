@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Button, StatusChip, confirmAction } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
+import { confirmRestart } from './RestartRules';
 import { istTime, STEP_STATE, type AutoEntity, type RecordAutomation, type Step } from '@/lib/automation';
 
 /**
@@ -40,6 +41,21 @@ export function AutomationPanel({ type, id, groupId, refreshKey }: { type: AutoE
       setNotice('The remaining rules were stopped.');
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not stop the rules');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restart = async () => {
+    if (!(await confirmRestart(1, type))) return;
+    setBusy(true);
+    try {
+      const r = await api<{ done: number; skipped: { reason: string }[] }>('/automation/restart', { method: 'POST', body: { entity: type, record_type_id: groupId, ids: [id] } });
+      setNotice(r.done ? 'The rules start again in the next few seconds.' : r.skipped[0]?.reason ?? 'Nothing to restart');
+      // They run in the background: look again once they had time to.
+      if (r.done) setTimeout(() => void load(), 6000);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not restart the rules');
     } finally {
       setBusy(false);
     }
@@ -107,10 +123,11 @@ export function AutomationPanel({ type, id, groupId, refreshKey }: { type: AutoE
           )}
         </>
       )}
-      {data.can_stop && (
-        <Button size="sm" variant="danger" className="self-start" disabled={busy} onClick={() => void stop()}>
-          Stop remaining rules
-        </Button>
+      {(data.can_stop || data.can_restart) && (
+        <div className="flex flex-wrap gap-2">
+          {data.can_restart && <Button size="sm" disabled={busy} onClick={() => void restart()}>Restart rules</Button>}
+          {data.can_stop && <Button size="sm" variant="danger" disabled={busy} onClick={() => void stop()}>Stop remaining rules</Button>}
+        </div>
       )}
       {notice && <p role="status" className="text-sm text-ink-700">{notice}</p>}
     </section>

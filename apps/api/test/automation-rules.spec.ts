@@ -544,6 +544,16 @@ describe('Automation rules on real records', () => {
     expect((await steps(d))[0]).toMatchObject({ status: 'failed', error: 'Deal not found', run_as: raj });
   });
 
+  it('Edit variable and Math operations change a company variable (more in automation-values.spec.ts)', async () => {
+    const id = (await one(`INSERT INTO automation_values (tenant_id, kind, name, type, value, visibility) VALUES ($1, 'variable', 'Count', 'number', '1', 'deal') RETURNING id`, [tenant])).id;
+    await rule('deal', 'edit_variable', { variable_id: id, value: 4 });
+    await rule('deal', 'math', { variable_id: id, op: 'multiply', first: `{{variable.${id}}}`, second: 2.5 });
+    const d = await deal();
+    await sweep();
+    expect((await steps(d)).map((s: any) => s.message)).toEqual(['Set “Count” to 4', 'Set “Count” to 10 (4 × 2.5)']);
+    expect((await one(`SELECT value FROM automation_values WHERE id = $1`, [id])).value).toBe(10);
+  });
+
   it('every provider-free rule has a test here', () => {
     const ready = RULES.filter((r) => r.status === 'ready').map((r) => r.type);
     expect(ready.filter((t) => !tested.has(t))).toEqual([]);

@@ -5,7 +5,7 @@ import { Button, Labeled, Modal, StatusChip, fieldClass } from '@/components/ui'
 import { api } from '@/lib/api';
 import type { StageRow } from '@/lib/automation';
 
-type LogLine = { stage: string; rule?: string; status: 'stage' | 'would_run' | 'skipped' | 'failed' | 'waiting'; text: string; when?: string };
+export type LogLine = { stage: string; rule?: string; status: 'stage' | 'would_run' | 'skipped' | 'failed' | 'waiting'; text: string; when?: string };
 const TONE = { would_run: 'success', skipped: 'neutral', failed: 'danger', waiting: 'info' } as const;
 const WORD = { would_run: 'Would run', skipped: 'Skipped', failed: 'Would fail', waiting: 'Waits' } as const;
 
@@ -17,7 +17,7 @@ export function TestMode({ pipelineId, stages, onClose }: { pipelineId: string; 
   const [deals, setDeals] = useState<{ id: string; name: string }[] | null>(null);
   const [deal, setDeal] = useState('');
   const [stage, setStage] = useState('');
-  const [log, setLog] = useState<LogLine[] | null>(null);
+  const [log, setLog] = useState<{ id: string; steps: LogLine[] } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -31,7 +31,8 @@ export function TestMode({ pipelineId, stages, onClose }: { pipelineId: string; 
     setBusy(true);
     setError('');
     try {
-      setLog((await api<{ steps: LogLine[] }>('/automation/test', { method: 'POST', body: { deal_id: deal, stage: stage || undefined } })).steps);
+      const r = await api<{ log_id: string; steps: LogLine[] }>('/automation/test', { method: 'POST', body: { deal_id: deal, stage: stage || undefined } });
+      setLog({ id: r.log_id, steps: r.steps });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The test could not run');
     } finally {
@@ -63,21 +64,30 @@ export function TestMode({ pipelineId, stages, onClose }: { pipelineId: string; 
       )}
       {error && <p role="alert" className="text-base text-danger-text">{error}</p>}
       {log && (
-        <ol className="flex flex-col gap-2" aria-label="Step log">
-          {log.map((l, i) =>
-            l.status === 'stage' ? (
-              <li key={i} className="border-t border-line pt-2 text-md font-semibold">{l.text}</li>
-            ) : (
-              <li key={i} className="flex flex-wrap items-center gap-2 text-base">
-                <StatusChip tone={TONE[l.status]}>{WORD[l.status]}</StatusChip>
-                {l.rule && <span className="font-medium">{l.rule}</span>}
-                <span className="text-ink-700">{l.text}</span>
-                {l.when && <span className="text-sm text-ink-500">· {l.when}</span>}
-              </li>
-            )
-          )}
-        </ol>
+        <>
+          <p role="status" className="text-base">The log is saved. You find it on the Test logs tab.</p>
+          <StepLog lines={log.steps} />
+        </>
       )}
     </Modal>
+  );
+}
+
+export function StepLog({ lines }: { lines: LogLine[] }) {
+  return (
+    <ol className="flex flex-col gap-2" aria-label="Step log">
+      {lines.map((l, i) =>
+        l.status === 'stage' ? (
+          <li key={i} className="border-t border-line pt-2 text-md font-semibold">{l.text}</li>
+        ) : (
+          <li key={i} className="flex flex-wrap items-center gap-2 text-base">
+            <StatusChip tone={TONE[l.status]}>{WORD[l.status]}</StatusChip>
+            {l.rule && <span className="font-medium">{l.rule}</span>}
+            <span className="text-ink-700">{l.text}</span>
+            {l.when && <span className="text-sm text-ink-500">· {l.when}</span>}
+          </li>
+        )
+      )}
+    </ol>
   );
 }

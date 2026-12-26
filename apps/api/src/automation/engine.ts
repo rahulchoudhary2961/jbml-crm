@@ -9,7 +9,8 @@ import { AutomationExecutors, type Outcome, type X } from './executors.js';
 import { JobWorker, PgJobQueue, type Job, type JobHandler } from './queue.js';
 import { loadRecord, pipelineOf, related, stageOf, stagesOf, type Q } from './records.js';
 import { DEFAULT_SCHEDULE, dueAt, istParts, type Schedule, type Timing } from './timing.js';
-import { fill, type Scope } from './values.js';
+import { fillSettings, type Scope } from './values.js';
+import { bindConditions, valuesFor } from './company-values.js';
 
 const WAITS = ['wait_lead_stage', 'wait_deal_stage'];
 /** Events the API reports itself (the database sees the rest). Channel events (CRM-13/14/15) come through here too: our own
@@ -80,6 +81,23 @@ export class AutomationEngine {
     return r.rows[0].ok === true;
   }
 
+  /**
+   * Starts the rules of the stage each record is on again, from the first (CRM-44, "Restart automation rules"). What still waits on it
+   * stops when its turn comes. Records already queued for a restart are not queued twice, so pressing it twice runs the rules once.
+   */
+  async restart(tenantId: string, entity: AutoEntity, records: { id: string; stage: string }[], by: string): Promise<number> {
+    if (!records.length) return 0;
+    const now = new Date().toISOString();
+    return this.tx(tenantId, async (c) => (await c.query(
+      `INSERT INTO crm_jobs (tenant_id, kind, payload, run_at, idempotency_key, max_attempts)
+       SELECT $1, 'automation.event', jsonb_build_object('event', 'entered', 'entity', $2::text, 'record_id', u.id, 'at', $4::text, 'chain', '[]'::jsonb, 'data', jsonb_build_object('stage', u.stage, 'restart', $3::text)),
+              $4::timestamptz, 'restart:' || u.id || ':' || gen_random_uuid(), 3
+         FROM unnest($5::uuid[], $6::text[]) AS u(id, stage)
+        WHERE NOT EXISTS (SELECT 1 FROM crm_jobs j WHERE j.status = 'queued' AND j.kind = 'automation.event' AND j.payload->>'record_id' = u.id::text AND j.payload->'data' ? 'restart')`,
+      [tenantId, entity, short(by, 200), now, records.map((r) => r.id), records.map((r) => r.stage)]
+    )).rowCount ?? 0);
+  }
+
   /** Stops every run on a record (the "Stop remaining rules" button, the recycle bin). */
   async stopRecord(tenantId: string, recordId: string, reason: string, keep: string[] = [], client?: PoolClient) {
     const work = async (c: Q) => {
@@ -135,8 +153,11 @@ export class AutomationEngine {
       const stage = String(p.data.stage);
       const stages = await stagesOf(c, p.entity, pipelineOf(p.entity, rec));
       const here = stages.find((s) => s.key === stage);
+      const restart = typeof p.data.restart === 'string';
+      // Restarted by hand: only where it still is. Nothing carries on, a rule waiting for this very stage included.
+      if (restart && stageOf(p.entity, rec) !== stage) return;
       // A run waiting for this stage carries on.
-      const waits = (await c.query(
+      const waits = restart ? [] : (await c.query(
         `SELECT s.id, s.run_id, s.wait_stages FROM automation_steps s JOIN automation_runs r ON r.id = s.run_id
           WHERE s.record_id = $1 AND s.status = 'waiting' AND s.rule_type = ANY($2::text[]) AND r.status = 'active'`,
         [p.record_id, WAITS]
@@ -148,7 +169,7 @@ export class AutomationEngine {
           resume.push(w.run_id);
         }
       }
-      await this.stopRecord(tenantId, p.record_id, `Moved to “${here?.name ?? 'another stage'}”`, resume, c as PoolClient);
+      await this.stopRecord(tenantId, p.record_id, restart ? `Restarted by ${p.data.restart}` : `Moved to “${here?.name ?? 'another stage'}”`, resume, c as PoolClient);
       // They go on because of this move, so what led to it is what leads to their next rules.
       if (resume.length) await c.query(`UPDATE automation_runs SET chain = $2 WHERE id = ANY($1::uuid[])`, [resume, p.chain ?? []]);
       // The record has moved on since this event: a later event starts that stage's rules.
@@ -319,7 +340,7 @@ export class AutomationEngine {
   }
 
   /** Earlier rules' results in this run, for {{result.<rule id>.<key>}}. */
-  private async scope(c: Q, rec: Record<string, any>, runId: string | null, now: Date, entity: AutoEntity): Promise<Scope> {
+  private async scope(c: Q, rec: Record<string, any>, runId: string | null, now: Date, entity: AutoEntity, settings: unknown): Promise<Scope> {
     const rel = await related(c, rec);
     const results: Record<string, Record<string, unknown>> = {};
     if (runId) {
@@ -329,7 +350,7 @@ export class AutomationEngine {
     }
     const stages = await stagesOf(c, entity, pipelineOf(entity, rec));
     const stage = stages.find((s) => s.key === stageOf(entity, rec)) ?? null;
-    return { record: rec, ...rel, stage, result: results, today: istParts(now).date };
+    return { record: rec, ...rel, ...(await valuesFor(c, settings, entity, pipelineOf(entity, rec))), stage, result: results, today: istParts(now).date };
   }
 
   private async runStep(tenantId: string, entity: AutoEntity, recordId: string, ruleId: string | null, runId: string, now: Date, chain: string[]) {
@@ -341,17 +362,18 @@ export class AutomationEngine {
       if (!rec) return { done: { status: 'failed', error: 'The record was not found (deleted?)', runAs: null } as Done };
       const who = await this.actor(c, rule, rec);
       if ('error' in who) return { done: { status: 'failed', error: who.error, runAs: null } as Done };
-      if (!meets(rule.conditions as Conditions, rec, now)) return { done: { status: 'skipped', message: 'Its conditions were not met', runAs: who.id } as Done };
+      if (!meets(await bindConditions(c, rule.conditions as Conditions, rec, entity, pipelineOf(entity, rec)), rec, now)) return { done: { status: 'skipped', message: 'Its conditions were not met', runAs: who.id } as Done };
       const def = defOf('rule', rule.type);
       if (!def || def.status !== 'ready') return { done: { status: 'failed', error: def?.note ?? 'This rule cannot run', runAs: who.id } as Done };
-      const scope = await this.scope(c, rec, runId, now, entity);
+      const raw = withDefaults(def, rule.settings);
+      const scope = await this.scope(c, rec, runId, now, entity, raw);
       const time = await companyTime(c);
-      return { rule, rec, who: who.id, settings: fill(withDefaults(def, rule.settings), scope) as Record<string, any>, time };
+      return { rule, rec, who: who.id, settings: fillSettings(raw, scope) as Record<string, any>, raw, scope, time };
     });
     if ('done' in prep) return prep.done as Done;
     const x: X = {
       tenantId, userId: prep.who, entity, recordId, record: prep.rec, s: prep.settings, ruleId, runId, now, test: false,
-      schedule: prep.time.schedule, daysOff: prep.time.daysOff,
+      schedule: prep.time.schedule, daysOff: prep.time.daysOff, raw: prep.raw, scope: prep.scope,
     };
     try {
       const out: Outcome = await causedBy.run({ chain, by: ruleId }, () => this.exec.run(prep.rule.type, x));
@@ -401,8 +423,11 @@ export class AutomationEngine {
       if (!triggers.length) return null;
       const stages = await stagesOf(c, p.entity, pipelineOf(p.entity, rec));
       const cur = stages.findIndex((s) => s.key === stageOf(p.entity, rec));
-      const pick = triggers
-        .filter((t) => this.matches(t, p.data) && meets(t.conditions as Conditions, rec, now))
+      const met: typeof triggers = [];
+      for (const t of triggers) {
+        if (this.matches(t, p.data) && meets(await bindConditions(c, t.conditions as Conditions, rec, p.entity, pipelineOf(p.entity, rec)), rec, now)) met.push(t);
+      }
+      const pick = met
         .map((t) => ({ t, pos: stages.findIndex((s) => s.key === t.stage) }))
         .filter(({ t, pos }) => pos >= 0 && pos !== cur && (pos > cur || t.settings?.allow_back === true))
         .sort((a, b) => b.pos - a.pos)[0];

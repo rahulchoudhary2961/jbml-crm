@@ -2,15 +2,23 @@
 
 import { Labeled, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import type { AutoEntity, Catalogue, Def, FieldDef, Setting, StageRow } from '@/lib/automation';
-import { Captioned, TextWithTokens, ValueInput, type Token } from './ValueInput';
+import { isNumeric, type AutoEntity, type Catalogue, type CompanyValue, type Def, type FieldDef, type Setting, type StageRow } from '@/lib/automation';
+import { Captioned, ManyValues, TextWithTokens, ValueInput, type Token } from './ValueInput';
 
-/** The record a rule runs on: its kind, its own fields with their choices, and its stages. */
-export interface RuleTarget { entity: AutoEntity; fields: FieldDef[]; stages: StageRow[] }
+/** The record a rule runs on: its kind, its own fields with their choices, its stages, and the company's variables and constants usable on it. */
+export interface RuleTarget { entity: AutoEntity; fields: FieldDef[]; stages: StageRow[]; values: CompanyValue[] }
+
+/** The input for a value of this type. */
+export const valueField = (v: Pick<CompanyValue, 'type' | 'name'>, people: { id: string; name: string }[]): FieldDef =>
+  ({ key: 'value', label: v.name, type: v.type === 'integer' ? 'number' : v.type, ...(v.type === 'person' ? { options: people } : {}) });
+/** Variables and constants that hold people, as choices beside the people themselves. */
+export const peopleValues = (tokens: Token[], many: boolean) => tokens.filter((t) => t.company?.type === 'person' && (many || !t.company.multiple)).map((t) => ({ id: t.value, name: t.label }));
 
 /** One setting changed. Another record type has other fields, so what was chosen from the old one goes with it. */
 export function changeSetting(settings: Record<string, any>, def: Def | undefined, key: string, value: unknown): Record<string, any> {
   const next = { ...settings, [key]: value };
+  // Another variable holds another kind of value.
+  if (def?.settings.find((s) => s.key === key)?.type === 'variable') for (const s of def.settings) if (s.type === 'variable_value') next[s.key] = null;
   if (def?.settings.find((s) => s.key === key)?.type === 'record_type') {
     for (const s of def.settings) {
       if (s.type === 'fields') next[s.key] = Object.fromEntries(Object.entries((settings[s.key] ?? {}) as object).filter(([k]) => !k.startsWith('custom.')));
@@ -77,23 +85,45 @@ export function SettingInput({ s, value, onChange, cat, target, type, settings, 
   const match = type === 'spa_get' && s.key === 'value' ? typeFields?.find((f) => f.key === settings.field) : undefined;
   if (match) return block(<ValueInput field={match} label={s.label} value={value} tokens={tokens} onChange={onChange} />);
 
+  // A number or an amount can come from a variable, a constant or a field of the same kind.
+  const amounts = (types: string[]) => tokens.filter((t) => (t.company ? !t.company.multiple : target.fields.some((f) => types.includes(f.type) && t.value === `{{record.${f.key}}}`)));
+  const variable = target.values.find((v) => v.id === settings.variable_id);
+
   switch (s.type) {
+    case 'variable': {
+      const list = target.values.filter((v) => v.kind === 'variable' && (type !== 'math' || (isNumeric(v.type) && !v.multiple)));
+      const lost = value && !list.some((v) => v.id === value) ? [{ id: String(value), name: 'A deleted variable' }] : [];
+      return (
+        <>
+          {pick(list.length ? 'Choose a variable' : type === 'math' ? 'No variable holds a number yet' : 'No variables yet', [...lost, ...list])}
+          {!list.length && <p className="text-xs text-ink-500">Add one on the Variables tab of the Automation page first.</p>}
+        </>
+      );
+    }
+    case 'variable_value': {
+      if (!variable) return <p className="text-xs text-ink-500">Choose a variable to set its value.</p>;
+      const field = valueField(variable, cat.people);
+      const from = tokens.filter((t) => !t.company || variable.multiple || !t.company.multiple);
+      return block(variable.multiple ? <ManyValues field={field} label={s.label} value={value} tokens={from} onChange={onChange} /> : <ValueInput field={field} label={s.label} value={value} tokens={from} onChange={onChange} />);
+    }
+    case 'operand':
+      return block(<ValueInput whole field={{ key: s.key, label: s.label, type: 'operand' }} label={s.label} value={value} tokens={[...amounts(['number', 'money']).filter((t) => !t.company || isNumeric(t.company.type)), ...tokens.filter((t) => t.value.startsWith('{{result.'))]} onChange={onChange} />);
     case 'text':
       return block(<TextWithTokens label={s.label} value={value} tokens={tokens} onChange={onChange} />);
     case 'textarea':
       return block(<TextWithTokens label={s.label} value={value} tokens={tokens} multiline onChange={onChange} />);
     case 'number':
-      return <Labeled label={label}><input type="number" className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />{hint}</Labeled>;
+      return block(<ValueInput field={{ key: s.key, label: s.label, type: 'number' }} value={value} tokens={amounts(['number'])} onChange={(v) => onChange(v === '' ? null : v)} />);
     case 'money':
-      return <Labeled label={`${label} (₹)`}><input type="number" min={0} step="0.01" className={fieldClass} value={value === null || value === undefined || value === '' ? '' : Number(value) / 100} onChange={(e) => onChange(e.target.value === '' ? null : Math.round(Number(e.target.value) * 100))} />{hint}</Labeled>;
+      return <Captioned label={`${label} (₹)`}><ValueInput field={{ key: s.key, label: s.label, type: 'money' }} value={value} tokens={amounts(['money'])} onChange={(v) => onChange(v === '' ? null : v)} />{hint}</Captioned>;
     case 'bool':
       return <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} /> {s.label}</label>;
     case 'select':
       return <Labeled label={label}><select className={fieldClass} value={value ?? ''} onChange={(e) => onChange(e.target.value)}>{(!s.required || !value) && <option value="">—</option>}{s.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>{hint}</Labeled>;
     case 'person':
-      return pick(s.required ? 'Choose a person' : 'The record’s owner', cat.people);
+      return pick(s.required ? 'Choose a person' : 'The record’s owner', [...cat.people, ...peopleValues(tokens, false)]);
     case 'people':
-      return <Checks label={label} value={value} onChange={onChange} options={[{ id: 'owner', name: 'The record’s owner' }, ...cat.people]} />;
+      return <Checks label={label} value={value} onChange={onChange} options={[{ id: 'owner', name: 'The record’s owner' }, ...peopleValues(tokens, true), ...cat.people]} />;
     case 'pipeline':
       return pick(s.required ? 'Choose a pipeline' : 'The same pipeline', cat.pipelines);
     case 'record_type':
@@ -113,13 +143,22 @@ export function SettingInput({ s, value, onChange, cat, target, type, settings, 
     case 'item_field':
       return pick(typeFields ? 'Choose a field' : 'Choose a record type first', (typeFields ?? []).filter((f) => !['stage', 'datetime', 'list'].includes(f.type)).map((f) => ({ id: f.key, name: f.label })));
     case 'date_offset': {
-      const v = (value ?? { amount: 1, unit: 'days' }) as { amount: number; unit: string };
+      const v = (value ?? { amount: 1, unit: 'days' }) as { amount: number; unit: string; from?: string; at?: string };
+      const dates = target.fields.filter((f) => f.type === 'date' || f.type === 'datetime');
+      const { from: _from, ...sinceNow } = v;
+      const { at: _at, ...anyTime } = v;
       return block(
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input type="number" min={0} aria-label={`${s.label}: how long`} className={cn(fieldBase, 'w-24')} value={v.amount} onChange={(e) => onChange({ ...v, amount: Number(e.target.value) })} />
           <select aria-label={`${s.label}: unit`} className={cn(fieldBase, 'w-32')} value={v.unit} onChange={(e) => onChange({ ...v, unit: e.target.value })}>
             <option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option>
           </select>
+          <select aria-label={`${s.label}: counted from`} className={cn(fieldBase, 'min-w-0 flex-1')} value={v.from ?? ''} onChange={(e) => onChange(e.target.value ? { ...v, from: e.target.value } : sinceNow)}>
+            <option value="">after the rule runs</option>
+            {v.from && !dates.some((f) => f.key === v.from) && <option value={v.from}>after a removed or private date</option>}
+            {dates.map((f) => <option key={f.key} value={f.key}>after: {f.label}</option>)}
+          </select>
+          <label className="flex items-center gap-1 text-sm">at <input type="time" aria-label={`${s.label}: at (IST)`} className={cn(fieldBase, 'w-28')} value={v.at ?? ''} onChange={(e) => onChange(e.target.value ? { ...v, at: e.target.value } : anyTime)} /> IST</label>
         </div>
       );
     }

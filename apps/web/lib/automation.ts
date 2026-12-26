@@ -5,7 +5,28 @@ import type { ChipTone } from '@/components/ui';
 export type AutoEntity = 'lead' | 'deal' | 'quote' | 'invoice' | 'item';
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field';
+  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field'
+  | 'variable' | 'variable_value' | 'operand';
+/** A variable or constant of the company, as the pickers need it: what it holds is on its own tab. */
+export type ValueType = 'text' | 'number' | 'integer' | 'money' | 'date' | 'datetime' | 'person' | 'bool';
+export type Visibility = 'everywhere' | 'crm' | 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | 'item';
+export interface CompanyValue {
+  id: string;
+  kind: 'variable' | 'constant';
+  name: string;
+  type: ValueType;
+  multiple: boolean;
+  visibility: Visibility;
+  record_type_id: string | null;
+  description: string | null;
+}
+export const VALUE_TYPE: Record<ValueType, string> = {
+  text: 'Text', number: 'Number', integer: 'Whole number', money: 'Amount (₹)', date: 'Date', datetime: 'Date and time', person: 'Person', bool: 'Yes or no',
+};
+export const isNumeric = (t: ValueType) => t === 'number' || t === 'integer' || t === 'money';
+/** Those that can be used on this kind of record; `typeId` is an item's record type. The server checks the same. */
+export const usableValues = (values: CompanyValue[] | undefined, entity: string, typeId: string | null = null): CompanyValue[] =>
+  (values ?? []).filter((v) => v.visibility === 'everywhere' || (entity === 'item' ? v.visibility === 'item' && v.record_type_id === typeId : v.visibility === 'crm' || v.visibility === entity));
 export interface Setting {
   key: string;
   label: string;
@@ -25,6 +46,8 @@ export interface Def {
   note?: string;
   settings: Setting[];
   returns?: string[];
+  /** It only reads something for the rules after it. */
+  helper?: boolean;
 }
 /** A field rules can read, the record's own or a custom one ("custom.<code>"). `options` are its choices. */
 export interface FieldDef { key: string; label: string; type: string; editable?: boolean; options?: { id: string; name: string }[] }
@@ -44,6 +67,7 @@ export interface Catalogue {
   forms: { id: string; name: string }[];
   /** The company's own record types (CRM-47), for the rules that act on their items. */
   record_types: { id: string; name: string; stages: StageRow[] }[];
+  values: CompanyValue[];
   stage_limit: number;
 }
 export interface Timing {
@@ -112,6 +136,7 @@ export interface RecordAutomation {
   runs: Run[];
   not_run: { id: string; name: string; type: string }[];
   can_stop: boolean;
+  can_restart: boolean;
 }
 
 export const ENTITY_LABEL: Record<AutoEntity, string> = { lead: 'Leads', deal: 'Deals', quote: 'Quotes', invoice: 'Invoices', item: 'Items' };
@@ -161,6 +186,7 @@ export function tagOf(type: string, kind: 'rule' | 'trigger'): { tag: string; to
   if (['create_document', 'create_from_source'].includes(type)) return { tag: 'DOC', tone: 'ai' };
   if (['change_responsible', 'change_observers'].includes(type)) return { tag: 'USER', tone: 'neutral' };
   if (['change_stage', 'change_pipeline', 'tunnel', 'wait_lead_stage', 'wait_deal_stage', 'pause'].includes(type)) return { tag: 'FLOW', tone: 'amber' };
+  if (['edit_variable', 'math'].includes(type)) return { tag: 'VALUE', tone: 'neutral' };
   if (type.includes('product')) return { tag: 'ITEM', tone: 'success' };
   return { tag: 'CRM', tone: 'neutral' };
 }

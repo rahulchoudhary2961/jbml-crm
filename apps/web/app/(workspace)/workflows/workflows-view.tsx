@@ -6,10 +6,11 @@ import { Button, Labeled, Modal, Skeleton, StatusChip, Tabs, fieldClass, confirm
 import { AskAdmin } from '@/components/crm/AskAdmin';
 import { ConditionsInput } from '@/components/crm/ConditionsInput';
 import { recordTokens, withChoices } from '@/components/crm/RuleSettings';
+import { valueTokens } from '@/components/crm/ValueInput';
 import { RunStory } from '@/components/crm/RunSteps';
 import { hasRight, useAccess, type Entity } from '@/lib/access';
 import { api, ApiError } from '@/lib/api';
-import { istTime, type Catalogue as RuleCatalogue, type Condition, type FieldDef } from '@/lib/automation';
+import { istTime, usableValues, type Catalogue as RuleCatalogue, type Condition, type FieldDef } from '@/lib/automation';
 import { ENTITIES, RUN_STATE, recordHref, type Catalogue, type RunDetail, type Step, type Workflow, type WorkflowEntity, type WorkflowRun, type WorkflowState } from '@/lib/workflows';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { BlockList } from './block-list';
@@ -353,7 +354,8 @@ function WorkflowEditor({
   const fields = fieldsOf[entity];
   // What a block can read: the record, the people around it, who started the run, and variables set by any block.
   const variables = [...new Set((kind === 'states' ? states.flatMap((s) => s.steps) : steps).filter((s) => s.type === 'set_variable' && s.settings.key).map((s) => String(s.settings.key)))];
-  const tokens = [...recordTokens(fields), { value: '{{actor.name}}', label: 'Who started it: name' }, ...variables.map((k) => ({ value: `{{var.${k}}}`, label: `Variable: ${k}` }))];
+  const companyValues = valueTokens(usableValues(ruleCatalogue.values, entity));
+  const tokens = [...companyValues, ...recordTokens(fields), { value: '{{actor.name}}', label: 'Who started it: name' }, ...variables.map((k) => ({ value: `{{var.${k}}}`, label: `Variable: ${k}` }))];
 
   const context = { entity, fieldsOf, tokens, operators: catalogue.operators, people: catalogue.people, rules: catalogue.rules.filter((r) => r.entities.includes(entity)), ruleCatalogue, loopMax: catalogue.loop_blocks_max };
   // A field that starts it and is gone (removed, private to someone else, or another company's) stays in the list, to be unticked.
@@ -452,7 +454,7 @@ function WorkflowEditor({
 
       {startMode !== 'manual' && (
         <>
-          <ConditionsInput legend="Starts only if" none="No conditions: it always starts." fields={fields} operators={catalogue.operators} value={conditions} onChange={setConditions} />
+          <ConditionsInput legend="Starts only if" none="No conditions: it always starts." fields={fields} tokens={companyValues} operators={catalogue.operators} value={conditions} onChange={setConditions} />
           <p className="text-sm text-ink-500">{startMode === 'change' ? 'Changes it makes itself do not start it again.' : 'Records it adds itself do not start it again, unless it waited or asked someone first.'}</p>
         </>
       )}

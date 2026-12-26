@@ -27,8 +27,11 @@ import { canEditSql, requirePipelineAdd, withCompanyWide } from '../common/acces
 import { moveToBin } from '../common/recycle.js';
 import { requestWho } from '../common/request-context.js';
 import { FIELDS, type AutoEntity } from './catalogue.js';
-import { loadRecord, stagesOf, stageOf, LINK, WHAT, type Q } from './records.js';
-import { istParts, toWorkingTime, type Schedule } from './timing.js';
+import { loadRecord, pipelineOf, stagesOf, stageOf, LINK, WHAT, type Q } from './records.js';
+import { istParts, istToUtc, toWorkingTime, type Schedule } from './timing.js';
+import { fieldValue } from './conditions.js';
+import { NUMERIC, TYPE_NAME, VALUE_COLS, cleanValue, peopleIn, sayValue, usableIn, valuesFor, type CompanyValue, type Overlay, type ValueType } from './company-values.js';
+import { MONEY, fillText, lookup, type Scope } from './values.js';
 
 /** What a rule gets when it runs: who it acts as, the record, its settings with values filled in, and the clock. */
 export type X = {
@@ -46,6 +49,11 @@ export type X = {
   test: boolean;
   schedule: Schedule;
   daysOff: Set<string>;
+  /** The settings before their values were filled in, and what they are filled from: for the rules that must read a variable as they write it. */
+  raw?: Record<string, any>;
+  scope?: Scope;
+  /** Test mode: what the rules before this one would have made of the variables. */
+  overlay?: Overlay;
 };
 /** What a rule did. `stop` ends the rest of the run (the record moved on). */
 export type Outcome = { message: string; result?: Record<string, unknown>; stop?: string; skipped?: boolean };
@@ -65,6 +73,19 @@ const offsetMs = (o: any) => {
   const u = o?.unit === 'minutes' ? 60_000 : o?.unit === 'hours' ? 3600_000 : DAY;
   return Number.isFinite(n) && n >= 0 ? n * u : DAY;
 };
+/** A deadline: so long after the rule runs, or after a date of the record (`from`), at a clock time in India when one is given (`at`). */
+export function deadlineOf(x: Pick<X, 'now' | 'record'>, setting: unknown): Date {
+  const o = (setting ?? { amount: 1, unit: 'days' }) as { from?: string; at?: string };
+  let base = x.now;
+  if (o.from) {
+    const v = fieldValue(x.record, o.from);
+    if (v === null || v === undefined || v === '') fail('The record has no date to count the deadline from');
+    base = /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? istToUtc(String(v)) : new Date(String(v));
+    if (Number.isNaN(base.getTime())) fail('The field the deadline counts from is not a date');
+  }
+  const at = new Date(base.getTime() + offsetMs(o));
+  return o.at && /^([01]\d|2[0-3]):[0-5]\d$/.test(o.at) ? istToUtc(istParts(at).date, o.at) : at;
+}
 
 /**
  * The rules themselves (CRM-44). Each one goes through the service that owns the record, as the person the rule acts as, under
@@ -128,7 +149,8 @@ export class AutomationExecutors {
 
   /** People from a setting: ids, "owner" (the record's owner) or "me" (the person the rule acts as). Only active members count. */
   private async people(x: X, v: unknown, what = 'people'): Promise<string[]> {
-    const list = (Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(',') : []).map((p) => String(p as string).trim()).filter(Boolean);
+    // A variable or constant in the list may itself hold several people.
+    const list = (Array.isArray(v) ? v.flat() : typeof v === 'string' && v ? v.split(',') : []).filter((p) => p !== null && p !== undefined).map((p) => String(p as string).trim()).filter(Boolean);
     const ids = [...new Set(list.map((p) => (p === 'owner' ? x.record.owner_id : p === 'me' ? x.userId : p)).filter((p): p is string => typeof p === 'string' && UUID.test(p)))];
     if (!ids.length) fail(`Choose the ${what}`);
     const active = (await this.q(x).query(`SELECT id FROM tenant_members() WHERE id = ANY($1::uuid[]) AND status = 'active'`, [ids])).rows.map((r) => r.id as string);
@@ -152,7 +174,7 @@ export class AutomationExecutors {
 
   /** Moves the record to a stage through its own service, as the person: the same checks as dragging it on the board. */
   async moveTo(x: X, stage: string, reason: string): Promise<string> {
-    const stages = await stagesOf(this.q(x), x.entity, x.record.pipeline_id);
+    const stages = await stagesOf(this.q(x), x.entity, pipelineOf(x.entity, x.record));
     const target = stages.find((s) => s.key === stage);
     if (!target) fail('That stage no longer exists');
     if (x.test) return target!.name;
@@ -278,7 +300,7 @@ export class AutomationExecutors {
     if (!['call', 'meeting', 'todo'].includes(kind)) fail('Choose a call, meeting or to-do');
     const subject = text(x.s.subject || 'Contact customer', 'The subject', 200);
     const responsible = await this.person(x, x.s.responsible, x.record.owner_id ?? x.userId, 'responsible person');
-    const deadline = new Date(x.now.getTime() + offsetMs(x.s.due_in ?? { amount: 1, unit: 'days' }));
+    const deadline = deadlineOf(x, x.s.due_in);
     if (x.test) return { message: `Would plan a ${kind === 'todo' ? 'to-do' : kind} “${subject}”` };
     const a = await this.activities.create(this.ctx(x), {
       type: x.entity === 'quote' ? 'invoice' : x.entity, id: x.recordId, kind, subject, description: x.s.description || undefined,
@@ -431,7 +453,7 @@ export class AutomationExecutors {
   async r_tunnel(x: X): Promise<Outcome> {
     if (x.s.mode === 'move') return this.toPipeline(x, x.s.pipeline_id, x.s.stage || null);
     if (x.s.pipeline_id === x.record.pipeline_id) fail('A tunnel goes to another pipeline');
-    return this.copyDeal(x, x.s.pipeline_id, x.s.stage || null, text(x.record.name, 'The deal name', 200), false);
+    return this.copyDeal(x, x.s.pipeline_id, x.s.stage || null, text(x.s.name || x.record.name, 'The deal name', 200), false);
   }
 
   async r_delete_item(x: X): Promise<Outcome> {
@@ -532,7 +554,7 @@ export class AutomationExecutors {
   async r_create_task(x: X): Promise<Outcome> {
     const title = text(x.s.title, 'The task title', 500);
     const responsible = await this.person(x, x.s.responsible, x.record.owner_id ?? x.userId, 'responsible person');
-    const deadline = new Date(x.now.getTime() + offsetMs(x.s.due_in ?? { amount: 1, unit: 'days' }));
+    const deadline = deadlineOf(x, x.s.due_in);
     if (x.test) return { message: `Would create the task “${title}”` };
     const t = await this.tasks.createTask(this.ctx(x), {
       title, description: x.s.description || undefined, responsible_id: responsible, deadline: deadline.toISOString(),
@@ -736,6 +758,121 @@ export class AutomationExecutors {
     const r = (await this.q(x).query(`SELECT id, ${name} AS name, owner_id FROM ${table} WHERE ${field}::text = $1 ORDER BY created_at LIMIT 1`, [String(x.s.value ?? '')])).rows[0];
     if (!r) return { message: `No ${what} matched`, result: { id: null, name: null, owner_id: null } };
     return { message: `Found the ${what} “${r.name}”`, result: r };
+  }
+
+  // ---- Variables (CRM-44) ----------------------------------------------------------------------------------------------------------
+
+  /** Sets a variable to a typed value, a field, a constant or another variable. */
+  r_edit_variable(x: X): Promise<Outcome> {
+    return this.changeVariable(x, async (c, target) => {
+      const raw = (x.raw ?? x.s).value;
+      const given = [];
+      for (const v of Array.isArray(raw) ? raw : [raw]) given.push(await this.valueFor(x, c, target.type, v));
+      const flat = given.flat().filter((v) => v !== null && v !== undefined && v !== '');
+      return { value: cleanValue(target.type, target.multiple, target.multiple ? flat : flat.length > 1 ? flat : flat[0]) };
+    });
+  }
+
+  /** Works out first (+ − × ÷) second and keeps the result in a variable. Amounts count in rupees, so “deal value + 500” adds ₹500. */
+  r_math(x: X): Promise<Outcome> {
+    return this.changeVariable(x, async (c, target) => {
+      if (!NUMERIC.includes(target.type) || target.multiple) fail(`“${target.name}” does not hold one number`);
+      const s = x.raw ?? x.s;
+      const a = await this.operand(x, c, s.first);
+      const b = await this.operand(x, c, s.second);
+      if (s.op === 'divide' && b.n === 0) fail(`Cannot divide by zero${b.what ? `: ${b.what} is 0` : ''}. “${target.name}” stays as it was.`);
+      const r = s.op === 'subtract' ? a.n - b.n : s.op === 'multiply' ? a.n * b.n : s.op === 'divide' ? a.n / b.n : a.n + b.n;
+      if (!Number.isFinite(r) || Math.abs(r) > 1e13) fail('The result is too large');
+      const sign = ({ subtract: '−', multiply: '×', divide: '÷' } as Record<string, string>)[s.op] ?? '+';
+      const show = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 6 });
+      // Six decimals: enough for a rate, and 0.1 + 0.2 is 0.3.
+      const value = target.type === 'money' ? Math.round(Number((r * 100).toFixed(6))) : target.type === 'integer' ? Math.round(Number(r.toFixed(6))) : Number(r.toFixed(6));
+      return { value, how: `${show(a.n)} ${sign} ${show(b.n)}` };
+    });
+  }
+
+  /**
+   * Changes one variable. The row is held from before anything is read until the new value is written, so two rules adding to the same
+   * variable at the same moment both count. Whoever the rule acts as may lack the right to manage automation: the rule itself was set up by
+   * someone who has it, so the write is the company's. Constants never change here, nor in the database (190).
+   */
+  private async changeVariable(x: X, work: (c: Q, target: CompanyValue) => Promise<{ value: unknown; how?: string }>): Promise<Outcome> {
+    const id = String((x.raw ?? x.s).variable_id ?? '');
+    if (!UUID.test(id)) fail('Choose the variable');
+    return this.db.transaction(async (c) => {
+      const row = (await c.query(`SELECT ${VALUE_COLS} FROM automation_values WHERE id = $1${x.test ? '' : ' FOR UPDATE'}`, [id])).rows[0] as CompanyValue | undefined;
+      if (!row) return fail('The variable was deleted');
+      if (row.kind !== 'variable') fail(`“${row.name}” is a constant: it is changed only by hand`);
+      if (!usableIn(row, x.entity, x.record.record_type_id ?? null)) fail(`“${row.name}” cannot be used on this kind of record`);
+      let made: { value: unknown; how?: string };
+      try {
+        made = await work(c, x.overlay?.has(row.id) ? { ...row, value: x.overlay.get(row.id) } : row);
+      } catch (err) {
+        throw err instanceof BadRequestException ? err : new BadRequestException(`“${row.name}”: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const words = sayValue({ type: row.type, value: made.value }, await peopleIn(c, [{ type: row.type, value: made.value }]));
+      const result = { new_value: Array.isArray(made.value) || !['number', 'integer', 'bool'].includes(row.type) ? words : made.value };
+      const what = `“${row.name}” ${words ? `to ${words}` : 'to nothing'}${made.how ? ` (${made.how})` : ''}`;
+      if (x.test) {
+        x.overlay?.set(row.id, made.value);
+        return { message: `Would set ${what}`, result };
+      }
+      await c.query(`UPDATE automation_values SET value = $2::jsonb, updated_by = $3, updated_at = now() WHERE id = $1 AND kind = 'variable'`, [id, JSON.stringify(made.value ?? null), x.userId]);
+      return { message: `Set ${what}`, result };
+    }, { tenantId: x.tenantId, userId: x.userId, system: true });
+  }
+
+  /** What a placeholder reads now, with its type: a variable from the database (not from when the rule was prepared), the rest from the record. */
+  private async read(x: X, c: Q, token: string): Promise<{ v: unknown; type: ValueType | 'text' | null; what: string }> {
+    const path = /^\{\{\s*([a-z_]+(?:\.[A-Za-z0-9_-]+)*)\s*\}\}$/.exec(token.trim())?.[1] ?? '';
+    const [head, key] = path.split('.');
+    if (head === 'variable' || head === 'constant') {
+      const typeId = x.record.record_type_id ?? null;
+      const row = (await c.query(`SELECT ${VALUE_COLS} FROM automation_values WHERE id::text = $1 AND kind = $2`, [String(key).toLowerCase(), head])).rows[0] as CompanyValue | undefined;
+      if (!row || !usableIn(row, x.entity, typeId)) return fail(`A ${head} it reads was deleted`);
+      return { v: x.overlay?.has(row.id) ? x.overlay.get(row.id) : row.value, type: row.type, what: `“${row.name}”` };
+    }
+    const v = x.scope ? lookup(x.scope, path) : head === 'record' ? lookup({ record: x.record, result: {}, today: '' }, path) : null;
+    if (head === 'record') {
+      const custom = path.startsWith('record.custom.') ? (await c.query(`SELECT label, type FROM custom_fields WHERE code = $1`, [path.slice(14)])).rows[0] : null;
+      const f = custom ?? FIELDS[x.entity].find((o) => o.key === key);
+      return { v, type: (f?.type === 'boolean' ? 'bool' : f?.type) ?? null, what: `“${(f?.label as string | undefined) ?? key}”` };
+    }
+    // An earlier rule's amount: the known ones are kept in paise. A new value of an amount comes in words.
+    const last = path.split('.').pop()!;
+    if (typeof v === 'string' && v.startsWith('₹')) return { v: Math.round(Number(v.replace(/[₹,]/g, '')) * 100), type: 'money', what: 'the earlier result' };
+    return { v, type: MONEY.has(last) || (head === 'result' && last === 'total') ? 'money' : null, what: head === 'result' ? 'the earlier result' : path.replace(/[._]/g, ' ') };
+  }
+
+  /** A number for "Math operations", in rupees when it is an amount. */
+  private async operand(x: X, c: Q, raw: unknown): Promise<{ n: number; what: string }> {
+    if (typeof raw !== 'string' || !raw.includes('{{')) {
+      const n = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+      if (!Number.isFinite(n)) fail('Give both numbers');
+      return { n, what: '' };
+    }
+    const { v, type, what } = await this.read(x, c, raw);
+    if (v === null || v === undefined || v === '') fail(`${what} is empty, so there is nothing to work out`);
+    if (Array.isArray(v)) fail(`${what} holds a list, not one number`);
+    const n = Number(v);
+    if ((type && !NUMERIC.includes(type as ValueType)) || typeof v === 'boolean' || !Number.isFinite(n)) fail(`${what} is not a number`);
+    return { n: type === 'money' ? n / 100 : n, what };
+  }
+
+  /** A value for a variable of this type: typed in, or read, with rupees and paise put right between a number and an amount. */
+  private async valueFor(x: X, c: Q, type: ValueType, raw: unknown): Promise<unknown> {
+    if (typeof raw !== 'string' || !raw.includes('{{')) return raw;
+    if (!/^\{\{[^{}]*\}\}$/.test(raw.trim())) {
+      // Words around it: the whole reads as text.
+      return x.scope ? fillText(raw, { ...x.scope, ...(await valuesFor(c, raw, x.entity, x.record.record_type_id ?? null, x.overlay)) }) : raw;
+    }
+    const got = await this.read(x, c, raw);
+    if (got.v === null || got.v === undefined || got.v === '') return null;
+    if (type === 'text' && got.type !== 'text' && x.scope) return fillText(raw.trim(), { ...x.scope, ...(await valuesFor(c, raw, x.entity, x.record.record_type_id ?? null, x.overlay)) });
+    const from = got.type && NUMERIC.includes(got.type as ValueType) ? got.type : null;
+    if (NUMERIC.includes(type) && got.type && !from) fail(`${got.what} is not a number, and the variable holds ${TYPE_NAME[type].toLowerCase()}`);
+    const change = (v: unknown) => (from === 'money' && type !== 'money' ? Number(v) / 100 : from && from !== 'money' && type === 'money' ? Number(v) * 100 : v);
+    return Array.isArray(got.v) ? got.v.map(change) : change(got.v);
   }
 
   // ---- Custom record types (CRM-47) -----------------------------------------------------------------------------------------------

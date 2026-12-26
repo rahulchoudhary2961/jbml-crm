@@ -16,7 +16,9 @@ const LD: AutoEntity[] = ['lead', 'deal'];
 
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field';
+  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field'
+  /** One of the company's variables; a value for the variable chosen in "variable_id"; a number typed in or read from somewhere. */
+  | 'variable' | 'variable_value' | 'operand';
 export type Setting = {
   key: string;
   label: string;
@@ -38,6 +40,8 @@ export type Def = {
   settings: Setting[];
   /** What the rule hands to later rules as {{result.<rule id>.<key>}}. */
   returns?: string[];
+  /** It only reads something for the rules after it, and does nothing by itself. */
+  helper?: boolean;
 };
 
 const opt = (...pairs: [string, string][]) => pairs.map(([value, label]) => ({ value, label }));
@@ -116,6 +120,8 @@ export const RULES: Def[] = [
     { key: 'pipeline_id', label: 'Pipeline', type: 'pipeline', required: true },
     { key: 'stage', label: 'Stage', type: 'stage', hint: 'Empty: the pipeline’s first stage' },
     { key: 'mode', label: 'The deal', type: 'select', options: opt(['copy', 'is copied there'], ['move', 'moves there']), default: 'copy' },
+    { key: 'name', label: 'Name of the copy', type: 'text', hint: 'Empty: the deal’s own name. Not used when the deal moves' },
+    { key: 'owner', label: 'Responsible for the copy', type: 'person' },
   ], { returns: ['deal_id'] }),
   R('delete_item', 'Manage items', 'Delete item', ALL_ITEMS, [], { note: 'Goes to the recycle bin' }),
   R('create_item', 'Manage items', 'Create CRM item', ALL, [
@@ -148,7 +154,7 @@ export const RULES: Def[] = [
   R('modify_company', 'Customer information', 'Modify company', ALL, [{ key: 'fields', label: 'Company fields', type: 'fields', required: true }], { note: 'The first linked company' }),
   R('add_to_exceptions', 'Customer information', 'Add customer to exceptions', LD, [{ key: 'comment', label: 'Comment', type: 'text' }], { note: 'The record stays' }),
   R('modify_details', 'Customer information', 'Modify details', ALL, [{ key: 'fields', label: 'Details (GSTIN, PAN, addresses)', type: 'fields', required: true }]),
-  R('get_details', 'Customer information', 'Get details values', ALL, [], { returns: ['gstin', 'pan', 'state_code', 'billing_address', 'shipping_address'] }),
+  R('get_details', 'Customer information', 'Get details values', ALL, [], { returns: ['gstin', 'pan', 'state_code', 'billing_address', 'shipping_address'], helper: true }),
 
   // Products.
   R('add_product', 'Products', 'Add a product item', SALES, [
@@ -161,7 +167,7 @@ export const RULES: Def[] = [
     { key: 'record_id', label: 'Record (from an earlier rule)', type: 'text', hint: '{{result.<rule>.deal_id}}' },
     { key: 'mode', label: 'Copy or move', type: 'select', options: opt(['copy', 'Copy'], ['move', 'Move']), default: 'copy' },
   ]),
-  R('get_product_info', 'Products', 'Get product item information', SALES, [], { returns: ['count', 'total', 'names'] }),
+  R('get_product_info', 'Products', 'Get product item information', SALES, [], { returns: ['count', 'total', 'names'], helper: true }),
   R('delete_products', 'Products', 'Delete product items', SALES, [{ key: 'product_id', label: 'Only this product (empty: all)', type: 'product' }]),
 
   // Paperwork.
@@ -172,16 +178,26 @@ export const RULES: Def[] = [
   R('pause', 'Flow and data', 'Pause', ALL, [], { note: 'Set how long in “When”; the rules after it wait' }),
   R('wait_lead_stage', 'Flow and data', 'Wait for lead stage', ['lead'], [{ key: 'stages', label: 'Stages', type: 'stages' }, { key: 'any_final', label: 'Or any final stage', type: 'bool', default: false }]),
   R('wait_deal_stage', 'Flow and data', 'Wait for deal stage', ['deal'], [{ key: 'stages', label: 'Stages', type: 'stages' }, { key: 'any_final', label: 'Or any final stage', type: 'bool', default: false }]),
+  R('edit_variable', 'Flow and data', 'Edit variable', ALL_ITEMS, [
+    { key: 'variable_id', label: 'Variable', type: 'variable', required: true },
+    { key: 'value', label: 'New value', type: 'variable_value', hint: 'Left empty, the variable is emptied' },
+  ], { returns: ['new_value'] }),
+  R('math', 'Flow and data', 'Math operations', ALL_ITEMS, [
+    { key: 'variable_id', label: 'Save the result in', type: 'variable', required: true, hint: 'A variable that holds one number or amount' },
+    { key: 'first', label: 'First number', type: 'operand', required: true },
+    { key: 'op', label: 'Operation', type: 'select', required: true, options: opt(['add', '+ add'], ['subtract', '− subtract'], ['multiply', '× multiply'], ['divide', '÷ divide']), default: 'add' },
+    { key: 'second', label: 'Second number', type: 'operand', required: true, hint: 'Amounts count in rupees' },
+  ], { returns: ['new_value'] }),
   R('get_crm_data', 'Flow and data', 'Get CRM data', ALL, [
     { key: 'entity', label: 'Items', type: 'select', options: opt(['lead', 'Leads'], ['deal', 'Deals'], ['contact', 'Contacts'], ['company', 'Companies']), default: 'deal' },
     { key: 'field', label: 'Where field', type: 'text', hint: 'For example owner_id or source' },
     { key: 'value', label: 'Equals', type: 'text' },
-  ], { returns: ['count', 'total_value'] }),
+  ], { returns: ['count', 'total_value'], helper: true }),
   R('get_item_info', 'Flow and data', 'Get CRM item information', ALL, [
     { key: 'entity', label: 'Item', type: 'select', options: opt(['lead', 'Lead'], ['deal', 'Deal'], ['contact', 'Contact'], ['company', 'Company']), default: 'contact' },
     { key: 'field', label: 'Where field', type: 'text', required: true },
     { key: 'value', label: 'Equals', type: 'text', required: true },
-  ], { returns: ['id', 'name', 'owner_id'], note: 'The first match' }),
+  ], { returns: ['id', 'name', 'owner_id'], note: 'The first match', helper: true }),
   P('pause_until_reply', 'Flow and data', 'Pause until the customer replies'),
 
   // Payments and ads.
@@ -209,7 +225,7 @@ export const RULES: Def[] = [
     { key: 'record_type', label: 'Record type', type: 'record_type', required: true },
     { key: 'field', label: 'Where field', type: 'item_field', required: true },
     { key: 'value', label: 'Equals', type: 'text', required: true },
-  ], { returns: ['id', 'name', 'owner_id'], note: 'The first match' }),
+  ], { returns: ['id', 'name', 'owner_id'], note: 'The first match', helper: true }),
   R('spa_delete', 'Custom record types', 'Delete SPA item', ALL, [
     { key: 'item_id', label: 'Item', type: 'text', required: true, hint: 'An item made by an earlier rule: {{result.<rule>.id}}' },
   ], { note: 'Goes to the recycle bin' }),

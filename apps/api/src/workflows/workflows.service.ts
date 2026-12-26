@@ -4,7 +4,8 @@ import { canEditSql, requireAutomation, requireCan, requireRight, hasRight } fro
 import { FIELDS, type FieldDef } from '../automation/catalogue.js';
 import { customFields } from '../automation/custom.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
-import { cleanConditions, OPERATORS } from '../automation/conditions.js';
+import { cleanConditions, conditionKeys, OPERATORS, type Conditions } from '../automation/conditions.js';
+import { VALUE_COLS, conditionProblem, settingsProblem, usableIn, valueRefs, type CompanyValue } from '../automation/company-values.js';
 import { RULES, TRIGGERS } from '../automation/catalogue.js';
 import { WorkflowEngine, type LoopResult } from './engine.js';
 import { STEP_TYPES, STEP_LABELS, START_MODES, EXCLUDED_RULE_TYPES, LOOP_STEPS_MAX, called, canLoop, leftIn, loopOver, problemIn, validateStates, validateSteps, type Known, type State, type Step } from './catalogue.js';
@@ -20,7 +21,7 @@ const NAME_SQL: Record<WorkflowEntity, string> = {
   lead: 'x.name', deal: 'x.name', contact: `concat_ws(' ', x.first_name, x.last_name)`, company: 'x.name', quote: 'x.invoice_number', invoice: 'x.invoice_number',
 };
 /** A company's own field. Its name means nothing once the field is removed, or in another company. */
-const isCustom = (key: string) => /^custom\.cf_[0-9a-f]{10}$/.test(key);
+const isCustom = (key: string) => /^custom\.cf_[0-9a-f]{10}(@time)?$/.test(key);
 /** The state a state-based run (r) is in, by name; NULL for a step-by-step one. */
 const STATE_NAME = `(SELECT x->>'name' FROM jsonb_array_elements(COALESCE(r.states_snapshot, '[]')) x WHERE x->>'id' = r.state) AS state_name`;
 /** How many workflows one company may build (the "limit reached" state). */
@@ -93,7 +94,7 @@ export class WorkflowsService {
   /** `ready`: it is (to be) turned on, so every block must be able to run. One that is off can be saved half done. */
   private async validate(ctx: Ctx, entity: WorkflowEntity, body: Record<string, unknown>, kind: 'sequential' | 'states', ready: boolean) {
     const own = await this.fieldsOf(ctx, entity);
-    const v = refusing(() => this.check(entity, body, own.map((f) => f.key), kind, ready));
+    const v = refusing(() => this.check(entity, body, own.map((f) => f.key), conditionKeys(own), kind, ready));
     const blocks = [...v.steps.map((s) => ({ s, where: '' })), ...v.states.flatMap((st) => st.steps.map((s) => ({ s, where: `“${st.name}”, ` })))];
     const known: Known = { fields: { [entity]: own }, people: [] };
     // A loop may go through another kind of record. What is in it reads those records, so whoever builds it must be able to see them as well.
@@ -111,19 +112,44 @@ export class WorkflowsService {
     for (const { s, where } of blocks) need(`${where}${called(s)}`, problemIn(s, entity, known));
     for (const st of v.states) for (const b of st.buttons) need(`“${st.name}”, the button “${b.label}”`, leftIn(b.who, known));
     need('The person it acts as', leftIn(v.runAs, known));
+    const values = (await this.db.query(`SELECT ${VALUE_COLS} FROM automation_values`, [], ctx)).rows as CompanyValue[];
+    need('Starts only if', conditionProblem(v.startConditions, { values: this.usable(values, entity), fields: own }));
+    for (const { s, where } of blocks) need(`${where}${called(s)}`, this.valuesIn(s, entity, known, values));
+    for (const st of v.states) for (const b of st.buttons) need(`“${st.name}”, the button “${b.label}”`, this.valuesIn({ settings: { who: b.who } } as unknown as Step, entity, known, values));
     return v;
   }
 
-  private check(entity: WorkflowEntity, body: Record<string, unknown>, fields: string[], kind: 'sequential' | 'states', ready: boolean) {
+  private usable(values: CompanyValue[], entity: WorkflowEntity) {
+    return new Map(values.filter((x) => usableIn(x, entity)).map((x) => [x.id, x]));
+  }
+
+  /** Why a block cannot use the company's variables and constants in it (CRM-44), in words, or null. A loop's own blocks act on its records. */
+  private valuesIn(step: Step, entity: WorkflowEntity, known: Known, all: CompanyValue[]): string | null {
+    const values = this.usable(all, entity);
+    const s = step.settings;
+    if (step.type === 'loop') {
+      const over = loopOver(step, entity) as WorkflowEntity;
+      const inner = (Array.isArray(s.steps) ? (s.steps as Step[]) : []).map((x) => this.valuesIn(x, over, known, all)).find(Boolean);
+      if (inner) return inner;
+    }
+    if (valueRefs({ ...s, steps: undefined }).some((id) => !values.has(id))) return 'a variable or constant it uses was deleted or cannot be used here: choose another';
+    const check = { values, fields: known.fields[entity] ?? [], other: { modify_contact: FIELDS.contact, modify_company: FIELDS.company, modify_details: FIELDS.details } };
+    if (step.type === 'condition') return conditionProblem((s.conditions ?? []) as Conditions, check);
+    if (step.type === 'set_field') return settingsProblem('modify_item', [{ key: 'fields', label: 'Fields', type: 'fields' }], s, check);
+    if (step.type === 'rule') return settingsProblem(String(s.rule_type ?? ''), RULES.find((r) => r.type === s.rule_type)?.settings ?? [], (s.settings ?? {}) as Record<string, unknown>, check);
+    return null;
+  }
+
+  private check(entity: WorkflowEntity, body: Record<string, unknown>, fields: string[], checked: string[], kind: 'sequential' | 'states', ready: boolean) {
     const name = String(body.name ?? '').trim();
     if (!name || name.length > 200) throw new BadRequestException('Give the workflow a name (1-200 characters)');
     const startMode = String(body.start_mode ?? '');
     if (!(START_MODES as readonly string[]).includes(startMode)) throw new BadRequestException('Choose when it starts');
     // A custom field that is gone, or is another company's, is kept while the workflow is off: so it can still be imported, opened and turned off.
     const conditions = (raw: unknown, where: string, used: boolean) => {
-      const lost = (Array.isArray(raw) ? raw : []).flat().map((x) => String(x?.field ?? '')).filter((f) => isCustom(f) && !fields.includes(f));
+      const lost = (Array.isArray(raw) ? raw : []).flat().map((x) => String(x?.field ?? '')).filter((f) => isCustom(f) && !checked.includes(f));
       if (lost.length && used) throw new BadRequestException(`${where}: a field it checks is no longer there. Choose another, or turn the workflow off to save it unfinished.`);
-      return cleanConditions(raw, [...fields, ...lost]);
+      return cleanConditions(raw, [...checked, ...lost]);
     };
     const wanted = Array.isArray(body.start_fields) ? body.start_fields.map(String) : [];
     const startFields = wanted.filter((f) => fields.includes(f) || (!ready && isCustom(f)));
