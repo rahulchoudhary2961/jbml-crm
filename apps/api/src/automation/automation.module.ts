@@ -6,6 +6,9 @@ import { AutomationService } from './automation.service.js';
 import { AutomationChannelListener } from './channel-listener.js';
 import { AutomationEngine, AutomationTimer } from './engine.js';
 import { PgJobQueue } from './queue.js';
+import { AutomationTestLogsService } from './test-logs.service.js';
+import { TunnelsService } from './tunnels.service.js';
+import { AutomationValuesService } from './values.service.js';
 
 /**
  * Automation (CRM-44, CRM-45, CRM-36). AutomationEngine is exported so other modules can report events the database cannot see:
@@ -15,7 +18,7 @@ import { PgJobQueue } from './queue.js';
 @Module({
   imports: [DatabaseModule, AuthModule],
   controllers: [AutomationController],
-  providers: [PgJobQueue, AutomationEngine, AutomationService, AutomationTimer, AutomationChannelListener],
+  providers: [PgJobQueue, AutomationEngine, AutomationService, AutomationTimer, AutomationChannelListener, AutomationValuesService, AutomationTestLogsService, TunnelsService],
   exports: [AutomationEngine, AutomationChannelListener],
 })
 export class AutomationModule {}

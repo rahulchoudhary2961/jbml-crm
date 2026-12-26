@@ -6,12 +6,15 @@ import { BUILTIN } from '../documents/builtin-templates.js';
 import { CustomFieldsService, type AnyEntity } from '../custom-fields/custom-fields.service.js';
 import { customFields, typeFields } from './custom.js';
 import { ENTITIES, FIELDS, RULES, TRIGGERS, TRIGGER_COMMON, defOf, withDefaults, type AutoEntity, type FieldDef } from './catalogue.js';
-import { OPERATORS, cleanConditions, describeConditions, meets, type Conditions } from './conditions.js';
-import { inr } from './values.js';
+import { OPERATORS, cleanConditions, conditionKeys, describeConditions, meets, type Conditions } from './conditions.js';
+import { VALUE_COLS, bindConditions, conditionProblem, refOf, settingsProblem, usableIn, valueRefs, valuesFor, type CompanyValue, type Overlay } from './company-values.js';
+import { fillSettings, inr } from './values.js';
+import { cannotGo } from './portable.js';
+import { TEST_LOGS_KEPT } from './test-logs.service.js';
+import { recordIds } from '../common/bulk.js';
 import { AutomationEngine, companyTime } from './engine.js';
 import { loadRecord, pipelineOf, related, stageOf, stagesOf, TABLE, type Q } from './records.js';
 import { cleanTiming, describeTiming, dueAt, istLabel, istParts, type Timing } from './timing.js';
-import { fill } from './values.js';
 import type { X } from './executors.js';
 
 type Ctx = { tenantId: string; userId: string };
@@ -61,7 +64,7 @@ export class AutomationService {
 
   /** The catalogue, the fields rules can read, and the pickers' lists. */
   async catalogue(ctx: Ctx) {
-    const [people, pipelines, leadStages, docStages, products, templates, forms, custom, recordTypes] = await Promise.all([
+    const [people, pipelines, leadStages, docStages, products, templates, forms, custom, recordTypes, values] = await Promise.all([
       this.db.query(`SELECT id, COALESCE(full_name, email) AS name, role FROM tenant_members() WHERE status = 'active' ORDER BY 2`, [], ctx),
       this.db.query(
         `SELECT p.id, p.name, p.is_default, COALESCE(json_agg(json_build_object('key', s.id, 'name', s.name) ORDER BY s.position) FILTER (WHERE s.id IS NOT NULL), '[]') AS stages
@@ -82,6 +85,8 @@ export class AutomationService {
         [],
         ctx
       ),
+      // Which variables and constants there are, for the pickers. What they hold is on their own page.
+      this.db.query(`SELECT id, kind, name, type, multiple, visibility, record_type_id, description FROM automation_values ORDER BY lower(name)`, [], ctx),
     ]);
     const customBy = (e: string) => customFields(custom.rows.filter((c) => c.entity === e), ctx.userId);
     return {
@@ -101,6 +106,7 @@ export class AutomationService {
       templates: [...BUILTIN.map((t) => ({ key: t.key, name: t.name, record_type: t.recordType })), ...templates.rows],
       forms: forms.rows,
       record_types: recordTypes.rows,
+      values: values.rows,
       stage_limit: STAGE_LIMIT,
     };
   }
@@ -131,8 +137,13 @@ export class AutomationService {
       const names = new Map<string, string>([
         ...stages.map((s) => [s.key, s.name] as [string, string]),
         ...(await c.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members()`)).rows.map((p) => [p.id, p.name] as [string, string]),
+        ...(await c.query(`SELECT id, name FROM automation_values WHERE id = ANY($1::uuid[])`, [valueRefs(items.map((i) => i.conditions))])).rows.map((p) => [p.id, p.name] as [string, string]),
       ]);
-      const show = (f: string, v: unknown) => {
+      const show = (f: string, v: unknown): string => {
+        const ref = refOf(v);
+        if (ref) return names.has(ref) ? `“${names.get(ref)}”` : 'a deleted variable';
+        const own = typeof v === 'string' ? /^\{\{\s*record\.(.+?)\s*\}\}$/.exec(v) : null;
+        if (own) return `“${label(own[1])}”`;
         const def = fields.find((x) => x.key === f);
         if (def?.type === 'money') return inr(v);
         if (def?.type === 'bool') return String(v) === 'true' ? 'yes' : 'no';
@@ -151,8 +162,14 @@ export class AutomationService {
 
   // ---- saving --------------------------------------------------------------------------------------------------------------------
 
+  /** The variables and constants that can be used on this kind of record. */
+  private async usable(c: Q, entity: AutoEntity, groupId: string | null): Promise<Map<string, CompanyValue>> {
+    const rows = (await c.query(`SELECT ${VALUE_COLS} FROM automation_values`)).rows as CompanyValue[];
+    return new Map(rows.filter((v) => usableIn(v, entity, entity === 'item' ? groupId : null)).map((v) => [v.id, v]));
+  }
+
   /** Checks one rule or trigger as the screen sends it. */
-  private async clean(c: Q, ctx: Ctx, entity: AutoEntity, stageKeys: Set<string>, raw: Record<string, any>, fields: FieldDef[], members: Set<string>) {
+  private clean(entity: AutoEntity, stageKeys: Set<string>, raw: Record<string, any>, fields: FieldDef[], members: Set<string>, values: Map<string, CompanyValue>) {
     const kind = raw?.kind === 'trigger' ? 'trigger' : 'rule';
     const def = defOf(kind, String(raw?.type ?? ''));
     if (!def) throw new BadRequestException('That rule is not in the catalogue');
@@ -170,7 +187,7 @@ export class AutomationService {
     let conditions: Conditions = [];
     try {
       if (kind === 'rule') timing = cleanTiming(raw.timing, fields.filter((f) => f.type === 'date' || f.type === 'datetime').map((f) => f.key));
-      conditions = cleanConditions(raw.conditions, fields.map((f) => f.key));
+      conditions = cleanConditions(raw.conditions, conditionKeys(fields));
     } catch (e) {
       fail((e as Error).message);
     }
@@ -185,20 +202,32 @@ export class AutomationService {
       if (s.required && empty) fail(`fill in “${s.label}”`);
       if (s.type === 'select' && !empty && s.options && !s.options.some((o) => o.value === v)) fail(`choose a value for “${s.label}”`);
     }
+    const known = { values, fields, other: { modify_contact: FIELDS.contact, modify_company: FIELDS.company, modify_details: FIELDS.details } };
+    const problem = conditionProblem(conditions, known) ?? (kind === 'rule' ? settingsProblem(def.type, def.settings, settings, known) : null);
+    if (problem) fail(problem);
     return {
       id: typeof raw.id === 'string' && UUID.test(raw.id) ? raw.id : null,
       stage, kind, type: def.type, name, with_previous: kind === 'rule' && raw.with_previous === true, settings, timing, conditions, run_as: runAs, enabled: raw.enabled !== false,
     };
   }
 
+  /** Checks one rule for a stage of this kind of record (this pipeline, this record type). Throws in plain words. */
+  async check(c: Q, ctx: Ctx, entity: AutoEntity, groupId: string | null, raw: Record<string, any>) {
+    const stages = new Set((await stagesOf(c, entity, groupId)).map((s) => s.key));
+    const members = new Set((await c.query(`SELECT id FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => r.id as string));
+    return this.clean(entity, stages, raw, await this.fieldsOf(ctx, entity, groupId), members, await this.usable(c, entity, groupId));
+  }
+
   /**
    * Saves a whole board (one kind of record, one pipeline for deals): the screen edits rules locally and saves them together, as
-   * Bitrix24's robot designer does. Rules left out are deleted; the order in the list is the order on each stage.
+   * Bitrix24's robot designer does. Rules left out are deleted; the order in the list is the order on each stage. `loaded`: the ids that
+   * were on the board when it was opened. One added since (a tunnel, by someone else) is then kept, and one deleted since stays deleted.
    */
-  async save(ctx: Ctx, body: { entity?: unknown; pipeline_id?: unknown; items?: unknown }) {
+  async save(ctx: Ctx, body: { entity?: unknown; pipeline_id?: unknown; items?: unknown; loaded?: unknown }) {
     const entity = entityOf(body?.entity);
-    const items = Array.isArray(body?.items) ? (body.items as Record<string, any>[]) : null;
+    let items = Array.isArray(body?.items) ? (body.items as Record<string, any>[]) : null;
     if (!items) throw new BadRequestException('Send the rules');
+    const loaded = Array.isArray(body.loaded) ? body.loaded.filter((x): x is string => typeof x === 'string' && UUID.test(x)) : null;
     const pipelineId = entity === 'deal' || entity === 'item' ? String(body.pipeline_id ?? '') : null;
     if ((entity === 'deal' || entity === 'item') && !UUID.test(pipelineId!)) throw new BadRequestException(entity === 'item' ? 'Choose a record type' : 'Choose a pipeline');
     await requireAutomation(this.db, ctx, entity, 'manage automation rules', pipelineId);
@@ -207,15 +236,20 @@ export class AutomationService {
       if (pipelineId && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [pipelineId])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
       const stageKeys = new Set((await stagesOf(c, entity, pipelineId)).map((s) => s.key));
       const members = new Set((await c.query(`SELECT id FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => r.id as string));
-      const clean = [];
-      for (const raw of items) clean.push(await this.clean(c, ctx, entity, stageKeys, raw, fields, members));
+      const values = await this.usable(c, entity, pipelineId);
+      const now = (await c.query(`SELECT id, stage FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`, [entity, pipelineId])).rows as { id: string; stage: string }[];
+      const existing = new Set(now.map((r) => r.id));
+      if (loaded) items = items!.filter((i) => !loaded.includes(i?.id) || existing.has(i.id));
+      const clean = items!.map((raw) => this.clean(entity, stageKeys, raw, fields, members, values));
+      // Added since the board was opened, so the person saving has not seen them.
+      const unseen = loaded ? now.filter((r) => !loaded.includes(r.id) && !clean.some((x) => x.id === r.id)) : [];
       const per = new Map<string, number>();
+      for (const r of unseen) per.set(r.stage, (per.get(r.stage) ?? 0) + 1);
       for (const r of clean) per.set(r.stage, (per.get(r.stage) ?? 0) + 1);
       if ([...per.values()].some((n) => n > STAGE_LIMIT)) {
         throw new HttpException({ statusCode: 402, limit: true, message: `A stage can hold up to ${STAGE_LIMIT} rules and triggers. Remove some to add more.` }, HttpStatus.PAYMENT_REQUIRED);
       }
-      const existing = new Set((await c.query(`SELECT id FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`, [entity, pipelineId])).rows.map((r) => r.id as string));
-      const keep = clean.filter((r) => r.id && existing.has(r.id)).map((r) => r.id as string);
+      const keep = [...clean.filter((r) => r.id && existing.has(r.id)).map((r) => r.id as string), ...unseen.map((r) => r.id)];
       await c.query(`DELETE FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid AND NOT (id = ANY($3::uuid[]))`, [entity, pipelineId, keep]);
       const pos = new Map<string, number>();
       for (const r of clean) {
@@ -243,11 +277,13 @@ export class AutomationService {
   }
 
   /**
-   * Moves or copies chosen rules to another stage (of another pipeline, for deals). Returns what undo needs. Only between saved
-   * boards: the screen refuses while there are unsaved changes.
+   * Moves or copies chosen rules to another stage (of another pipeline for deals, or of another kind of record). Returns what undo needs.
+   * Only between saved boards: the screen refuses while there are unsaved changes. Rules that would not work on the other kind of record
+   * stay where they are and are named with the reason.
    */
-  async transfer(ctx: Ctx, body: { ids?: unknown; mode?: unknown; to_pipeline_id?: unknown; to_stage?: unknown; entity?: unknown }) {
-    const entity = entityOf(body?.entity);
+  async transfer(ctx: Ctx, body: { ids?: unknown; mode?: unknown; to_pipeline_id?: unknown; to_stage?: unknown; entity?: unknown; to_entity?: unknown }) {
+    const source = entityOf(body?.entity);
+    const entity = body.to_entity === undefined ? source : entityOf(body.to_entity);
     const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
     if (!ids.length) throw new BadRequestException('Select at least one rule');
     const mode = body.mode === 'copy' ? 'copy' : 'move';
@@ -256,21 +292,39 @@ export class AutomationService {
     if (toPipeline !== null && !UUID.test(toPipeline)) throw new BadRequestException(entity === 'item' ? 'Choose a record type' : 'Choose a pipeline');
     // Both ends: rules of one record type can be moved to another, and each has its own permission.
     await requireAutomation(this.db, ctx, entity, 'manage automation rules', toPipeline);
-    if (entity === 'item') await this.requireForRules(ctx, ids);
+    if (source === 'item' || source !== entity) await this.requireForRules(ctx, ids);
+    const fields = await this.fieldsOf(ctx, entity, toPipeline);
     return this.db.transaction(async (c) => {
       if (toPipeline && !(await c.query(`SELECT 1 FROM ${GROUP_TABLE[entity]} WHERE id = $1`, [toPipeline])).rows.length) throw new NotFoundException(entity === 'item' ? 'Record type not found' : 'Pipeline not found');
       if (!(await stagesOf(c, entity, toPipeline)).some((s) => s.key === toStage)) throw new BadRequestException('Choose a stage to move them to');
-      const rows = (await c.query(`SELECT * FROM automation_rules WHERE id = ANY($1::uuid[]) AND entity = $2 ORDER BY kind, position FOR UPDATE`, [ids, entity])).rows;
-      if (rows.length !== ids.length) throw new NotFoundException('Some of those rules no longer exist. Reload and try again.');
+      const chosen = (await c.query(`SELECT * FROM automation_rules WHERE id = ANY($1::uuid[]) AND entity = $2 ORDER BY kind, position FOR UPDATE`, [ids, source])).rows;
+      if (chosen.length !== ids.length) throw new NotFoundException('Some of those rules no longer exist. Reload and try again.');
+      const skipped: { id: string; name: string; reason: string }[] = [];
+      const rows: typeof chosen = [];
+      for (const r of chosen) {
+        // Another kind of record, or another record type: other stages and fields.
+        const other = source !== entity || (entity === 'item' && r.pipeline_id !== toPipeline);
+        let reason = other ? cannotGo(r, entity, fields) : null;
+        if (other && !reason) {
+          try {
+            await this.check(c, ctx, entity, toPipeline, { ...r, stage: toStage });
+          } catch (err) {
+            reason = (err as Error).message.replace(`“${r.name}”: `, '');
+          }
+        }
+        if (reason) skipped.push({ id: r.id, name: r.name, reason });
+        else rows.push(r);
+      }
+      if (!rows.length) throw new BadRequestException(skipped.length === 1 ? `“${skipped[0].name}” cannot go there: ${skipped[0].reason}` : `None of these rules can go there. ${skipped.slice(0, 5).map((s) => `“${s.name}”: ${s.reason}`).join('. ')}`);
       const count = (await c.query(`SELECT count(*)::int AS n FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid AND stage = $3 AND NOT (id = ANY($4::uuid[]))`, [entity, toPipeline, toStage, ids])).rows[0].n;
       if (count + rows.length > STAGE_LIMIT) throw new HttpException({ statusCode: 402, limit: true, message: `A stage can hold up to ${STAGE_LIMIT} rules and triggers.` }, HttpStatus.PAYMENT_REQUIRED);
       const next = async (kind: string) => (await c.query(`SELECT COALESCE(max(position) + 1, 0)::int AS p FROM automation_rules WHERE entity = $1 AND pipeline_id IS NOT DISTINCT FROM $2::uuid AND stage = $3 AND kind = $4`, [entity, toPipeline, toStage, kind])).rows[0].p as number;
       if (mode === 'move') {
-        const before = rows.map((r) => ({ id: r.id, pipeline_id: r.pipeline_id, stage: r.stage, position: r.position }));
+        const before = rows.map((r) => ({ id: r.id, entity: source, pipeline_id: r.pipeline_id, stage: r.stage, position: r.position }));
         for (const r of rows) {
-          await c.query(`UPDATE automation_rules SET pipeline_id = $2, stage = $3, position = $4, updated_by = $5, updated_at = now() WHERE id = $1`, [r.id, toPipeline, toStage, await next(r.kind), ctx.userId]);
+          await c.query(`UPDATE automation_rules SET entity = $6, pipeline_id = $2, stage = $3, position = $4, updated_by = $5, updated_at = now() WHERE id = $1`, [r.id, toPipeline, toStage, await next(r.kind), ctx.userId, entity]);
         }
-        return { mode, moved: rows.length, undo: { mode: 'move', before } };
+        return { mode, moved: rows.length, skipped, undo: { mode: 'move', before } };
       }
       const created: string[] = [];
       for (const r of rows) {
@@ -281,7 +335,7 @@ export class AutomationService {
         )).rows[0].id as string;
         created.push(id);
       }
-      return { mode, copied: created.length, undo: { mode: 'copy', created } };
+      return { mode, copied: created.length, skipped, undo: { mode: 'copy', created } };
     }, ctx);
   }
 
@@ -299,9 +353,22 @@ export class AutomationService {
       if (u?.mode === 'copy' && Array.isArray(u.created)) {
         await c.query(`DELETE FROM automation_rules WHERE id = ANY($1::uuid[])`, [u.created.filter((x: unknown) => typeof x === 'string' && UUID.test(x))]);
       } else if (u?.mode === 'move' && Array.isArray(u.before)) {
+        // Where they go back to comes from the browser, so it is checked like any other move.
+        const allowed = new Map<string, Set<string>>();
         for (const b of u.before) {
           if (!UUID.test(String(b?.id))) continue;
-          await c.query(`UPDATE automation_rules SET pipeline_id = $2, stage = $3, position = $4, updated_at = now() WHERE id = $1`, [b.id, b.pipeline_id ?? null, String(b.stage), Number(b.position) || 0]);
+          const now = (await c.query(`SELECT entity, kind, type FROM automation_rules WHERE id = $1 FOR UPDATE`, [b.id])).rows[0];
+          if (!now) continue;
+          const entity = b.entity === undefined ? (now.entity as AutoEntity) : entityOf(b.entity);
+          const group = entity === 'deal' || entity === 'item' ? String(b.pipeline_id ?? '') : null;
+          if (group !== null && !UUID.test(group)) throw new BadRequestException('Nothing to undo');
+          const key = `${entity}:${group ?? ''}`;
+          if (!allowed.has(key)) {
+            await requireAutomation(this.db, ctx, entity, 'manage automation rules', group);
+            allowed.set(key, new Set((await stagesOf(c, entity, group)).map((s) => s.key)));
+          }
+          if (!allowed.get(key)!.has(String(b.stage)) || !defOf(now.kind, now.type)?.entities.includes(entity)) throw new BadRequestException('The stage they came from is no longer there');
+          await c.query(`UPDATE automation_rules SET entity = $5, pipeline_id = $2, stage = $3, position = $4, updated_at = now() WHERE id = $1`, [b.id, group, String(b.stage), Number(b.position) || 0, entity]);
         }
       } else throw new BadRequestException('Nothing to undo');
     }, ctx);
@@ -340,6 +407,7 @@ export class AutomationService {
         runs: runs.map((r) => ({ ...r, stage_name: stageName(r.stage) })),
         not_run: notRun,
         can_stop: canEdit && runs.some((r) => r.status === 'active'),
+        can_restart: canEdit && (current?.steps?.length > 0 || notRun.length > 0),
       };
     }, ctx);
   }
@@ -356,6 +424,49 @@ export class AutomationService {
     }, ctx);
     const stopped = await this.engine.stopRecord(ctx.tenantId, recordId, `Stopped by ${who}`);
     return { stopped, ...(await this.forRecord(ctx, entity, recordId)) };
+  }
+
+  /** The records a restart is about, when it is for everything a list's filters match. */
+  async restartIds(ctx: Ctx, body: Record<string, any>): Promise<string[]> {
+    const entity = entityOf(body?.entity);
+    return recordIds(body, (f) => {
+      const x = this.engine.exec;
+      if (entity === 'lead') return x.leads.idsMatching(ctx, f);
+      if (entity === 'deal') return x.deals.idsMatching(ctx, f);
+      if (entity !== 'item') return x.invoices.idsMatching(ctx, { ...f, type: entity });
+      if (!UUID.test(String(body.record_type_id ?? ''))) throw new BadRequestException('Choose a record type');
+      return x.items.idsMatching(ctx, String(body.record_type_id), f);
+    });
+  }
+
+  /**
+   * "Restart automation rules" (CRM-44) for chosen records: the rules of the stage each is on run again from the first, and what was still
+   * waiting stops. For people who may change the record. Those left alone come back with their name and why.
+   */
+  async restart(ctx: Ctx, body: Record<string, any>) {
+    const entity = entityOf(body?.entity);
+    const ids = await this.restartIds(ctx, body);
+    const table = TABLE[entity];
+    const name = entity === 'item' ? 'x.title' : entity === 'quote' || entity === 'invoice' ? 'x.invoice_number' : 'x.name';
+    const kind = entity === 'quote' || entity === 'invoice' ? `AND x.invoice_type = '${entity}'` : '';
+    const { rows, by, live } = await this.db.transaction(async (c) => ({
+      rows: (await c.query(`SELECT x.*, ${name} AS shown_name, ${canEditSql(table, 'x')} AS may FROM ${table} x WHERE x.id = ANY($1::uuid[]) AND x.deleted_at IS NULL ${kind}`, [ids])).rows,
+      by: ((await c.query(`SELECT COALESCE(full_name, email) AS n FROM tenant_members() WHERE id = $1`, [ctx.userId])).rows[0]?.n as string | undefined) ?? 'someone',
+      live: new Set((await c.query(`SELECT DISTINCT pipeline_id, stage FROM automation_rules WHERE entity = $1 AND kind = 'rule' AND enabled`, [entity])).rows.map((r) => `${r.pipeline_id ?? ''}:${r.stage}`)),
+    }), ctx);
+    const found = new Map(rows.map((r) => [r.id as string, r]));
+    const skipped: { id: string; name: string; reason: string }[] = [];
+    const go: { id: string; stage: string }[] = [];
+    for (const id of ids) {
+      const r = found.get(id);
+      const stage = r ? stageOf(entity, r) : null;
+      if (!r) skipped.push({ id, name: 'A record you cannot see', reason: 'It is gone, or you do not have access to it' });
+      else if (!r.may) skipped.push({ id, name: r.shown_name ?? 'No name', reason: 'You cannot change this one' });
+      else if (!stage || !live.has(`${pipelineOf(entity, r) ?? ''}:${stage}`)) skipped.push({ id, name: r.shown_name ?? 'No name', reason: 'Its stage has no rules' });
+      else go.push({ id, stage });
+    }
+    await this.engine.restart(ctx.tenantId, entity, go, by);
+    return { done: go.length, skipped };
   }
 
   // ---- working hours -------------------------------------------------------------------------------------------------------------
@@ -415,6 +526,7 @@ export class AutomationService {
     const time = await companyTime(q);
     let stage = typeof body.stage === 'string' && stages.some((s) => s.key === body.stage) ? (body.stage as string) : stageOf('deal', deal)!;
     const results: Record<string, Record<string, unknown>> = {};
+    const overlay: Overlay = new Map();
     for (let hop = 0; hop < 10; hop++) {
       const st = stages.find((s) => s.key === stage);
       log.push({ stage, status: 'stage', text: `The deal enters “${st?.name ?? stage}”` });
@@ -430,7 +542,7 @@ export class AutomationService {
           log.push({ stage, rule: r.name, status: 'failed', text: due.error });
           continue;
         }
-        if (!meets(r.conditions as Conditions, record, due.at)) {
+        if (!meets(await bindConditions(q, r.conditions as Conditions, record, 'deal', null, overlay), record, due.at)) {
           log.push({ stage, rule: r.name, status: 'skipped', text: 'Its conditions would not be met', when });
           continue;
         }
@@ -444,9 +556,11 @@ export class AutomationService {
           continue;
         }
         const rel = await related(q, record);
+        const raw = withDefaults(def, r.settings);
+        const scope = { record, ...rel, ...(await valuesFor(q, raw, 'deal', null, overlay)), stage: st ?? null, result: results, today: istParts(due.at).date };
         const x: X = {
           tenantId: ctx.tenantId, userId: runAs, entity: 'deal', recordId: dealId, record, ruleId: r.id, runId: null, now: due.at, test: true,
-          s: fill(withDefaults(def, r.settings), { record, ...rel, stage: st ?? null, result: results, today: istParts(due.at).date }) as Record<string, any>,
+          s: fillSettings(raw, scope) as Record<string, any>, raw, scope, overlay,
           schedule: time.schedule, daysOff: time.daysOff,
         };
         try {
@@ -468,7 +582,16 @@ export class AutomationService {
       if (next === 'won' || next === 'lost') record.status = next;
       stage = next;
     }
-    return { deal: { id: deal.id, name: deal.name }, steps: log, changed_nothing: true };
+    const logId = await this.db.transaction(async (c) => {
+      const pipeline = (await c.query(`SELECT name FROM pipelines WHERE id = $1`, [deal.pipeline_id])).rows[0]?.name ?? 'A pipeline';
+      const id = (await c.query(
+        `INSERT INTO automation_test_logs (tenant_id, name, pipeline_id, pipeline_name, deal_id, deal_name, steps, errors, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+        [ctx.tenantId, `Test on ${istLabel(now)}`, deal.pipeline_id, pipeline, deal.id, deal.name, JSON.stringify(log), log.filter((l) => l.status === 'failed').length, ctx.userId]
+      )).rows[0].id as string;
+      await c.query(`DELETE FROM automation_test_logs WHERE id IN (SELECT id FROM automation_test_logs ORDER BY created_at DESC, id OFFSET ${TEST_LOGS_KEPT})`);
+      return id;
+    }, ctx);
+    return { deal: { id: deal.id, name: deal.name }, steps: log, changed_nothing: true, log_id: logId };
   }
 }
 

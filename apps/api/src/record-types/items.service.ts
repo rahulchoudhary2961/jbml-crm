@@ -403,7 +403,7 @@ export class ItemsService {
   }
 
   /** Ids of everything a list's filter matches, for bulk actions on "all N matching". */
-  private async idsMatching(ctx: ItemCtx, typeId: string, filter: Record<string, unknown>): Promise<string[]> {
+  async idsMatching(ctx: ItemCtx, typeId: string, filter: Record<string, unknown>): Promise<string[]> {
     return this.db.transaction(async (client) => {
       const { q, defs } = await this.setup(ctx, typeId, filter, client);
       const params: unknown[] = [typeId];
