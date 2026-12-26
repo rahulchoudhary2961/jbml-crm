@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { requireRight } from '../common/access.js';
+import { hasRight, requireRight } from '../common/access.js';
 import { normalizePhone } from '../common/db-helpers.js';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -12,7 +12,7 @@ const PAGE = 50;
 
 /**
  * The exceptions list (CRM-35): phone numbers and emails that never create a lead or deal on their own from an incoming email or
- * call. Changing it needs the "exclusions and exceptions" right; the channels that open new records (phase 9) ask isBlocked().
+ * call. Seeing it and changing it are two rights (200); the channels that open new records (phase 9) ask isBlocked().
  */
 @Injectable()
 export class ExceptionsService {
@@ -23,29 +23,31 @@ export class ExceptionsService {
   }
 
   async list(ctx: Ctx, raw: Record<string, unknown>) {
-    await this.allowed(ctx);
+    await requireRight(this.db, ctx, 'exceptions_view', 'see the exceptions list');
+    const canEdit = await hasRight(this.db, ctx, 'exceptions');
     const search = typeof raw.search === 'string' ? raw.search.trim().slice(0, 100) : '';
     const skip = Math.max(parseInt(String(raw.skip ?? '0'), 10) || 0, 0);
     const take = Math.min(Math.max(parseInt(String(raw.take ?? PAGE), 10) || PAGE, 1), 200);
+    const kind = raw.kind === 'phone' || raw.kind === 'email' ? raw.kind : '';
     const like = `%${search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     const digits = search.replace(/\D/g, '');
-    const where = `($1 = '' OR e.value ILIKE $2 OR e.comment ILIKE $2 OR (length($3) >= 4 AND e.kind = 'phone' AND e.key LIKE '%' || $3 || '%'))`;
+    const where = `($1 = '' OR e.value ILIKE $2 OR e.comment ILIKE $2 OR (length($3) >= 4 AND e.kind = 'phone' AND e.key LIKE '%' || $3 || '%')) AND ($4 = '' OR e.kind = $4)`;
     const r = await this.db.query(
       `SELECT e.id, e.kind, e.value, e.comment, e.lead_id, e.created_by, e.created_at, COALESCE(u.full_name, u.email) AS created_by_name,
               (SELECT l.name FROM leads l WHERE l.id = e.lead_id) AS lead_name, count(*) OVER ()::int AS full_count
          FROM crm_exceptions e LEFT JOIN tenant_members() u ON u.id = e.created_by
         WHERE ${where} ORDER BY e.created_at DESC, e.id LIMIT ${take} OFFSET ${skip}`,
-      [search, like, digits],
+      [search, like, digits, kind],
       ctx
     );
     let total: number = r.rows[0]?.full_count ?? 0;
-    if (r.rows.length === 0 && skip > 0) total = (await this.db.query(`SELECT count(*)::int AS n FROM crm_exceptions e WHERE ${where}`, [search, like, digits], ctx)).rows[0].n;
+    if (r.rows.length === 0 && skip > 0) total = (await this.db.query(`SELECT count(*)::int AS n FROM crm_exceptions e WHERE ${where}`, [search, like, digits, kind], ctx)).rows[0].n;
     const all = (await this.db.query(`SELECT count(*)::int AS n FROM crm_exceptions`, [], ctx)).rows[0].n as number;
-    return { entries: r.rows.map(({ full_count: _c, ...e }) => e), total, all_count: all };
+    return { entries: r.rows.map(({ full_count: _c, ...e }) => e), total, all_count: all, can_edit: canEdit };
   }
 
   /**
-   * One entry per line: a phone number or an email, then optionally " | a comment". A line that is neither is returned with the
+   * One entry per line: a phone number or an email, then optionally a comment after "|" or ";", whichever comes first. A line that is neither is returned with the
    * reason, and does not stop the others; one already on the list is counted, not added twice.
    */
   async add(ctx: Ctx, body: { text?: unknown; comment?: unknown }) {
@@ -58,7 +60,7 @@ export class ExceptionsService {
     const rejected: { line: string; reason: string }[] = [];
     const entries = new Map<string, { kind: 'phone' | 'email'; value: string; key: string; comment: string | null }>();
     for (const line of lines) {
-      const bar = line.indexOf('|');
+      const bar = line.search(/[|;]/);
       const value = (bar < 0 ? line : line.slice(0, bar)).trim();
       const comment = ((bar < 0 ? '' : line.slice(bar + 1).trim()) || shared).slice(0, 300) || null;
       if (value.includes('@')) {
@@ -83,6 +85,33 @@ export class ExceptionsService {
       added = r.rows.length;
     }
     return { added, already_listed: list.length - added, rejected };
+  }
+
+  /**
+   * Every phone number and email of a deal's contact and company, from the deal's menu. They are read here, as the person, so nothing the
+   * person cannot see is added or told. The deal, the contact and the company stay as they are.
+   */
+  async addFromDeal(ctx: Ctx, dealId: string) {
+    await this.allowed(ctx);
+    if (!UUID.test(String(dealId))) throw new NotFoundException('Deal not found');
+    const deal = (
+      await this.db.query(
+        `SELECT d.name, c.phone AS c_phone, c.email AS c_email, c.phones AS c_phones, c.emails AS c_emails, o.phone AS o_phone, o.email AS o_email, o.phones AS o_phones, o.emails AS o_emails
+           FROM deals d
+           LEFT JOIN contacts c ON c.id = d.contact_id AND c.deleted_at IS NULL
+           LEFT JOIN companies o ON o.id = d.company_id AND o.deleted_at IS NULL
+          WHERE d.id = $1 AND d.deleted_at IS NULL`,
+        [dealId],
+        ctx
+      )
+    ).rows[0];
+    if (!deal) throw new NotFoundException('Deal not found');
+    const more = (points: unknown) => (Array.isArray(points) ? points.map((p) => (typeof p === 'string' ? p : p?.value)) : []);
+    const all = [deal.c_phone, ...more(deal.c_phones), deal.c_email, ...more(deal.c_emails), deal.o_phone, ...more(deal.o_phones), deal.o_email, ...more(deal.o_emails)];
+    // A bar or a semicolon inside a value would start a comment.
+    const values = [...new Set(all.filter((v): v is string => typeof v === 'string').map((v) => v.replace(/[|;\r\n]/g, ' ').trim()).filter(Boolean))];
+    if (values.length === 0) throw new BadRequestException('The contact and company of this deal have no phone number or email that you can see');
+    return this.add(ctx, { text: values.join('\n'), comment: `From the deal “${String(deal.name).slice(0, 200)}”` });
   }
 
   async setComment(ctx: Ctx, id: string, comment: unknown) {

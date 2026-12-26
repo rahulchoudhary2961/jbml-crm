@@ -20,6 +20,11 @@ export class ExceptionsController {
     return this.exceptions.add(ctx(req), body ?? {});
   }
 
+  @Post('from-deal/:dealId')
+  async addFromDeal(@NestRequest() req: any, @Param('dealId') dealId: string) {
+    return this.exceptions.addFromDeal(ctx(req), dealId);
+  }
+
   @Post('remove')
   async removeMany(@NestRequest() req: any, @Body() body: any) {
     return this.exceptions.remove(ctx(req), body?.ids);

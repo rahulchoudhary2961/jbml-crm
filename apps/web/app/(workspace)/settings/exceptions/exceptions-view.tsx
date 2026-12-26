@@ -24,6 +24,8 @@ interface Page {
   total: number;
   /** Entries before any search, so "none yet" is told apart from "none match". */
   all_count: number;
+  /** Seeing the list and changing it are two rights. */
+  can_edit: boolean;
 }
 interface AddResult {
   added: number;
@@ -43,6 +45,7 @@ export function ExceptionsView() {
   const [error, setError] = useState<unknown>(null);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
+  const [kind, setKind] = useState<'' | Entry['kind']>('');
   const [page, setPage] = useState(0);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [text, setText] = useState('');
@@ -64,12 +67,13 @@ export function ExceptionsView() {
     try {
       const qs = new URLSearchParams({ take: String(PAGE), skip: String(page * PAGE) });
       if (q) qs.set('search', q);
+      if (kind) qs.set('kind', kind);
       setData(await api<Page>(`/crm-exceptions?${qs}`));
       setError(null);
     } catch (err) {
       setError(err);
     }
-  }, [q, page]);
+  }, [q, kind, page]);
   useEffect(() => {
     // Loading the list when the page, search or paging changes is what this effect is for.
     void load();
@@ -105,6 +109,7 @@ export function ExceptionsView() {
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE));
   const rows = data?.entries ?? [];
+  const canEdit = data?.can_edit ?? false;
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
@@ -116,17 +121,18 @@ export function ExceptionsView() {
         <p className="text-base text-ink-500">Phone numbers and emails that never create a lead or deal on their own from an incoming email or call. Web forms and chats are not blocked.</p>
       </div>
 
-      <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4" aria-label="Add to the list">
+      {data && !canEdit && <p className="text-sm text-ink-500">You can see this list. Changing it needs the right to manage exceptions, which an admin can give your role.</p>}
+      {canEdit && <section className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4" aria-label="Add to the list">
         <label className="flex flex-col gap-1 text-sm font-medium">
           Phone numbers and emails, one per line
           <textarea
             className="min-h-24 rounded-md border border-line bg-surface px-3 py-2 text-base font-normal"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={'98765 43210 | Sales calls\nspam@example.in'}
+            placeholder={'98765 43210 | Sales calls\nspam@example.in; Newsletters'}
           />
         </label>
-        <p className="text-sm text-ink-500">Add a comment to a line after a bar, like “98765 43210 | Sales calls”, or one comment for all of them below.</p>
+        <p className="text-sm text-ink-500">Add a comment to a line after “|” or “;”, like “98765 43210 | Sales calls”, or one comment for all of them below.</p>
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex min-w-56 flex-1 flex-col gap-1 text-sm font-medium">
             Comment for every line (optional)
@@ -158,7 +164,7 @@ export function ExceptionsView() {
             {notice}
           </p>
         )}
-      </section>
+      </section>}
 
       {error ? (
         <ErrorState error={error} onRetry={() => void load()} what="exceptions" />
@@ -169,12 +175,26 @@ export function ExceptionsView() {
           <Skeleton className="h-10 w-full" />
         </div>
       ) : data.all_count === 0 ? (
-        <StateBox title="Nothing on the list yet">Add numbers and emails above, or mark a lead “do not contact” and its numbers and emails are added for you.</StateBox>
+        <StateBox title="Nothing on the list yet">{canEdit ? 'Add numbers and emails above, or mark' : 'Mark'} a lead “do not contact” and its numbers and emails are added for you.</StateBox>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
             <input type="search" aria-label="Search the list" placeholder="Search a number, email or comment" className={`${field} min-w-56 flex-1`} value={search} onChange={(e) => setSearch(e.target.value)} />
-            {ticked.size > 0 && (
+            <select
+              aria-label="Type"
+              className={field}
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value as typeof kind);
+                setPage(0);
+                setTicked(new Set());
+              }}
+            >
+              <option value="">Phones and emails</option>
+              <option value="phone">Phone numbers</option>
+              <option value="email">Emails</option>
+            </select>
+            {canEdit && ticked.size > 0 && (
               <Button variant="danger" size="sm" onClick={() => void remove([...ticked])}>
                 Remove {ticked.size} selected
               </Button>
@@ -193,9 +213,10 @@ export function ExceptionsView() {
                   onClick={() => {
                     setSearch('');
                     setQ('');
+                    setKind('');
                   }}
                 >
-                  Clear the search
+                  Clear the search and filter
                 </Button>
               }
             >
@@ -206,25 +227,25 @@ export function ExceptionsView() {
               <table className="w-full text-sm">
                 <thead className="bg-surface-subtle text-ink-500">
                   <tr>
-                    <th className="w-8 p-3">
+                    {canEdit && <th className="w-8 p-3">
                       <input
                         type="checkbox"
                         aria-label="Select all on this page"
                         checked={rows.length > 0 && rows.every((r) => ticked.has(r.id))}
                         onChange={(e) => setTicked(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())}
                       />
-                    </th>
+                    </th>}
                     <th className="p-3 text-left">Number or email</th>
                     <th className="p-3 text-left">Comment</th>
                     <th className="p-3 text-left">Added</th>
                     <th className="p-3 text-left">From</th>
-                    <th className="w-20 p-3" />
+                    {canEdit && <th className="w-20 p-3" />}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
                   {rows.map((e) => (
                     <tr key={e.id} className="hover:bg-surface-subtle">
-                      <td className="p-3">
+                      {canEdit && <td className="p-3">
                         <input
                           type="checkbox"
                           aria-label={`Select ${e.value}`}
@@ -238,7 +259,7 @@ export function ExceptionsView() {
                             })
                           }
                         />
-                      </td>
+                      </td>}
                       <td className="p-3">
                         <span className="font-mono">{e.value}</span> <span className="ml-1 rounded-sm bg-surface-subtle px-1 text-xs text-ink-500">{e.kind === 'phone' ? 'Phone' : 'Email'}</span>
                       </td>
@@ -247,7 +268,7 @@ export function ExceptionsView() {
                           label="Comment"
                           display={e.comment ?? '—'}
                           raw={e.comment}
-                          canEdit
+                          canEdit={canEdit}
                           onSave={async (v) => {
                             const r = await api<{ comment: string | null }>(`/crm-exceptions/${e.id}`, { method: 'PUT', body: { comment: v } });
                             setData((d) => (d ? { ...d, entries: d.entries.map((x) => (x.id === e.id ? { ...x, comment: r.comment } : x)) } : d));
@@ -267,11 +288,11 @@ export function ExceptionsView() {
                           '—'
                         )}
                       </td>
-                      <td className="p-3 text-right">
+                      {canEdit && <td className="p-3 text-right">
                         <Button size="sm" onClick={() => void remove([e.id])}>
                           Remove
                         </Button>
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
