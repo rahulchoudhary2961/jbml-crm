@@ -4,8 +4,8 @@ import { requireRight } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The company's CRM settings. Everyone reads them; people with the "CRM settings" right change them. */
-export const CRM_SETTING_DEFAULTS = { repeat_sales: true, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null };
-const COLUMNS = 'repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days';
+export const CRM_SETTING_DEFAULTS = { repeat_sales: true, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false };
+const COLUMNS = 'repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates';
 
 @Controller('crm-settings')
 @UseGuards(AuthGuard)
@@ -32,7 +32,10 @@ export class CrmSettingsController {
     if (free !== undefined && typeof free !== 'boolean') throw new BadRequestException('allow_free_product_lines must be true or false');
     // quote_valid_days (CRM-39): a new quote is valid until its date plus this many days. Null means no date.
     const valid = body?.quote_valid_days;
-    if (repeat === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined) throw new BadRequestException('Nothing to change');
+    // auto_merge_duplicates (CRM-22): the search for duplicates merges contacts and companies that are the same in everything.
+    const auto = body?.auto_merge_duplicates;
+    if (auto !== undefined && typeof auto !== 'boolean') throw new BadRequestException('auto_merge_duplicates must be true or false');
+    if (repeat === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined && auto === undefined) throw new BadRequestException('Nothing to change');
     if (valid !== undefined && valid !== null && (!Number.isInteger(valid) || valid < 1 || valid > 365)) {
       throw new BadRequestException('quote_valid_days must be a whole number of days from 1 to 365, or null for no date');
     }
@@ -42,15 +45,15 @@ export class CrmSettingsController {
       throw new BadRequestException('planned_window_minutes must be a whole number of minutes from 1 to 1440');
     }
     const r = await this.db.query(
-      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days)
-       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int)
+      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates)
+       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int, COALESCE($8, false))
        ON CONFLICT (tenant_id) DO UPDATE SET repeat_sales = COALESCE($2, crm_settings.repeat_sales),
          planned_window_minutes = COALESCE($3, crm_settings.planned_window_minutes), crm_mode = COALESCE($4, crm_settings.crm_mode),
          allow_free_product_lines = COALESCE($5, crm_settings.allow_free_product_lines),
-         quote_valid_days = CASE WHEN $7::boolean THEN $6::int ELSE crm_settings.quote_valid_days END, updated_at = now()
+         quote_valid_days = CASE WHEN $7::boolean THEN $6::int ELSE crm_settings.quote_valid_days END, auto_merge_duplicates = COALESCE($8, crm_settings.auto_merge_duplicates), updated_at = now()
        RETURNING ${COLUMNS}`,
-      // The last value says whether the validity was sent at all: sent as null, it is cleared.
-      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined],
+      // The value after the validity says whether the validity was sent at all: sent as null, it is cleared.
+      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined, auto ?? null],
       { tenantId: req.tenantId, userId: req.userId }
     );
     return { ...CRM_SETTING_DEFAULTS, ...r.rows[0] };
