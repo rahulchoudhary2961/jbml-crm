@@ -154,7 +154,7 @@ export function MergeDialog({ kind, ids, onClose, onMerged }: { kind: MergeKind;
               </tbody>
             </table>
           </div>
-          {data.fields.length === 0 && <p className="text-base text-ink-500">The fields do not differ. What is empty on the {kind} you keep is filled from the others.</p>}
+          <p className="text-base text-ink-500">{data.fields.length === 0 && 'The fields do not differ. '}What is empty on the {kind} you keep is filled from the others.</p>
           {kind !== 'deal' && data.phones.length + data.emails.length > 0 && (
             <p className="text-base text-ink-500">All phones and emails are kept: {[...data.phones, ...data.emails].join(', ')}.</p>
           )}

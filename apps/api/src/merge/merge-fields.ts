@@ -53,6 +53,14 @@ export const MERGE_FIELDS: Record<MergeKind, MergeField[]> = {
 };
 
 const blank = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
+/** Whether two records both have phones, or both emails, and not the same ones: then they are not exactly the same person. */
+export function pointsDiffer(rows: Row[]): boolean {
+  return ([['phones', 'phone'], ['emails', 'email']] as const).some(([k, point]) => {
+    const sets = rows.map((r) => [...new Set(((r[k] as Point[] | null) ?? []).map((p) => pointKey(p?.value, point)).filter(Boolean))].sort().join()).filter(Boolean);
+    return new Set(sets).size > 1;
+  });
+}
+
 /** The first column decides whether a field of several has a value. */
 export const isBlank = (f: MergeField, r: Row) => blank(r[f.columns[0]]);
 const valueKey = (f: MergeField, r: Row) => JSON.stringify(f.columns.map((c) => (r[c] instanceof Date ? (r[c] as Date).toISOString() : typeof r[c] === 'string' ? (r[c] as string).trim() : (r[c] ?? null))));
@@ -118,8 +126,9 @@ export function resolveMerge(kind: MergeKind, keep: Row, others: Row[], picks: R
     // Somebody who asked to be left out of exports stays out.
     if (keep.include_in_export !== false && others.some((r) => r.include_in_export === false)) out.set.include_in_export = false;
   }
-  // The state and PAN are inside the GSTIN.
-  if (kind === 'company' && typeof out.set.gstin === 'string') Object.assign(out.set, { state_code: out.set.gstin.slice(0, 2), pan: out.set.gstin.slice(2, 12) });
+  // The state and PAN are inside the GSTIN, whoever was chosen for them.
+  const gstin = kind === 'company' ? ((out.set.gstin ?? keep.gstin) as string | null) : null;
+  if (gstin) Object.assign(out.set, { state_code: gstin.slice(0, 2), pan: gstin.slice(2, 12) });
   return out;
 }
 const pointKey = (v: unknown, kind: 'phone' | 'email') => (typeof v === 'string' ? ((kind === 'phone' ? phoneKey(v) : null) ?? v.trim().toLowerCase()) : '');

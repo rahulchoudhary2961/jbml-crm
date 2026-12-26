@@ -7,7 +7,7 @@ import { moveToBin } from '../common/recycle.js';
 import { CustomFieldsService, canSee } from '../custom-fields/custom-fields.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { refreshTotals } from '../record-products/record-products.service.js';
-import { KINDS, MAX_MERGE, MERGE_FIELDS, TABLES, isBlank, resolveMerge, type MergeKind } from './merge-fields.js';
+import { KINDS, MAX_MERGE, MERGE_FIELDS, TABLES, isBlank, pointsDiffer, resolveMerge, type MergeKind } from './merge-fields.js';
 
 type Ctx = { tenantId: string; userId: string };
 type Row = Record<string, any>;
@@ -131,7 +131,7 @@ export class MergeService {
         const d = defs.find((x) => x.code === code);
         return d && !d.visible_to ? d.label : null;
       });
-      if (automatic && (r.differ.length || r.left_out.length)) throw new BadRequestException('These records are not exactly the same');
+      if (automatic && (r.differ.length || pointsDiffer(rows))) throw new BadRequestException('These records are not exactly the same');
       if (kind === 'deal') this.money(keep, others, r, picks, allProducts);
 
       const sets = Object.entries(r.set);
@@ -151,7 +151,10 @@ export class MergeService {
                FROM record_products WHERE deal_id = ANY($2::uuid[])) x WHERE x.id = r.id`, [keepId, otherIds]));
         await refreshTotals(client as never, 'deals', keepId, ctx);
       }
+      // Records that only move to the kept one start no rules or workflows (213).
+      await client.query(`SELECT set_config('app.moving_links', 'on', true)`);
       await client.query(`SELECT crm_merge_links($1, $2, $3::uuid[])`, [kind, keepId, otherIds]);
+      await client.query(`SELECT set_config('app.moving_links', '', true)`);
 
       // As the person: the database refuses a record their role may not delete, and with it the whole merge.
       const binned = await moveToBin(client, TABLES[kind], otherIds, ctx.userId);
@@ -160,7 +163,7 @@ export class MergeService {
 
       const names = others.map((x) => `“${nameOf(kind, x)}”`).join(', ');
       const body2 = [
-        `Merged ${names} into this ${kind}${automatic ? ' by itself, because they were exactly the same' : ''}.`,
+        `Merged ${names} into this ${kind}${automatic ? ' automatically, because they were exactly the same' : ''}.`,
         r.taken.length ? `Taken over: ${r.taken.join(', ')}.` : '',
         r.left_out.length ? `Did not fit (10 phones and 10 emails at most): ${r.left_out.join(', ')}.` : '',
       ].filter(Boolean).join(' ').slice(0, 5000);

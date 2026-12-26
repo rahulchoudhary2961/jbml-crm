@@ -33,6 +33,7 @@ import { HoverCard } from '@/components/crm/HoverCard';
 import { useListChannel } from '@/components/crm/useListChannel';
 import { BulkTaskDialog } from '@/components/crm/BulkTaskDialog';
 import { RestartProgress, RestartRules } from '@/components/crm/RestartRules';
+import { MergeButton } from '@/components/crm/MergeRecords';
 import { BulkObserversDialog } from '@/components/crm/Observers';
 
 type View = 'open' | 'won' | 'lost';
@@ -712,6 +713,7 @@ export function DealsView() {
           <Button size="sm" onClick={() => setTaskFor(true)}>Create task…</Button>
           <Button size="sm" onClick={() => setWatchFor(true)}>Observers…</Button>
           {canEditDeals && <RestartRules entity="deal" count={bulkCount} {...(allMatching ? { filter: Object.fromEntries(new URLSearchParams(filterQs)) } : { ids: visibleSelected })} onStarted={() => { setSelected(new Set()); setAllMatching(false); }} />}
+          {!allMatching && <MergeButton kind="deal" ids={visibleSelected} onMerged={(text) => { setNotice({ ok: true, text }); setSelected(new Set()); void loadBoard(); announce(); }} />}
           <Button size="sm" onClick={() => void setVisible(true)}>Visible to everyone</Button>
           <Button size="sm" onClick={() => void setVisible(false)}>Hide from others</Button>
           <Button size="sm" onClick={() => setBulk('delete')}>Delete</Button>
