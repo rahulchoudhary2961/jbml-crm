@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
@@ -31,7 +32,7 @@ import { loadRecord, pipelineOf, stagesOf, stageOf, LINK, WHAT, type Q } from '.
 import { istParts, istToUtc, toWorkingTime, type Schedule } from './timing.js';
 import { fieldValue } from './conditions.js';
 import { NUMERIC, TYPE_NAME, VALUE_COLS, cleanValue, peopleIn, sayValue, usableIn, valuesFor, type CompanyValue, type Overlay, type ValueType } from './company-values.js';
-import { MONEY, fillText, lookup, type Scope } from './values.js';
+import { MONEY, fillText, inr, lookup, type Scope } from './values.js';
 
 /** What a rule gets when it runs: who it acts as, the record, its settings with values filled in, and the clock. */
 export type X = {
@@ -67,6 +68,8 @@ const text = (v: unknown, what: string, max = 5000) => {
   if (!t) fail(`${what} is empty`);
   return t.slice(0, max);
 };
+/** A day the way people here write it: 26 Dec 2026. */
+const dayInIndia = (d: Date | string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).replace('Sept', 'Sep');
 const DAY = 24 * 3600 * 1000;
 const offsetMs = (o: any) => {
   const n = Number(o?.amount ?? 0);
@@ -758,6 +761,46 @@ export class AutomationExecutors {
     const r = (await this.q(x).query(`SELECT id, ${name} AS name, owner_id FROM ${table} WHERE ${field}::text = $1 ORDER BY created_at LIMIT 1`, [String(x.s.value ?? '')])).rows[0];
     if (!r) return { message: `No ${what} matched`, result: { id: null, name: null, owner_id: null } };
     return { message: `Found the ${what} “${r.name}”`, result: r };
+  }
+
+  /** What was billed and paid: on an invoice, or on all invoices of a deal. Cancelled ones do not count. */
+  async r_get_payment_info(x: X): Promise<Outcome> {
+    const mine = x.entity === 'deal' ? 'i.deal_id' : 'i.id';
+    const where = `${mine} = $1 AND i.invoice_type = 'invoice' AND i.deleted_at IS NULL AND i.status <> 'cancelled'`;
+    const t = (await this.q(x).query(
+      `SELECT count(*)::int AS n, COALESCE(sum(i.total_in_paise), 0)::bigint AS total, COALESCE(sum(i.paid_amount_in_paise), 0)::bigint AS paid,
+              COALESCE(sum(greatest(i.total_in_paise - i.paid_amount_in_paise, 0)), 0)::bigint AS owed FROM invoices i WHERE ${where}`, [x.recordId])).rows[0];
+    const last = (await this.q(x).query(`SELECT p.paid_at, p.payment_method FROM invoice_payments p JOIN invoices i ON i.id = p.invoice_id WHERE ${where} ORDER BY p.paid_at DESC, p.created_at DESC LIMIT 1`, [x.recordId])).rows[0];
+    const result = { amount_total: Number(t.total), amount_paid: Number(t.paid), amount_left: Number(t.owed), last_paid_on: last ? dayInIndia(last.paid_at) : null, last_method: last?.payment_method ?? null };
+    return { message: t.n ? `Paid ${inr(t.paid)} of ${inr(t.total)}` : 'No invoice yet', result };
+  }
+
+  async r_get_task_info(x: X): Promise<Outcome> {
+    const r = (await this.q(x).query(
+      `SELECT t.id, t.title, t.status, t.deadline, t.completed_at, (SELECT COALESCE(m.full_name, m.email) FROM tenant_members() m WHERE m.id = t.responsible_id) AS responsible
+         FROM tasks t WHERE t.related_type = $1 AND t.related_id = $2 ORDER BY t.created_at ${x.s.which === 'first' ? 'ASC' : 'DESC'}, t.number ${x.s.which === 'first' ? 'ASC' : 'DESC'} LIMIT 1`,
+      [x.entity === 'quote' ? 'invoice' : x.entity, x.recordId])).rows[0];
+    if (!r) return { message: 'No task on this record', result: { id: null, title: null, status: null, responsible: null, deadline: null, finished_on: null } };
+    return {
+      message: `Read the task “${r.title}”`,
+      result: { id: r.id, title: r.title, status: String(r.status).replace(/_/g, ' '), responsible: r.responsible, deadline: r.deadline ? dayInIndia(r.deadline) : null, finished_on: r.completed_at ? dayInIndia(r.completed_at) : null },
+    };
+  }
+
+  async r_get_employee_info(x: X): Promise<Outcome> {
+    const id = await this.person(x, x.s.person, x.record.owner_id ?? null, 'employee');
+    const r = (await this.q(x).query(`SELECT id, COALESCE(full_name, email) AS name, email, role FROM tenant_members() WHERE id = $1`, [id])).rows[0];
+    if (!r) fail('The employee was not found');
+    return { message: `Read the details of ${r.name}`, result: r };
+  }
+
+  r_generate_code(x: X): Promise<Outcome> {
+    const n = Number(x.s.length ?? 6);
+    if (!Number.isInteger(n) || n < 4 || n > 20) fail('The length must be a whole number from 4 to 20');
+    // No 0, O, 1 and I among letters: they are mixed up when a code is read out.
+    const signs = x.s.signs === 'mixed' ? '23456789ABCDEFGHJKLMNPQRSTUVWXYZ' : '0123456789';
+    const code = Array.from({ length: n }, () => signs[randomInt(signs.length)]).join('');
+    return Promise.resolve({ message: `Made the code ${code}`, result: { code } });
   }
 
   // ---- Variables (CRM-44) ----------------------------------------------------------------------------------------------------------

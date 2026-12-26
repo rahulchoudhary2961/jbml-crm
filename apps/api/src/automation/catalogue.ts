@@ -198,6 +198,17 @@ export const RULES: Def[] = [
     { key: 'field', label: 'Where field', type: 'text', required: true },
     { key: 'value', label: 'Equals', type: 'text', required: true },
   ], { returns: ['id', 'name', 'owner_id'], note: 'The first match', helper: true }),
+  R('get_payment_info', 'Flow and data', 'Get payment information', ['deal', 'invoice'], [], { returns: ['amount_total', 'amount_paid', 'amount_left', 'last_paid_on', 'last_method'], note: 'For a deal, all its invoices together', helper: true }),
+  R('get_task_info', 'Flow and data', 'Get task information', ALL, [
+    { key: 'which', label: 'Task', type: 'select', options: opt(['last', 'The newest one of this record'], ['first', 'The oldest one of this record']), default: 'last' },
+  ], { returns: ['id', 'title', 'status', 'responsible', 'deadline', 'finished_on'], helper: true }),
+  R('get_employee_info', 'Flow and data', 'Get employee information', ALL_ITEMS, [
+    { key: 'person', label: 'Employee', type: 'person', hint: 'Empty: the record’s owner' },
+  ], { returns: ['id', 'name', 'email', 'role'], helper: true }),
+  R('generate_code', 'Flow and data', 'Generate code', ALL_ITEMS, [
+    { key: 'length', label: 'Length', type: 'number', required: true, default: 6, hint: '4 to 20' },
+    { key: 'signs', label: 'Made of', type: 'select', options: opt(['digits', 'Digits'], ['mixed', 'Digits and capital letters']), default: 'digits' },
+  ], { returns: ['code'], note: 'For example a coupon or a pick-up code', helper: true }),
   P('pause_until_reply', 'Flow and data', 'Pause until the customer replies'),
 
   // Payments and ads.

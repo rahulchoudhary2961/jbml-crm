@@ -507,6 +507,29 @@ describe('Automation rules on real records', () => {
     expect((await one(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'note'`, [d])).body).toBe(`${count} / Asha Rao`);
   });
 
+  it('Get payment, task and employee information, and Generate code (CRM-44)', async () => {
+    const d = await deal();
+    const inv = await doc('invoice', d);
+    const gone = await doc('invoice', d);
+    await q(`UPDATE invoices SET total_in_paise = 500000, paid_amount_in_paise = 200000 WHERE id = $1`, [inv]);
+    await q(`UPDATE invoices SET total_in_paise = 900000, status = 'cancelled' WHERE id = $1`, [gone]);
+    await q(`INSERT INTO invoice_payments (invoice_id, amount_in_paise, payment_method, paid_at) VALUES ($1, 200000, 'upi', '2026-12-01T20:00:00Z')`, [inv]);
+    const task = await rule('deal', 'create_task', { title: 'Call the mill', due_in: { amount: 1, unit: 'days' } }, { position: 0, stage: s2 });
+    const pay = await rule('deal', 'get_payment_info', {}, { position: 1, stage: s2 });
+    const t = await rule('deal', 'get_task_info', { which: 'last' }, { position: 2, stage: s2 });
+    const who = await rule('deal', 'get_employee_info', {}, { position: 3, stage: s2 });
+    const code = await rule('deal', 'generate_code', { length: 8, signs: 'mixed' }, { position: 4, stage: s2 });
+    await rule('deal', 'comment', { text: `{{result.${pay}.amount_paid}} of {{result.${pay}.amount_total}}, {{result.${pay}.amount_left}} left, {{result.${pay}.last_method}} on {{result.${pay}.last_paid_on}}; {{result.${t}.title}}; {{result.${who}.email}}; {{result.${code}.code}}` }, { position: 5, stage: s2 });
+    const e = await deal({ stage_id: s2 });
+    await q('UPDATE invoices SET deal_id = $1 WHERE deal_id = $2', [e, d]);
+    const s = await ran(e);
+    expect(s.length).toBe(6);
+    const said = (await one(`SELECT body FROM deal_activities WHERE deal_id = $1 AND activity_type = 'note'`, [e])).body as string;
+    // 1 December 20:00 in London is the 2nd in India; the cancelled invoice is not counted.
+    expect(said).toMatch(/^₹2,000 of ₹5,000, ₹3,000 left, upi on 02 Dec 2026; Call the mill; \S+@example\.com; [2-9A-HJ-NP-Z]{8}$/);
+    expect(task).toBeTruthy();
+  });
+
   it('Get CRM data adds up different currencies in rupees, closed deals at the rate of the day they closed (CRM-42)', async () => {
     // USD is worth ₹80 from January and ₹90 from June 2026.
     const currencies = new CurrenciesService(db);

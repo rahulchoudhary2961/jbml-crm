@@ -38,7 +38,7 @@ export function lookup(scope: Scope, path: string): unknown {
 const asText = (v: unknown): string => (v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : typeof v === 'object' ? JSON.stringify(v) : String(v as string));
 
 /** Amounts are stored in paise; written into a text they read as rupees. */
-export const MONEY = new Set(['value', 'expected_value', 'total_in_paise', 'price_in_paise', 'total_value']);
+export const MONEY = new Set(['value', 'expected_value', 'total_in_paise', 'price_in_paise', 'total_value', 'amount_total', 'amount_paid', 'amount_left']);
 export const inr = (paise: unknown): string => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: Number(paise) % 100 ? 2 : 0 }).format(Number(paise) / 100);
 const inText = (path: string, v: unknown, scope: Scope): string =>
   /^(variable|constant)\./.test(path) ? scope.valueWords?.[path.split('.')[1]] ?? '' : path.startsWith('record.custom.') ? scope.shown?.[path.slice(14)] ?? asText(v) : (MONEY.has(path.split('.').pop()!) && v !== null && v !== '' && Number.isFinite(Number(v)) ? inr(v) : asText(v));
