@@ -52,7 +52,7 @@ export function AnalyticsShell() {
         {tab === 'dashboard' && <AnalyticsView />}
         {tab === 'funnels' && <FunnelsTab people={people} pipelines={pipelines} />}
         {tab === 'people' && <PeopleTab people={people} />}
-        {tab === 'plan' && <PlanTab people={people} />}
+        {tab === 'plan' && <PlanTab />}
         {tab === 'schedules' && <SchedulesTab people={people} pipelines={pipelines} me={me} />}
       </div>
     </div>

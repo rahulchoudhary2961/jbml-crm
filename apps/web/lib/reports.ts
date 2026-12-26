@@ -35,13 +35,40 @@ export interface PersonRow {
   activities_overdue: number;
 }
 
-export interface PlanRow {
-  user_id: string;
-  month: string;
+export type PlanPeriod = 'month' | 'quarter' | 'half' | 'year';
+export type PlanBy = 'person' | 'pipeline' | 'company';
+export const PLAN_PERIOD: Record<PlanPeriod, string> = { month: 'Month', quarter: 'Quarter', half: 'Half-year', year: 'Year' };
+export const PLAN_BY: Record<PlanBy, string> = { person: 'Person', pipeline: 'Pipeline', company: 'Whole company' };
+/** One line of the sales plan; id is null for the whole company. */
+export interface PlanLine {
+  id: string | null;
+  name: string;
   target_in_paise: number;
   target_deals: number | null;
   actual_in_paise: number;
   actual_deals: number;
+}
+const PLAN_MONTHS: Record<PlanPeriod, number> = { month: 1, quarter: 3, half: 6, year: 12 };
+const shiftMonths = (day: string, n: number) => new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + n, 1)).toISOString().slice(0, 10);
+/** The first day of the period a date is in (as the API's planStart): half-years and years start in April, with the financial year. */
+export function planStart(period: PlanPeriod, day: string): string {
+  const sinceApril = (Number(day.slice(5, 7)) + 8) % 12;
+  return shiftMonths(day, -(sinceApril % PLAN_MONTHS[period]));
+}
+/** Four periods back to four ahead of today, and the chosen one if it is further away. */
+export function planPeriods(period: PlanPeriod, chosen: string, today: string): string[] {
+  const now = planStart(period, today);
+  const near = Array.from({ length: 9 }, (_, i) => shiftMonths(now, (i - 4) * PLAN_MONTHS[period]));
+  return [...new Set([...near, chosen])].sort();
+}
+/** "Apr 2026", "Apr–Jun 2026", "Oct 2026 – Mar 2027", "2026–27". */
+export function periodName(period: PlanPeriod, start: string): string {
+  if (period === 'month') return monthName(start.slice(0, 7));
+  const y = start.slice(0, 4);
+  if (period === 'year') return `${y}–${String(Number(y) + 1).slice(2)}`;
+  const end = shiftMonths(start, PLAN_MONTHS[period] - 1);
+  const m = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', timeZone: 'UTC' });
+  return end.slice(0, 4) === y ? `${m(start)}–${m(end)} ${y}` : `${m(start)} ${y} – ${m(end)} ${end.slice(0, 4)}`;
 }
 
 export interface Schedule {

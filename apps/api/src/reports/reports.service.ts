@@ -120,7 +120,7 @@ export class ReportsService {
          SELECT m.id AS user_id, mo.month, COALESCE(t.target_in_paise, 0)::bigint AS target_in_paise, t.target_deals,
                 COALESCE(w.value, 0)::bigint AS actual_in_paise, COALESCE(w.n, 0)::int AS actual_deals
            FROM tenant_members() m CROSS JOIN months mo
-           LEFT JOIN sales_targets t ON t.user_id = m.id AND t.month = mo.first_day::date
+           LEFT JOIN sales_targets t ON t.user_id = m.id AND t.period = 'month' AND t.starts_on = mo.first_day::date
            LEFT JOIN won w ON w.owner_id = m.id AND w.month = mo.month
           WHERE m.status = 'active' AND ($3 OR m.id = $4::uuid)
           ORDER BY mo.month, COALESCE(m.full_name, m.email)`,
@@ -156,12 +156,12 @@ export class ReportsService {
       if (ok.rows.length !== ids.length) throw new BadRequestException('Targets can only be set for active members of this company');
       const keep = lines.filter((l) => l.amount > 0 || l.deals !== null);
       const drop = lines.filter((l) => !(l.amount > 0 || l.deals !== null)).map((l) => l.id);
-      if (drop.length) await client.query(`DELETE FROM sales_targets WHERE month = $1::date AND user_id = ANY($2::uuid[])`, [`${month}-01`, drop]);
+      if (drop.length) await client.query(`DELETE FROM sales_targets WHERE period = 'month' AND starts_on = $1::date AND user_id = ANY($2::uuid[])`, [`${month}-01`, drop]);
       if (keep.length) {
         await client.query(
-          `INSERT INTO sales_targets (tenant_id, user_id, month, target_in_paise, target_deals, updated_by)
+          `INSERT INTO sales_targets (tenant_id, user_id, starts_on, target_in_paise, target_deals, updated_by)
            SELECT $1, x.id, $2::date, x.amount, x.deals, $3 FROM unnest($4::uuid[], $5::bigint[], $6::int[]) AS x(id, amount, deals)
-           ON CONFLICT (tenant_id, user_id, month) DO UPDATE
+           ON CONFLICT ON CONSTRAINT sales_targets_subject_period DO UPDATE
              SET target_in_paise = EXCLUDED.target_in_paise, target_deals = EXCLUDED.target_deals, updated_by = EXCLUDED.updated_by, updated_at = now()`,
           [who.tenantId, `${month}-01`, who.userId, keep.map((l) => l.id), keep.map((l) => l.amount), keep.map((l) => l.deals)]
         );

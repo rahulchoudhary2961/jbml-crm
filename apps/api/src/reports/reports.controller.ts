@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Requ
 import { AuthGuard } from '../auth/auth.guard.js';
 import { FunnelsService } from './funnels.service.js';
 import { ReportsService } from './reports.service.js';
+import { SalesPlanService } from './sales-plan.service.js';
 import { SchedulesService } from './schedules.service.js';
 
 /** Funnels, reports per person, the sales plan and scheduled report emails (CRM-43). All run as the signed-in person. */
@@ -11,7 +12,8 @@ export class ReportsController {
   constructor(
     private funnels: FunnelsService,
     private reports: ReportsService,
-    private schedules: SchedulesService
+    private schedules: SchedulesService,
+    private plan: SalesPlanService
   ) {}
 
   private who = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
@@ -34,6 +36,17 @@ export class ReportsController {
   @Put('sales-plan')
   saveTargets(@NestRequest() req: any, @Body() body: any) {
     return this.reports.saveTargets(this.who(req), body);
+  }
+
+  /** The plan by month, quarter, half-year or year, per person, per pipeline or for the company. */
+  @Get('plan')
+  getPlan(@NestRequest() req: any, @Query() q: any) {
+    return this.plan.get(this.who(req), q);
+  }
+
+  @Put('plan')
+  setPlan(@NestRequest() req: any, @Body() body: any) {
+    return this.plan.set(this.who(req), body);
   }
 
   @Get('schedules')
