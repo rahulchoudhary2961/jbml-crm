@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { can, useAccess } from '@/lib/access';
+import { NewClientDialog } from './NewClient';
 import { ACTIVE_OPTION, usePicker } from './use-picker';
 
 export interface ContactChoice {
@@ -24,6 +26,9 @@ interface Found {
 export function ContactSelect({ value, onChange, disabled, className }: { value: ContactChoice | null; onChange: (v: ContactChoice | null) => void; disabled?: boolean; className?: string }) {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
+  /** What was typed when a new one was asked for. */
+  const [making, setMaking] = useState<string | null>(null);
+  const mayAdd = can(useAccess(), 'contact', 'add');
   const [results, setResults] = useState<Found[]>([]);
   const [error, setError] = useState('');
   const [foundFor, setFoundFor] = useState<string | null>(null);
@@ -101,7 +106,33 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
                 </button>
             );
           })}
+          {mayAdd && foundFor !== null && (
+            <button
+              type="button"
+              {...picker.option(results.length)}
+              className={cn('w-full rounded-sm border-t border-line p-2 text-left text-sm font-medium text-primary hover:bg-surface-subtle', ACTIVE_OPTION)}
+              onClick={() => {
+                setMaking(q.trim());
+                setOpen(false);
+              }}
+            >
+              {q.trim() ? `Create a new contact “${q.trim()}”` : 'Create a new contact'}
+            </button>
+          )}
         </div>
+      )}
+      {making !== null && (
+        <NewClientDialog
+          kind="contact"
+          start={making}
+          onClose={() => setMaking(null)}
+          onCreated={(c) => {
+            setMaking(null);
+            swapped.current = true;
+            onChange(c);
+            setQ('');
+          }}
+        />
       )}
     </div>
   );

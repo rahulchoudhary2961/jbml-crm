@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { can, useAccess } from '@/lib/access';
+import { NewClientDialog } from './NewClient';
 import { ACTIVE_OPTION, usePicker } from './use-picker';
 import { formatPhone } from '@/lib/format';
 
@@ -20,6 +22,9 @@ type Found = CompanyChoice & { gstin?: string | null; phone?: string | null; ema
 export function CompanySelect({ value, onChange, className }: { value: CompanyChoice | null; onChange: (v: CompanyChoice | null) => void; className?: string }) {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
+  /** What was typed when a new one was asked for. */
+  const [making, setMaking] = useState<string | null>(null);
+  const mayAdd = can(useAccess(), 'company', 'add');
   const [results, setResults] = useState<Found[]>([]);
   const [error, setError] = useState('');
   const [foundFor, setFoundFor] = useState<string | null>(null);
@@ -91,7 +96,33 @@ export function CompanySelect({ value, onChange, className }: { value: CompanyCh
                 {c.gstin ? <span className="font-mono text-xs text-ink-500">{c.gstin}</span> : (c.phone || c.email) && <span className="text-xs text-ink-500">{c.phone ? formatPhone(c.phone) : c.email}</span>}
               </button>
           ))}
+          {mayAdd && foundFor !== null && (
+            <button
+              type="button"
+              {...picker.option(results.length)}
+              className={cn('w-full rounded-sm border-t border-line p-2 text-left text-sm font-medium text-primary hover:bg-surface-subtle', ACTIVE_OPTION)}
+              onClick={() => {
+                setMaking(q.trim());
+                setOpen(false);
+              }}
+            >
+              {q.trim() ? `Create a new company “${q.trim()}”` : 'Create a new company'}
+            </button>
+          )}
         </div>
+      )}
+      {making !== null && (
+        <NewClientDialog
+          kind="company"
+          start={making}
+          onClose={() => setMaking(null)}
+          onCreated={(c) => {
+            setMaking(null);
+            swapped.current = true;
+            onChange(c);
+            setQ('');
+          }}
+        />
       )}
     </div>
   );
