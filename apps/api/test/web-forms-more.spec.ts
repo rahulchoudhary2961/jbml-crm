@@ -257,6 +257,11 @@ describe('Web forms: client, items, personal links, rules and look', () => {
       expect(r.contact_id).not.toBe(c);
     });
 
+    it('leaves no loose comma where a tag was empty', async () => {
+      const { key } = await mk('client', [f('contact.name', 'Name', { required: true })], { title: 'How did we do, {{first_name}}?', intro: 'Dear {{first_name}},\nThank you' });
+      expect(await pub.info(key)).toMatchObject({ title: 'How did we do?', intro: 'Dear\nThank you' });
+    });
+
     it('works on a lead form too, as a lead of that contact', async () => {
       const c = await contact('Lead', 'Person', phone());
       const { key, id } = await mk('lead', [f('lead.name', 'Name', { required: true }), f('lead.phones', 'Phone')]);
