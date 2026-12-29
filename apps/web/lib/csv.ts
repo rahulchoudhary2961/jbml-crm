@@ -90,9 +90,12 @@ interface ExportAnswer {
   csv?: string;
   xlsx?: string;
   rows: number;
-  matching: number;
+  matching?: number;
+  /** The tasks export says it in its own words. */
+  total?: number;
+  capped?: boolean;
   left_out?: number;
-  truncated: boolean;
+  truncated?: boolean;
 }
 
 function downloadBytes(filename: string, base64: string, type: string) {
@@ -110,13 +113,13 @@ function downloadBytes(filename: string, base64: string, type: string) {
  * `list` is a list's name, or the path of a record type's own export. Resolves with a sentence to show when records were left out or
  * the file was cut, or '' when the file is the whole answer.
  */
-export async function downloadExport(list: 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | `/record-types/${string}`, qs: string, format: ExportFormat = 'csv'): Promise<string> {
+export async function downloadExport(list: 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | '/tasks/export' | `/record-types/${string}`, qs: string, format: ExportFormat = 'csv'): Promise<string> {
   const r = await api<ExportAnswer>(`${list.startsWith('/') ? list : `/exports/${list}`}?${qs}${qs ? '&' : ''}format=${format}`);
   if (r.xlsx) downloadBytes(r.filename, r.xlsx, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   else downloadText(r.filename, r.csv ?? '');
   const notes: string[] = [];
   if (r.left_out) notes.push(`${r.left_out} ${r.left_out === 1 ? 'record was' : 'records were'} left out because ${r.left_out === 1 ? 'it is' : 'they are'} marked not to be exported.`);
-  if (r.truncated) notes.push(`The file holds the first ${r.rows.toLocaleString('en-IN')} of ${r.matching.toLocaleString('en-IN')} matching records. Narrow the filters to export the rest.`);
+  if (r.truncated || r.capped) notes.push(`The file holds the first ${r.rows.toLocaleString('en-IN')} of ${(r.matching ?? r.total ?? r.rows).toLocaleString('en-IN')} matching records. Narrow the filters to export the rest.`);
   return notes.join(' ');
 }
 
