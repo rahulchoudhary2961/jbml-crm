@@ -231,7 +231,7 @@ Infrastructure:
 
 **Done (14 Dec 2026):**
 - ✓ Messenger with direct and group chats, threads, @mentions, read receipts, unread counts, mute, edit and delete (COL-03). Chats are private to their members in RLS, so admins cannot read them (ADM-04).
-- ✓ Task from a chat message, linking back to it (TSK-06).
+- ✓ Task from a chat message, linking back to it (TSK-06). From a feed post or an email is still to do: neither exists in the app yet.
 - ✓ In-app notifications: task given to you, added to a task, mentions in tasks and chats, leads and deals given to you, added to a group (COL-12).
 - ✓ Ctrl K search across people, leads, contacts, companies, deals, tasks, invoices and messages, filtered by RLS (COL-13).
 - ✓ Migration `018_chat_notifications.sql`; isolation tests in `apps/api/test/collab-isolation.spec.ts`.
@@ -275,7 +275,7 @@ Added 14 Dec 2026 at the owner's request. Each row is a Bitrix24 area and an ope
 | # | Area | Reference repo | Licence | How we use it | PRD IDs | Status |
 |---|---|---|---|---|---|---|
 | 1 | CRM: leads, deals, contacts | [espocrm/espocrm](https://github.com/espocrm/espocrm) | AGPL-3.0 | Pattern only | CRM-01, 03 to 09, 11, 17 | Done 15 Dec 2026: convert with reuse of existing records, record links, duplicate warnings, related records, saved views, lead board, deal list and bulk actions, stage rules on convert. Clicked through in a real browser (saved views, columns, board drag and keyboard move, bulk stage skip, required close date on convert). Missing: the no-access and limit-reached states, which wait on ADM-05. CRM-13 inbox waits for the WhatsApp and email providers |
-| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to TSK-12 (done) | Tasks, Kanban, Gantt, Scrum, recurring tasks and time are built in our own code |
+| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to TSK-12 (done, except TSK-06 from a feed post or an email) | Tasks, Kanban, Gantt, Scrum, recurring tasks and time are built in our own code |
 | 3 | HR and time tracking | [ever-co/gauzy](https://github.com/ever-co/gauzy) | AGPL-3.0 | Pattern only | HR-01 to 07, ADM-07 | Not started |
 | 4 | Team chat | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat) | MIT (except `ee/` folders) | Pattern only | COL-01 to 04, 10, 12 | Messenger built; Socket.IO, files, voice notes, feed next. Files wait for storage (row 11) |
 | 5 | Video meetings | [jitsi/jitsi-meet](https://github.com/jitsi/jitsi-meet) | Apache-2.0 | Run beside: our own Jitsi container, rooms opened from calendar, chat and deals | COL-05 | Not started |

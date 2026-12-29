@@ -40,7 +40,7 @@ export function DepartmentsView() {
             <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-4 py-3">
               <div className="min-w-0">
                 <p className="break-words text-md font-semibold">{d.name}</p>
-                <p className="text-sm text-ink-500">Head: {d.head_id ? personById(people, d.head_id)?.name ?? 'Someone' : 'none'} · {d.member_ids.length ? d.member_ids.map((u) => personById(people, u)?.name ?? 'Someone').join(', ') : 'nobody in it yet'}</p>
+                <p className="text-sm text-ink-500">Head: {d.head_id ? personById(people, d.head_id)?.name ?? 'Someone' : 'none'} · {d.member_ids.filter((u) => u !== d.head_id).map((u) => personById(people, u)?.name ?? 'Someone').join(', ') || (d.member_ids.length ? 'nobody else in it yet' : 'nobody in it yet')}</p>
               </div>
               {admin && <RowMenu name={d.name} actions={[{ label: 'Edit', onSelect: () => setEdit(d) }, { label: 'Delete', danger: true, onSelect: () => void remove(d) }]} />}
             </div>
