@@ -91,7 +91,8 @@ Build the NestJS app and the rules every later module depends on.
 - Password rules, idle sign-out, login history (ADM-08)
 - ✓ Invites by copyable link (shared by WhatsApp or email), names at sign-up and join, deactivate with hand-over of open tasks, leads and deals, owner and admins up to the plan limit, seats shown and invites blocked when full, sign-out, company switcher (ADM-01, ADM-03, ADM-04). Migration `012_team.sql`, page `/settings/team`, join page `/join`.
 - Still to do for ADM-01 to ADM-04: invite by phone or CSV, guest and partner kinds of user (ADM-02), buying seats in-app (needs the payment gateway), transferring ownership, sending invite emails (needs an email provider)
-- Roles and permissions framework (ADM-05); departments (ADM-07)
+- Roles and permissions framework (ADM-05)
+- ✓ Departments with a parent, a head and people (ADM-07); Excel import and drag and drop are still to do
 - Company profile settings: timezone, currency, date format (SET-01)
 - Activity log (ADM-10)
 - Shared types client for web (packages/shared)
@@ -212,12 +213,10 @@ Infrastructure:
 - ✓ Migration `011_tasks.sql`; isolation tests in `apps/api/test/tasks-isolation.spec.ts`.
 
 **Remaining:**
-- File attachments on tasks (TSK-01) need S3 file storage.
-- "The owner is notified at once" (TSK-01) and @mention alerts need notifications (COL-12, Phase 4). Mentions are already stored.
-- Create a task from a chat message (TSK-06) needs the real messenger (Phase 4).
+- Reminders and overdue notices by email need an email provider; they come in the app now.
 - People who joined before names were added are named from their email until they set a name.
-- Project permissions (TSK-03, ADM-05): any member of the company can rename or delete a public project through the API. Limit this to the project owner and admins once roles exist.
-- Lists show the first 100 tasks; add paging before large teams use it.
+
+**Done (29 Dec 2026):** files, notifications, project rights, paging, and the rest of the tasks and projects module (TSK-07 to TSK-21). Plan, what is built and what is left out: [TASKS-PLAN.md](TASKS-PLAN.md). Migrations 140 to 143.
 
 **Done when:** the My tasks counts match the lists, and a private project's tasks never show in search for outsiders.
 
@@ -276,7 +275,7 @@ Added 14 Dec 2026 at the owner's request. Each row is a Bitrix24 area and an ope
 | # | Area | Reference repo | Licence | How we use it | PRD IDs | Status |
 |---|---|---|---|---|---|---|
 | 1 | CRM: leads, deals, contacts | [espocrm/espocrm](https://github.com/espocrm/espocrm) | AGPL-3.0 | Pattern only | CRM-01, 03 to 09, 11, 17 | Done 15 Dec 2026: convert with reuse of existing records, record links, duplicate warnings, related records, saved views, lead board, deal list and bulk actions, stage rules on convert. Clicked through in a real browser (saved views, columns, board drag and keyboard move, bulk stage skip, required close date on convert). Missing: the no-access and limit-reached states, which wait on ADM-05. CRM-13 inbox waits for the WhatsApp and email providers |
-| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to 06 (done), TSK-07, 09, 10, 11, 12 | Tasks and Kanban done; dependencies and Gantt (TSK-09), recurring tasks (TSK-07), time on tasks (TSK-11) next |
+| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to TSK-12 (done) | Tasks, Kanban, Gantt, Scrum, recurring tasks and time are built in our own code |
 | 3 | HR and time tracking | [ever-co/gauzy](https://github.com/ever-co/gauzy) | AGPL-3.0 | Pattern only | HR-01 to 07, ADM-07 | Not started |
 | 4 | Team chat | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat) | MIT (except `ee/` folders) | Pattern only | COL-01 to 04, 10, 12 | Messenger built; Socket.IO, files, voice notes, feed next. Files wait for storage (row 11) |
 | 5 | Video meetings | [jitsi/jitsi-meet](https://github.com/jitsi/jitsi-meet) | Apache-2.0 | Run beside: our own Jitsi container, rooms opened from calendar, chat and deals | COL-05 | Not started |
