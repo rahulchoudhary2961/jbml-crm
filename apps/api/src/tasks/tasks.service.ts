@@ -100,7 +100,7 @@ export class TasksService {
   private async stageFor(client: PoolClient, projectId: string | null, status: string, keep: string | null): Promise<string | null> {
     if (!projectId) return null;
     const r = await client.query(
-      `SELECT id FROM project_stages WHERE project_id = $1 ORDER BY (id = $3 AND status = $2) DESC NULLS LAST, (status = $2) DESC, (id = $3) DESC NULLS LAST, position, created_at LIMIT 1`,
+      `SELECT id FROM project_stages WHERE project_id = $1 ORDER BY (COALESCE(id = $3, false) AND status = $2) DESC, (status = $2) DESC, COALESCE(id = $3, false) DESC, position, created_at LIMIT 1`,
       [projectId, status, keep]
     );
     return r.rows[0]?.id ?? null;

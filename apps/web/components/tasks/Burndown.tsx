@@ -28,9 +28,9 @@ export function Burndown({ days, committed }: { days: BurnDay[]; committed: numb
         <span className="inline-flex items-center gap-2"><span className="h-0.5 w-4 bg-chart-1" />Actual</span>
         <span className="inline-flex items-center gap-2"><span className="w-4 border-t-2 border-dashed border-ink-500" />Ideal</span>
       </div>
-      <div className="relative">
+      <div className="relative overflow-x-auto">
         <svg
-          viewBox={`0 0 ${W} ${H}`} className="block w-full" role="img" aria-label={`Burndown: ${last ? `${last.v} of ${committed} points left` : `${committed} points to do`}. The table below has every day.`}
+          viewBox={`0 0 ${W} ${H}`} className="block w-full min-w-96" role="img" aria-label={`Burndown: ${last ? `${last.v} of ${committed} points left` : `${committed} points to do`}. The table below has every day.`}
           onPointerMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); setOn(Math.max(0, Math.min(days.length - 1, Math.round((((e.clientX - r.left) / r.width) * W - L) / ((W - L - R) / Math.max(1, days.length - 1)))))); }}
           onPointerLeave={() => setOn(null)}
         >

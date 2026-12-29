@@ -88,7 +88,7 @@ export function ProjectsView() {
                     </div>
                     {p.goal && <p className="line-clamp-2 break-words text-base text-ink-700">{p.goal}</p>}
                     {!!p.tags?.length && <p className="flex flex-wrap gap-1">{p.tags.map((t) => <span key={t} className="rounded-full bg-surface-muted px-2 text-xs font-medium text-ink-700">{t}</span>)}</p>}
-                    <div className="mt-auto h-1.5 overflow-hidden rounded-full bg-surface-track" aria-hidden="true"><div className="h-full bg-success" style={{ width: `${share}%` }} /></div>
+                    <div className="mt-auto h-1 overflow-hidden rounded-full bg-surface-track" aria-hidden="true"><div className="h-full bg-success" style={{ width: `${share}%` }} /></div>
                     <p className="text-sm text-ink-500">
                       {done} of {p.task_count} done{p.due_date ? ` · due ${formatDay(p.due_date)}` : ''}
                       {!!p.overdue_count && <span className="font-medium text-danger-text"> · {p.overdue_count} overdue</span>}

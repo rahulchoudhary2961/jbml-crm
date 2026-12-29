@@ -51,7 +51,7 @@ export class TaskReportsService {
   private work = `WITH work AS (
       SELECT t.id, t.number, t.title, t.status, t.deadline, t.completed_at, t.responsible_id, ${IS_OVERDUE} AS is_overdue,
              (EXISTS (SELECT 1 FROM task_overdues o WHERE o.task_id = t.id AND o.user_id = t.responsible_id AND ${IST('o.deadline')} BETWEEN $1::date AND $2::date)
-               OR (t.deadline < now() AND ${IST('t.deadline')} BETWEEN $1::date AND $2::date AND (t.status <> 'done' OR t.completed_at > t.deadline))) AS late
+               OR COALESCE(t.deadline < now() AND ${IST('t.deadline')} BETWEEN $1::date AND $2::date AND (t.status <> 'done' OR t.completed_at > t.deadline), false)) AS late
         FROM tasks t WHERE ${IST('t.created_at')} <= $2::date AND (t.completed_at IS NULL OR ${IST('t.completed_at')} >= $1::date) AND ($3::uuid IS NULL OR t.project_id = $3))`;
 
   /** Efficiency: the share of tasks in work that were not overdue in the period (TSK-19). */

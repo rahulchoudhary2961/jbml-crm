@@ -45,7 +45,7 @@ export function TaskPicker({ label, onPick, exclude = [], projectId, disabled }:
         }}
       />
       {open && (
-        <div {...picker.list} className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
+        <div {...picker.list} className="absolute left-0 right-0 top-full z-20 mt-1 max-h-64 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
           {failed ? <p role="alert" className="p-2 text-sm text-danger-text">{failed}</p> : !found ? <p className="p-2 text-sm text-ink-500">Searching…</p> : shown.length === 0 && <p className="p-2 text-sm text-ink-500">No task matches.</p>}
           {!failed && shown.map((t, i) => (
             <button

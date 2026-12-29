@@ -25,7 +25,7 @@ export class FlowsService {
                   round(100.0 * count(*) FILTER (WHERE x.recent AND NOT x.late) / NULLIF(count(*) FILTER (WHERE x.recent), 0))::int AS efficiency,
                   round(avg(extract(epoch FROM t.completed_at - t.created_at)) FILTER (WHERE t.status = 'done' AND x.recent) / 3600)::int AS avg_hours
              FROM tasks t CROSS JOIN LATERAL (SELECT t.status <> 'done' OR t.completed_at > now() - interval '30 days' AS recent,
-                  EXISTS (SELECT 1 FROM task_overdues o WHERE o.task_id = t.id) OR (t.status <> 'done' AND t.deadline < now()) AS late) x WHERE t.flow_id = f.id) n
+                  EXISTS (SELECT 1 FROM task_overdues o WHERE o.task_id = t.id) OR COALESCE(t.status <> 'done' AND t.deadline < now(), false) AS late) x WHERE t.flow_id = f.id) n
         WHERE $1::uuid IS NULL OR f.id = $1 ORDER BY f.active DESC, lower(f.name)`, [id ?? null]));
     const manage = await taskRight(client, 'task_flows');
     const visible = new Set((await client.query(`SELECT id FROM projects`)).rows.map((p) => p.id as string));

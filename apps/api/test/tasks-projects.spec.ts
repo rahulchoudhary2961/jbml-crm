@@ -55,6 +55,21 @@ describe('Projects, lists and reports', () => {
     expect((await k.projects.listProjects(k.as('dev'), { archived: '1' })).map((x: any) => x.id)).toContain(p.id);
   });
 
+  it('a task lands in the column of its status, also when no column was named (TSK-04)', async () => {
+    const p = await k.projects.createProject(k.as('carol'), { name: 'Columns', member_ids: [k.id.dev] });
+    const [todo, , , done] = p.stages;
+    const t = await make({ project_id: p.id });
+    expect(t.stage_id).toBe(todo.id);
+    const outside = await make({});
+    expect(await k.tasks.updateTask(k.as('carol'), outside.id, { project_id: p.id })).toMatchObject({ stage_id: todo.id });
+    expect(await k.tasks.updateTask(k.as('dev'), t.id, { status: 'done' })).toMatchObject({ stage_id: done.id });
+    // The status it already has, in a second column of that status: the card stays where it was put.
+    const more = await k.projects.addStage(k.as('carol'), p.id, { name: 'Later', status: 'new' });
+    const later = more.stages.at(-1)!;
+    await k.tasks.moveTask(k.as('carol'), outside.id, { stage_id: later.id });
+    expect(await k.tasks.updateTask(k.as('carol'), outside.id, { title: 'Same place' })).toMatchObject({ stage_id: later.id });
+  });
+
   it('a card entering a column runs each rule once (TSK-21), and a column that goes leaves its cards’ status alone', async () => {
     const p = await k.projects.createProject(k.as('carol'), { name: 'Rules', member_ids: [k.id.dev, k.id.omar, k.id.hina] });
     const review = p.stages[2];
@@ -97,6 +112,8 @@ describe('Projects, lists and reports', () => {
     await expect(k.flows.give(k.as('carol'), f.id, w.id, {})).rejects.toMatchObject({ status: 403 });
     const row = (await k.flows.list(k.as('carol'))).flows[0];
     expect(row).toMatchObject({ waiting: 0, in_work: 3, efficiency: 100, can_edit: false });
+    await k.admin.query(`UPDATE tasks SET deadline = NULL WHERE id = $1`, [w.id]);
+    expect((await k.flows.list(k.as('carol'))).flows[0]).toMatchObject({ efficiency: 100 });
     expect((await k.flows.list(k.bob)).flows).toHaveLength(0);
   });
 
@@ -181,6 +198,9 @@ describe('Projects, lists and reports', () => {
     // The number opens the tasks behind it.
     const behind = (await k.reports.efficiencyTasks(k.as('carol'), k.id.dev, q)).tasks;
     expect(behind.map((t: any) => [t.id, t.late])).toEqual([[b.id, true], [a.id, false]]);
+    // A task with no deadline cannot be late: it counts as in time.
+    await make({ deadline: null, project_id: p.id });
+    expect((await k.reports.efficiency(k.as('carol'), q)).people.find((r: any) => r.user_id === k.id.dev)).toMatchObject({ tasks: 3, late: 1, efficiency: 67 });
     // Moving the deadline afterwards does not wash it out.
     await k.tasks.updateTask(k.as('carol'), b.id, { deadline: inDays(2) });
     expect((await k.reports.efficiency(k.as('carol'), q)).people.find((r: any) => r.user_id === k.id.dev)).toMatchObject({ late: 1 });

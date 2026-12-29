@@ -31,12 +31,23 @@ Written 26 Dec 2026. This plan compares the Tasks and Projects sections of Bitri
 | 2 | TSK-17 | **Custom fields** on tasks | A required field stops a save until it is filled in |
 | 3 | TSK-18, TSK-03 | **Projects:** list and project page; goal, dates, tags, owner, moderators, members, public or private, join and leave, permissions, archive, project chat, files and calendar | Only the owner changes permissions; someone who is not a member cannot find a private project |
 | 4 | TSK-07 | **Templates and recurring tasks:** daily, weekly, monthly, yearly or when the last one closes; end date, number of runs or by hand; time; days off; history; pause | A missed date is made once, and no date is made twice |
-| 4 | TSK-08, ADM-07 | **Reminders** (at a time or before the deadline, in the app or by email), overdue notices, **escalation** to the department head, departments | Escalation follows the department tree |
+| 4 | TSK-08, ADM-07 | **Reminders** (at a time or before the deadline, in the app), overdue notices, **escalation** to the department head, departments | Escalation follows the department tree |
 | 5 | TSK-09 | **Dependencies** of four kinds, planned dates, **Gantt** with drag, critical path and team workload | Moving a task moves the tasks that depend on it |
 | 5 | TSK-10 | **Scrum:** backlog, sprints, story points, burndown, velocity | Closing a sprint moves unfinished items to the backlog or the next sprint, as chosen |
 | 6 | TSK-12, TSK-19 | **Reports:** time by person and project, on-time completion by person and department, efficiency | On-time share = tasks closed on time ÷ tasks due in the period |
 | 6 | TSK-20 | **Flows:** a queue of similar tasks for a team, given out in turn, by a manager, or taken by members; planned time; efficiency with a limit | Two tasks sent at once go to two different people in the queue |
 | 6 | TSK-21 | **Stage rules** on a project board: change assignee, add an observer, notify, add a subtask, set the deadline | A card entering the stage runs each rule once |
+
+## Status
+
+All six phases are built (29 Dec 2026): TSK-01 to TSK-05, TSK-07 to TSK-21 and ADM-07 in its small form. Checked with API tests, a browser run of the main flows at desktop width, every screen opened at 1280 px and 390 px, and 10,000 tasks in one company (every list and report under 1.6 s).
+
+Known gaps:
+
+- **Reminders and overdue notices come in the app only.** Email needs a real provider; the app has a test one.
+- **Departments** have no Excel import and no drag and drop (ADM-07).
+- **Gantt:** a task with subtasks shows as a group bar. Its own dates and links are changed on its task page.
+- **Project files** are the files of its tasks; there is no folder tree (COL-06).
 
 ## Not planned, and why
 

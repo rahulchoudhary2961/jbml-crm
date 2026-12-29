@@ -38,14 +38,14 @@ export function RecordLink({ value, onChange, disabled }: { value: LinkedRecord 
   }
   if (disabled) return <span className="text-ink-500">—</span>;
   return (
-    <div className="flex gap-2">
+    <div className="flex flex-wrap gap-2">
       <select aria-label="Kind of record" className={cn(fieldBase, 'w-28 shrink-0 px-2')} value={kind} onChange={(e) => { setKind(e.target.value); setFound(null); }}>
         {KINDS.map((k) => <option key={k} value={k}>{RELATED_LABEL[k]}</option>)}
       </select>
-      <div className="relative min-w-0 flex-1">
+      <div className="relative min-w-32 flex-1">
         <input {...picker.input} aria-label={`Find a ${kind}`} placeholder={`Find a ${kind}`} className={cn(fieldBase, 'w-full')} value={q} onChange={(e) => { setQ(e.target.value); picker.typed(); }} />
         {open && (
-          <div {...picker.list} className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
+          <div {...picker.list} className="absolute left-0 right-0 top-full z-20 mt-1 max-h-64 overflow-auto rounded-md border border-line bg-surface p-1 shadow-sm">
             {!found ? <p className="p-2 text-sm text-ink-500">Searching…</p> : found.length === 0 && <p className="p-2 text-sm text-ink-500">Nothing found.</p>}
             {found?.map((r, i) => (
               <button key={r.id} type="button" {...picker.option(i, false)} className={cn('block w-full rounded px-2 py-2 text-left hover:bg-surface-subtle', ACTIVE_OPTION)} onClick={() => { onChange({ type: kind, id: r.id, name: r.name }); setQ(''); setOpen(false); }}>

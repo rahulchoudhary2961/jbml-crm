@@ -325,12 +325,12 @@ export function TaskPage({ id }: { id: string }) {
               </Row>
               <Row label="Participants">{task.helper_ids.length ? task.helper_ids.map(name).join(', ') : '—'}</Row>
               <Row label="Observers">
-                {task.watcher_ids.length ? task.watcher_ids.map(name).join(', ') : '—'}
-                {mayPass && <Button size="sm" className="mt-1" onClick={() => setDialog('people')}>Change people</Button>}
+                <span className="mr-2">{task.watcher_ids.length ? task.watcher_ids.map(name).join(', ') : '—'}</span>
+                {mayPass && <Button size="sm" onClick={() => setDialog('people')}>Change people</Button>}
               </Row>
               <Row label="Deadline">
-                {task.deadline ? formatDateTime(task.deadline) : 'None'}
-                {mayDate && !done && <Button size="sm" className="ml-2" onClick={() => setDialog('deadline')}>Change</Button>}
+                <span className="mr-2">{task.deadline ? formatDateTime(task.deadline) : 'None'}</span>
+                {mayDate && !done && <Button size="sm" onClick={() => setDialog('deadline')}>Change</Button>}
               </Row>
               <Row label="Status">
                 {work ? (

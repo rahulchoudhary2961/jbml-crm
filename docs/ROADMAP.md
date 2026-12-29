@@ -19,8 +19,15 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Catalog | `/catalog` | CRM-09 | Built on real data: products with HSN/SAC, unit, price and GST rate; CSV import/export |
 | Company profile | `/settings/company` | SET-01 | Built: GSTIN, state, address, bank and UPI details printed on invoices |
 | Analytics | `/analytics` | CRM-17 | Built on real data: invoiced, collected, outstanding, open pipeline, win rate; revenue by month and by rep; pipeline by stage; leads by source; funnel; period/pipeline/owner filters; table view and CSV export |
-| My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
-| Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |
+| My tasks | `/tasks` | TSK-01, TSK-02, TSK-16, TSK-17 | Built on real data (29 Dec 2026): list, board, deadlines and calendar; filters, saved views, group actions, quick add, favourites, mute, focus mode, custom fields, import and export; counts come from the same query as the list |
+| Projects | `/projects`, `/projects/[id]` | TSK-03, TSK-18 | Built on real data: goal, dates, tags, owner, moderators and members, private projects, who may do what, archive, join and leave, project chat, task list and files |
+| Kanban board (projects) | `/board` | TSK-03, TSK-04, TSK-21 | Built on real data: custom columns, drag into order, stage automation (assign, observe, notify, subtask, deadline), rights per project |
+| Gantt | `/gantt` | TSK-09 | Built on real data: drag and resize, keyboard, four kinds of dependency that move what follows, critical path, milestones, team workload. A parent's own dates and links are changed on its task page |
+| Scrum | `/scrum` | TSK-10 | Built on real data: backlog, sprints, story points, sprint board, burndown, velocity. No stand-up or planning poker |
+| Templates and recurring tasks | `/tasks/templates` | TSK-07 | Built on real data: templates, schedules with pause, history of what was made |
+| Flows | `/tasks/flows` | TSK-20 | Built on real data: queue, by the manager, or taken by members; efficiency with a limit |
+| Task reports | `/tasks/reports` | TSK-11, TSK-12, TSK-19 | Built on real data: time, on time, efficiency with the tasks behind it |
+| Departments, task settings | `/settings/departments`, `/settings/tasks` | ADM-07, TSK-08, TSK-13 | Built on real data: departments with a parent, a head and people; no Excel import and no drag and drop of the tree |
 | Team | `/settings/team`, `/join` | ADM-01, ADM-03, ADM-04 | Built on real data: invite links, roles, deactivate with hand-over, seats |
 | Dropdown lists | `/settings/lists` | CRM-27 | Built on real data: eight lists, default sources cannot be removed, a rename rewrites every record that holds the value, values records hold that are not in the list can be added in one click. Owner and admins edit |
 | Custom fields | `/settings/custom-fields` | ADM-13 | Built on real data: add, edit, reorder and delete fields per kind of record; required on every save or at chosen stages; limited to chosen people (hidden from every reply, not only the form); up to 50 per kind of record |
@@ -29,7 +36,7 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Change history | `/settings/history` | ADM-05, ADM-10 | Built on real data: who changed what and when over every record the person may see, by person, kind and dates. Needs the "See the full change history" right |
 | CRM settings | `/settings/crm` | CRM-30 | Built on real data: repeat sales choice (repeat lead, or add the enquiry to the open deal or lead). Everyone reads it; people whose role has the CRM settings right change it; the others see it read-only |
 | Roles and permissions | `/settings/roles` | ADM-05 | Built on real data: starting roles, new roles copied from any role, a table of levels per kind of record, settings rights, who holds each role. Owner and admins only; everyone else sees the no-access state. Also move to stage, edit as observer, own form layout, automation per kind of record, and levels per pipeline and per stage |
-| Task page | `/tasks/[id]` | TSK-05 | Built on real data: checklist, subtasks, comments with @mentions, full change history. No files, timer or dependencies yet |
+| Task page | `/tasks/[id]` | TSK-05, TSK-08, TSK-11, TSK-13 to TSK-15 | Built on real data: approval, status summaries, several checklists, subtasks, files, timer and time by hand, dependencies, reminders (in the app only), deadline rules, @mentions, full history |
 | Messenger | `/messenger` | COL-03, TSK-06 | Built on real data: one-to-one and group chats, threads, @mentions, read receipts, unread counts, mute, edit/delete, create a task from a message. Refreshes every few seconds (no Socket.IO yet); no files or voice notes yet |
 | Billing & plan | `/settings/billing` | ADM-15 | Real plan, seats, admins and pipelines against plan limits (pipeline limit enforced). Paying and changing plans wait for the payment gateway |
 

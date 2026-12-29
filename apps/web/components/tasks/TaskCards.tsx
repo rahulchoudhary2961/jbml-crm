@@ -34,7 +34,7 @@ export function CardHead({ id, title, children }: { id: string; title: ReactNode
   );
 }
 function Bar({ value, tone = 'bg-success' }: { value: number; tone?: string }) {
-  return <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-surface-track" aria-hidden="true"><div className={cn('h-full', tone)} style={{ width: `${Math.min(100, value)}%` }} /></div>;
+  return <div className="mb-2 h-1 overflow-hidden rounded-full bg-surface-track" aria-hidden="true"><div className={cn('h-full', tone)} style={{ width: `${Math.min(100, value)}%` }} /></div>;
 }
 const canWork = (t: TaskDetail) => t.rights.work || t.rights.edit;
 
