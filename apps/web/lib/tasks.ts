@@ -61,6 +61,7 @@ export interface TaskCard {
   story_points?: number | null;
   sprint_id?: string | null;
   in_scrum?: boolean;
+  board_position?: number;
   flow_id?: string | null;
   flow_waiting?: boolean;
   repeats?: boolean;

@@ -1,0 +1,100 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { RowMenu } from '@/components/crm/RowMenu';
+import { PeoplePicker } from '@/components/tasks/PeoplePicker';
+import { useTaskBasics } from '@/components/tasks/use-task-basics';
+import { Button, confirmAction, fieldClass, Labeled, Modal } from '@/components/ui';
+import { useAccess } from '@/lib/access';
+import { activePeople, api, personById, type Person } from '@/lib/tasks';
+import { useOnce } from '@/lib/use-once';
+import { ErrorState, StateBox } from '../../tasks/task-ui';
+
+interface Department { id: string; name: string; parent_id: string | null; head_id: string | null; member_ids: string[] }
+
+/** Departments with their heads (ADM-07). Overdue tasks go up to the head, and the head sees the department's tasks. */
+export function DepartmentsView() {
+  const access = useAccess();
+  const admin = !!access && access.role !== 'member';
+  const [list, setList] = useState<Department[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState('');
+  const [edit, setEdit] = useState<Department | 'new' | null>(null);
+  const { people } = useTaskBasics();
+  const load = useCallback(() => {
+    api<{ departments: Department[] }>('/departments').then((d) => { setList(d.departments); setError(null); }).catch(setError);
+  }, []);
+  useEffect(load, [load]);
+  const remove = async (d: Department) => {
+    if (!(await confirmAction(`Delete “${d.name}”? Departments under it move up; its people are left without a department.`))) return;
+    api<{ departments: Department[] }>(`/departments/${d.id}`, { method: 'DELETE' }).then((r) => { setList(r.departments); setNotice(''); }).catch((e) => setNotice(e instanceof Error ? e.message : 'Could not delete the department'));
+  };
+  const branch = (parent: string | null): React.ReactNode => {
+    const here = (list ?? []).filter((d) => d.parent_id === parent);
+    if (!here.length) return null;
+    return (
+      <ul className={parent ? 'ml-6 flex flex-col gap-2 border-l border-line pl-3' : 'flex flex-col gap-2'}>
+        {here.map((d) => (
+          <li key={d.id} className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-4 py-3">
+              <div className="min-w-0">
+                <p className="break-words text-md font-semibold">{d.name}</p>
+                <p className="text-sm text-ink-500">Head: {d.head_id ? personById(people, d.head_id)?.name ?? 'Someone' : 'none'} · {d.member_ids.length ? d.member_ids.map((u) => personById(people, u)?.name ?? 'Someone').join(', ') : 'nobody in it yet'}</p>
+              </div>
+              {admin && <RowMenu name={d.name} actions={[{ label: 'Edit', onSelect: () => setEdit(d) }, { label: 'Delete', danger: true, onSelect: () => void remove(d) }]} />}
+            </div>
+            {branch(d.id)}
+          </li>
+        ))}
+      </ul>
+    );
+  };
+  const create = admin && <Button variant="primary" onClick={() => setEdit('new')}>New department</Button>;
+  return (
+    <div className="mx-auto flex max-w-design flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div><Link href="/settings" className="text-sm text-primary hover:underline">← Settings</Link><h1 className="text-3xl font-semibold">Departments</h1><p className="text-base text-ink-500">Who works where, and who heads it. A task left overdue is reported to the head.</p></div>
+        {create}
+      </div>
+      {access && !admin && <p className="text-base text-ink-500">Only an owner or admin can change departments.</p>}
+      {notice && <p role="alert" className="text-base text-danger-text">{notice}</p>}
+      {error ? <ErrorState error={error} what="departments" onRetry={load} /> : !list ? <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading departments…</div> : !list.length ? <StateBox title="No departments yet" action={create}>Add the first one, choose its head and its people.</StateBox> : branch(null)}
+      {edit && <DepartmentDialog item={edit === 'new' ? null : edit} all={list ?? []} people={people} onClose={() => setEdit(null)} onSaved={setList} />}
+    </div>
+  );
+}
+
+function DepartmentDialog({ item, all, people, onClose, onSaved }: { item: Department | null; all: Department[]; people: Person[]; onClose: () => void; onSaved: (d: Department[]) => void }) {
+  const [f, setF] = useState({ name: item?.name ?? '', parent_id: item?.parent_id ?? '', head_id: item?.head_id ?? '', member_ids: item?.member_ids ?? [] });
+  const [error, setError] = useState('');
+  const [busy, once] = useOnce();
+  // A department cannot go under itself or anything below it.
+  const below = new Set(item ? [item.id] : []);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const d of all) if (d.parent_id && below.has(d.parent_id) && !below.has(d.id)) { below.add(d.id); grew = true; }
+  }
+  const save = async () => {
+    setError('');
+    try {
+      const r = await api<{ departments: Department[] }>(item ? `/departments/${item.id}` : '/departments', { method: item ? 'PUT' : 'POST', body: { ...f, parent_id: f.parent_id || null, head_id: f.head_id || null } });
+      onSaved(r.departments);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the department');
+    }
+  };
+  return (
+    <Modal title={item ? 'Edit department' : 'New department'} onClose={onClose}>
+      <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void once(save); }}>
+        <Labeled label="Name"><input required maxLength={100} className={fieldClass} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Labeled>
+        <Labeled label="Under"><select className={fieldClass} value={f.parent_id} onChange={(e) => setF({ ...f, parent_id: e.target.value })}><option value="">Top of the company</option>{all.filter((d) => !below.has(d.id)).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Labeled>
+        <Labeled label="Head"><select className={fieldClass} value={f.head_id} onChange={(e) => setF({ ...f, head_id: e.target.value })}><option value="">Nobody</option>{f.head_id && !activePeople(people).some((p) => p.id === f.head_id) && <option value={f.head_id}>Someone who has left</option>}{activePeople(people).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Labeled>
+        <PeoplePicker label="People (someone added here leaves their other department)" people={people} value={f.member_ids} onChange={(member_ids) => setF({ ...f, member_ids })} />
+        {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
+        <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={busy}>Save</Button></div>
+      </form>
+    </Modal>
+  );
+}

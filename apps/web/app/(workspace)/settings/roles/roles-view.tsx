@@ -47,6 +47,8 @@ interface RolesData {
   actions: Action[];
   levels: Level[];
   rights: Record<string, string>;
+  /** What the role may do with tasks (TSK-14); kept with the other rights. */
+  task_rights?: Record<string, string>;
 }
 
 const YES_NO: [Action, string][] = [['add', 'Add new ones'], ['import', 'Import from a file'], ['export', 'Export to a file']];
@@ -394,6 +396,20 @@ export function RolesView() {
                 ))}
               </div>
             </fieldset>
+
+            {data.task_rights && (
+              <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
+                <legend className="px-1 text-base font-medium">Tasks</legend>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {Object.entries(data.task_rights).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2 text-base">
+                      <input type="checkbox" checked={locked || draft.rights[key] === true} onChange={(e) => setRight(key, e.target.checked)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
 
             <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-line bg-surface p-2">
               <span className="flex-1 text-sm text-ink-500">{dirty ? 'You have changes that are not saved.' : ''}</span>

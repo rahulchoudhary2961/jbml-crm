@@ -1,5 +1,5 @@
 import {
-  BarChart3, BookOpen, Calendar, CheckSquare, CircleCheck, Clock, Columns3, Contact, FileText, Folder,
+  BarChart3, BookOpen, ChartNoAxesColumn, FolderKanban, Workflow, Calendar, CheckSquare, CircleCheck, Clock, Columns3, Contact, FileText, Folder,
   GanttChart, GitBranch, Globe, Headphones, Home, LayoutGrid, Megaphone, MessageCircle, Network, Package, Repeat,
   SlidersHorizontal, Sparkles, Target, Trash2, Users, Video, Zap, KanbanSquare,
   type LucideIcon,
@@ -52,9 +52,12 @@ export const navGroups: NavGroup[] = [
     title: 'Tasks & projects',
     items: [
       { label: 'My tasks', href: '/tasks', icon: CheckSquare, built: true },
+      { label: 'Projects', href: '/projects', icon: FolderKanban, built: true },
       { label: 'Kanban board', href: '/board', icon: Columns3, built: true },
-      { label: 'Gantt', href: '/gantt', icon: GanttChart },
-      { label: 'Scrum', href: '/scrum', icon: Repeat },
+      { label: 'Gantt', href: '/gantt', icon: GanttChart, built: true },
+      { label: 'Scrum', href: '/scrum', icon: Repeat, built: true },
+      { label: 'Flows', href: '/tasks/flows', icon: Workflow, built: true },
+      { label: 'Task reports', href: '/tasks/reports', icon: ChartNoAxesColumn, built: true },
     ],
   },
   {
