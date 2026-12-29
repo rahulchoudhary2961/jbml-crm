@@ -8,7 +8,8 @@ import { meets, type Conditions } from './conditions.js';
 import { AutomationExecutors, type Outcome, type X } from './executors.js';
 import { JobWorker, PgJobQueue, type Job, type JobHandler } from './queue.js';
 import { loadRecord, pipelineOf, related, stageOf, stagesOf, type Q } from './records.js';
-import { DEFAULT_SCHEDULE, dueAt, istParts, type Schedule, type Timing } from './timing.js';
+import { companyTime } from './company-time.js';
+import { dueAt, istParts, type Timing } from './timing.js';
 import { fill, type Scope } from './values.js';
 
 const WAITS = ['wait_lead_stage', 'wait_deal_stage'];
@@ -28,14 +29,6 @@ type AutoEvent = { event: string; entity: AutoEntity; record_id: string; data: R
 type Sys = { tenantId: string; system: true };
 const sys = (tenantId: string): Sys => ({ tenantId, system: true });
 const short = (s: unknown, n = 1000) => String(s as string).slice(0, n);
-
-export type CompanyTime = { schedule: Schedule; daysOff: Set<string> };
-
-export async function companyTime(q: Q): Promise<CompanyTime> {
-  const s = (await q.query(`SELECT days, to_char(start_time, 'HH24:MI') AS start, to_char(end_time, 'HH24:MI') AS "end" FROM crm_work_schedule`)).rows[0];
-  const off = (await q.query(`SELECT day::text AS day FROM crm_days_off`)).rows.map((r) => r.day as string);
-  return { schedule: s ? { days: s.days.map(Number), start: s.start, end: s.end } : DEFAULT_SCHEDULE, daysOff: new Set(off) };
-}
 
 /**
  * The automation engine (CRM-44, CRM-45, CRM-36). It turns events into runs and steps, works out when each step is due, and runs due

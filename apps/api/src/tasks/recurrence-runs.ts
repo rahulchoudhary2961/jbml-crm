@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { companyTime } from '../automation/engine.js';
+import { companyTime } from '../automation/company-time.js';
 import { addDays, istParts, istToUtc } from '../automation/timing.js';
 import { withCompanyWide } from '../common/access.js';
 import { nextDate, type Repeat } from './recurrence.js';

@@ -4,12 +4,16 @@ import { ProjectPage } from './project-page';
 
 export const metadata: Metadata = { title: 'Project · [Your Brand]' };
 
-export default async function Page({ params }: { params: Promise<{ id: string }> }) {
+async function Project({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  // ProjectPage reads ?tab= with useSearchParams, which needs a Suspense boundary.
+  return <ProjectPage key={id} id={id} />;
+}
+
+export default function Page({ params }: { params: Promise<{ id: string }> }) {
+  // The id, and ?tab= in ProjectPage, are known only when the page is asked for.
   return (
     <Suspense fallback={<p role="status" className="text-ink-500">Loading project…</p>}>
-      <ProjectPage key={id} id={id} />
+      <Project params={params} />
     </Suspense>
   );
 }
