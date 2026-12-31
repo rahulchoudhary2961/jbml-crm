@@ -56,6 +56,7 @@ export function rowToTemplate(r: Record<string, any>): Template {
     printQr: r.print_qr,
     active: r.is_active,
     pipelineIds: r.pipeline_ids ?? [],
+    itemKind: r.item_kind ?? 'all',
     userIds: r.user_ids ?? [],
     departmentIds: r.department_ids ?? [],
   };
@@ -155,6 +156,7 @@ export class DocumentsService {
     let notes: string | null = null;
     let terms: string | null = null;
     let paid = 0;
+    const only = tpl.itemKind ?? 'all';
     if (kind === 'deal') {
       const d = (await client.query(`SELECT * FROM deals WHERE id = $1`, [id])).rows[0];
       if (!d) throw new NotFoundException('Deal not found');
@@ -175,7 +177,7 @@ export class DocumentsService {
         state,
       };
       place = state;
-      lines = await dealDocumentLines(client, id);
+      lines = await dealDocumentLines(client, id, only);
       totals = dealTotals(lines, state, seller.state);
       dealTitle = d.name;
       date = istDay(new Date());
@@ -187,10 +189,12 @@ export class DocumentsService {
       record = i;
       billTo = { name: i.bill_to_name, address: i.bill_to_address, gstin: i.bill_to_gstin, phone: i.bill_to_phone, email: i.bill_to_email, state: i.place_of_supply };
       place = i.place_of_supply ? GST_STATES[i.place_of_supply] ?? null : null;
-      const items = (await client.query(`SELECT description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit FROM invoice_line_items WHERE invoice_id = $1 ORDER BY position, created_at`, [id])).rows;
+      const items = (await client.query(`SELECT description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit FROM invoice_line_items WHERE invoice_id = $1 AND ($2 = 'all' OR crm_line_kind(product_id, hsn_sac_code) = $2) ORDER BY position, created_at`, [id, only])).rows;
       lines = items.map((l) => ({ description: l.description, hsn: l.hsn_sac_code, quantity: Number(l.quantity), unit: l.unit, rate: Number(l.unit_price_in_paise), gstRate: Number(l.gst_rate), amount: Number(l.line_total_in_paise) }));
       // The record's own stored totals, to the paisa: nothing is recomputed here.
       totals = { subtotal: Number(i.subtotal_in_paise), cgst: Number(i.cgst_amount_in_paise), sgst: Number(i.sgst_amount_in_paise), igst: Number(i.igst_amount_in_paise), tax: Number(i.total_tax_in_paise), total: Number(i.total_in_paise) };
+      // A quote printed for its goods or its services alone adds up only what it lists, with the tax split the quote has.
+      if (only !== 'all') totals = dealTotals(lines, 'here', totals.igst > 0 ? 'there' : 'here');
       number = i.invoice_number;
       date = dayText(i.invoice_date);
       due = dayText(i.due_date);
@@ -199,6 +203,8 @@ export class DocumentsService {
       paid = Number(i.paid_amount_in_paise);
       if (i.deal_id) dealTitle = (await client.query(`SELECT name FROM deals WHERE id = $1`, [i.deal_id])).rows[0]?.name ?? null;
     }
+
+    if (only !== 'all' && !lines.length) throw new BadRequestException(`This template prints only ${only === 'goods' ? 'goods' : 'services'}, and this ${kind} has none`);
 
     // Which bank accounts print: the template chooses.
     let chosen = accounts;

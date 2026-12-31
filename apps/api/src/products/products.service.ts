@@ -33,13 +33,16 @@ const rupeesCell = (v: unknown, what: string): number | null => {
 };
 
 /** The catalogue columns; the purchase price only for people with the right (CRM-09). */
-const cols = (purchase: boolean) => `id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, is_active, created_at, section_id, custom, (photo_file_id IS NOT NULL) AS has_photo${purchase ? ', purchase_price_in_paise' : ''}`;
+const cols = (purchase: boolean) => `id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, kind, is_active, created_at, section_id, custom, (photo_file_id IS NOT NULL) AS has_photo${purchase ? ', purchase_price_in_paise' : ''}`;
 
 function cleanPurchase(v: unknown): number | null {
   if (v === undefined || v === null || v === '') return null;
   if (!Number.isInteger(v) || (v as number) < 0) throw new BadRequestException('Purchase price must be a whole number of paise, 0 or more');
   return v as number;
 }
+
+/** Goods or a service. Not said: a SAC, which always starts with 99, makes it a service. */
+const kindOf = (kind: unknown, code: unknown) => (kind === 'goods' || kind === 'service' ? kind : String((code as string) ?? '').startsWith('99') ? 'service' : 'goods');
 
 /** Checks product fields (CRM-09): price in paise, a real GST slab, HSN/SAC of 4 to 8 digits. */
 function checkProduct(data: Record<string, unknown>, partial: boolean) {
@@ -54,6 +57,7 @@ function checkProduct(data: Record<string, unknown>, partial: boolean) {
   if (!partial || data.gst_rate !== undefined) {
     if (!GST_SLABS.includes(Number(data.gst_rate))) throw new BadRequestException('GST rate must be a valid slab (0, 5, 12, 18, 28, 40…)');
   }
+  if (data.kind !== undefined && data.kind !== 'goods' && data.kind !== 'service') throw new BadRequestException('kind must be goods or service');
   if (data.hsn_sac_code !== undefined && data.hsn_sac_code !== null && data.hsn_sac_code !== '') {
     if (!/^[0-9]{4,8}$/.test(String(data.hsn_sac_code as string))) throw new BadRequestException('HSN/SAC code must be 4 to 8 digits');
   }
@@ -132,6 +136,7 @@ export class ProductsService {
       gst_rate: number;
       price_in_paise: number;
       unit?: string;
+      kind?: 'goods' | 'service';
       purchase_price_in_paise?: number | null;
       section_id?: string | null;
       custom?: Record<string, unknown>;
@@ -147,8 +152,8 @@ export class ProductsService {
     const { custom } = await this.cf.clean(this.who(tenantId), 'product', data.custom ?? undefined, { enforce: true });
     const sku = data.sku?.trim() || `SKU-${Date.now().toString(36).toUpperCase()}`;
     const result = await this.db.query(
-      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id, custom)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id, custom, kind)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING ${cols(purchase)}`,
       [
         tenantId,
@@ -162,6 +167,7 @@ export class ProductsService {
         cost,
         section,
         JSON.stringify(custom),
+        kindOf(data.kind, data.hsn_sac_code),
       ],
       { tenantId }
     );
@@ -201,6 +207,7 @@ export class ProductsService {
       gst_rate: number;
       price_in_paise: number;
       unit: string;
+      kind: 'goods' | 'service';
       is_active: boolean;
       purchase_price_in_paise: number | null;
       section_id: string | null;
@@ -219,7 +226,7 @@ export class ProductsService {
     const { custom: sent, ...rest } = data;
     const own = sent === undefined ? null : (await this.cf.clean(this.who(tenantId), 'product', sent, { existing: cur.custom, enforce: true })).custom;
     const update = buildUpdate({ ...rest, ...(own ? { custom: JSON.stringify(own) } : {}) }, [
-      'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'is_active', 'section_id', 'custom', ...(purchase ? ['purchase_price_in_paise'] : []),
+      'name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'price_in_paise', 'unit', 'kind', 'is_active', 'section_id', 'custom', ...(purchase ? ['purchase_price_in_paise'] : []),
     ]);
     const fields = update.fields;
     const values: unknown[] = [productId, ...update.values];
@@ -234,7 +241,7 @@ export class ProductsService {
     };
     if (cur.is_active && data.is_active === false) await this.need(tenantId, 'catalog_delete');
     if (differs('price_in_paise')) await this.need(tenantId, 'catalog_price');
-    if (['name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'unit', 'section_id', 'custom'].some(differs) || (!cur.is_active && data.is_active)) await this.need(tenantId, 'catalog_edit');
+    if (['name', 'description', 'sku', 'hsn_sac_code', 'gst_rate', 'unit', 'kind', 'section_id', 'custom'].some(differs) || (!cur.is_active && data.is_active)) await this.need(tenantId, 'catalog_edit');
     // Nothing sent, or everything as it was: there is nothing to write.
     if (!Object.keys(data).some(differs)) return this.getProduct(tenantId, productId, purchase);
 
@@ -278,8 +285,8 @@ export class ProductsService {
     const people = fields.some((d) => d.type === 'person')
       ? new Map((await this.db.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members()`, [], { tenantId })).rows.map((r) => [r.id as string, r.name as string]))
       : new Map<string, string>();
-    const header = ['Name', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %', 'Description', 'Section', ...(purchase ? ['Purchase price'] : []), ...fields.map((d) => d.label)];
-    const cells = (p: Record<string, any>): Cell[] => [p.name, p.sku, p.hsn_sac_code, p.unit, { amount: p.price_in_paise }, Number(p.gst_rate), p.description, pathOf(sections, p.section_id), ...(purchase ? [{ amount: p.purchase_price_in_paise }] : []), ...fields.map((d) => customCell(d, p, people, new Map()))];
+    const header = ['Name', 'Type', 'SKU', 'HSN/SAC', 'Unit', 'Price', 'GST %', 'Description', 'Section', ...(purchase ? ['Purchase price'] : []), ...fields.map((d) => d.label)];
+    const cells = (p: Record<string, any>): Cell[] => [p.name, p.kind === 'service' ? 'Service' : 'Goods', p.sku, p.hsn_sac_code, p.unit, { amount: p.price_in_paise }, Number(p.gst_rate), p.description, pathOf(sections, p.section_id), ...(purchase ? [{ amount: p.purchase_price_in_paise }] : []), ...fields.map((d) => customCell(d, p, people, new Map()))];
     return { ...(await exportFile(format, 'products', 'Products', header, rows.map(cells))), rows: rows.length, matching: total, truncated: total > EXPORT_CAP };
   }
 
@@ -339,6 +346,8 @@ export class ProductsService {
             name: cell(r?.name).slice(0, 255), description: cell(r?.description) || null, sku: cell(r?.sku), unit: cell(r?.unit).slice(0, 20) || 'piece',
             hsn_sac_code: cell(r?.hsn) || null, gst_rate: gst === '' ? 0 : Number(gst), price_in_paise: rupeesCell(r?.price, 'Price'), purchase_price_in_paise: rupeesCell(cost, 'Purchase price'),
           };
+          const type = cell(r?.kind).toLowerCase();
+          if (type && !['goods', 'product', 'service'].includes(type)) throw new BadRequestException('Type is Goods or Service');
           if (p.price_in_paise === null) throw new BadRequestException('Price is empty');
           if (p.sku.length > 50) throw new BadRequestException('SKU can have at most 50 characters');
           checkProduct(p, false);
@@ -349,7 +358,7 @@ export class ProductsService {
           const { custom } = await this.cf.clean(who, 'product', (r?.custom ?? {}) as Record<string, unknown>, { lenient: true, enforce: true, q, defs });
           const section_id = await sectionFor(cell(r?.section));
           if (p.sku) skus.add(p.sku.toLowerCase());
-          good.push({ ...p, custom, section_id, sku: p.sku || `SKU-${stamp}-${row}` });
+          good.push({ ...p, kind: kindOf(type === 'product' ? 'goods' : type, p.hsn_sac_code), custom, section_id, sku: p.sku || `SKU-${stamp}-${row}` });
         } catch (err) {
           if (!(err instanceof BadRequestException)) throw err;
           errors.push({ row, message: err.message });
@@ -357,9 +366,9 @@ export class ProductsService {
       }
       if (good.length) {
         await client.query(
-          `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id, custom)
-           SELECT $1, x.name, x.description, x.sku, x.hsn_sac_code, x.gst_rate, x.price_in_paise, x.unit, x.purchase_price_in_paise, x.section_id, x.custom
-             FROM jsonb_to_recordset($2::jsonb) AS x(name text, description text, sku text, hsn_sac_code text, gst_rate numeric, price_in_paise bigint, unit text, purchase_price_in_paise bigint, section_id uuid, custom jsonb)`,
+          `INSERT INTO products (tenant_id, name, description, sku, hsn_sac_code, gst_rate, price_in_paise, unit, purchase_price_in_paise, section_id, custom, kind)
+           SELECT $1, x.name, x.description, x.sku, x.hsn_sac_code, x.gst_rate, x.price_in_paise, x.unit, x.purchase_price_in_paise, x.section_id, x.custom, x.kind
+             FROM jsonb_to_recordset($2::jsonb) AS x(name text, description text, sku text, hsn_sac_code text, gst_rate numeric, price_in_paise bigint, unit text, purchase_price_in_paise bigint, section_id uuid, custom jsonb, kind text)`,
           [tenantId, JSON.stringify(good)]
         );
       }

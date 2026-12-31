@@ -51,7 +51,7 @@ export const FIELD_LABELS: Record<Exclude<RecordKind, `type:${string}`>, Record<
   // The items and the totals are not part of the layout: they stay below these fields.
   quote: { contact_id: 'Customer', place_of_supply: 'Place of supply', invoice_date: 'Date', due_date: 'Valid until', notes: 'Notes for the customer', terms_conditions: 'Terms' },
   invoice: { contact_id: 'Customer', place_of_supply: 'Place of supply', invoice_date: 'Date', due_date: 'Due date', notes: 'Notes for the customer', terms_conditions: 'Terms' },
-  product: { name: 'Name', description: 'Description', price: 'Price', gst_rate: 'GST rate', hsn_sac_code: 'HSN or SAC', unit: 'Unit', sku: 'SKU', section_id: 'Section', photo: 'Photo' },
+  product: { name: 'Name', kind: 'Type', description: 'Description', price: 'Price', gst_rate: 'GST rate', hsn_sac_code: 'HSN or SAC', unit: 'Unit', sku: 'SKU', section_id: 'Section', photo: 'Photo' },
 };
 
 /** The standard fields of an item of a company's own record type (CRM-47). */

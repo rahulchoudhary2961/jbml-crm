@@ -10,6 +10,8 @@ export type TemplateOptions = {
   /** Your own templates only: off, or kept to some deal pipelines. */
   active?: boolean;
   pipelineIds?: string[];
+  /** Prints every line, or only goods or only services. Never less than everything on an invoice. */
+  itemKind?: 'all' | 'goods' | 'service';
   userIds?: string[];
   departmentIds?: string[];
 };

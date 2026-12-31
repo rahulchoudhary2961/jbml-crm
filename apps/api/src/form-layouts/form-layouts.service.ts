@@ -29,7 +29,7 @@ export const FORM_FIELDS = {
     locked: ['contact_id', 'invoice_date'],
   },
   product: {
-    keys: ['name', 'description', 'price', 'gst_rate', 'hsn_sac_code', 'unit', 'sku', 'section_id', 'photo'],
+    keys: ['name', 'kind', 'description', 'price', 'gst_rate', 'hsn_sac_code', 'unit', 'sku', 'section_id', 'photo'],
     locked: ['name', 'price', 'gst_rate'],
   },
 } as const;

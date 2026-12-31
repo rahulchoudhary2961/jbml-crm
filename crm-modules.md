@@ -2,7 +2,7 @@
 
 Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
 
-**Still not built** (each is marked in its article below): templates for products or services only; several own companies with a default seller; detail templates for individuals, proprietors and companies.
+**Still not built** (each is marked in its article below): several own companies with a default seller; detail templates for individuals, proprietors and companies.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -42,7 +42,7 @@ Built: name, GSTIN, PAN, state, address, phone, email, bank accounts with a defa
 Built: own templates in text or Word, built-in ones, company, logo, bank, stamp, signature and QR choices, document numbering from the record.
 **Added:** switching a template off, sort order, binding a template to deal pipelines.
 **Added:** access by employee or department (a department includes those under it; the owner and admins use any).
-**Gap, later:** products only, services only or both (products have no such type).
+**Added:** a template can print only goods or only services, with a total of those lines. Products now have a type (goods or service); a line typed by hand goes by its code, as every SAC starts with 99. This is for deal and quote templates: an invoice always lists everything it bills.
 Left out: templates of other countries, per-country formats (India formats only).
 
 ## 25770635 Detail templates

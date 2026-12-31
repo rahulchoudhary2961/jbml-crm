@@ -25,6 +25,7 @@ const PAGE = 100;
 const MAX_PHOTO = 2 * 1024 * 1024;
 const IMPORT_COLUMNS: SheetColumn[] = [
   { key: 'name', names: ['Name', 'Product', 'Item', 'Product name'], example: 'Raw silk' },
+  { key: 'kind', names: ['Type', 'Goods or service'], example: 'Goods' },
   { key: 'sku', names: ['SKU', 'Code', 'Item code'], example: 'SILK-01' },
   { key: 'section', names: ['Section', 'Category', 'Folder'], example: 'Fabric / Silk' },
   { key: 'hsn', names: ['HSN/SAC', 'HSN', 'SAC', 'HSN code'], example: '5007' },
@@ -160,6 +161,7 @@ export function CatalogView() {
                         <ProductPhoto id={p.id} has={p.has_photo} name={p.name} />
                         <div>
                           <button type="button" className="text-left font-medium text-ink hover:underline" onClick={() => setEditing(p)}>{p.name}</button>
+                          {p.kind === 'service' && <span className="ml-2 rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">Service</span>}
                           {p.description && <p className="text-xs text-ink-500">{p.description}</p>}
                         </div>
                       </div>
@@ -228,6 +230,7 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
   const mayPhoto = may('catalog_edit');
   const [f, setF] = useState({
     name: product?.name ?? '',
+    kind: product?.kind ?? 'goods',
     description: product?.description ?? '',
     sku: product?.sku ?? '',
     hsn_sac_code: product?.hsn_sac_code ?? '',
@@ -252,7 +255,7 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
     e.preventDefault();
     const price = parseRupees(f.price);
     if (price === null) return setError('Enter the price in rupees');
-    const body = { name: f.name, description: f.description || null, sku: f.sku || undefined, hsn_sac_code: f.hsn_sac_code || null, unit: f.unit || null, price_in_paise: price, gst_rate: Number(f.gst_rate), section_id: f.section_id || null, ...(mayEdit && fields?.length ? { custom: customPayload(fields, custom) } : {}) };
+    const body = { name: f.name, kind: f.kind, description: f.description || null, sku: f.sku || undefined, hsn_sac_code: f.hsn_sac_code || null, unit: f.unit || null, price_in_paise: price, gst_rate: Number(f.gst_rate), section_id: f.section_id || null, ...(mayEdit && fields?.length ? { custom: customPayload(fields, custom) } : {}) };
     try {
       if (product) await api(`/products/${product.id}`, { method: 'PUT', body });
       else {
@@ -300,6 +303,12 @@ function ProductForm({ product, tree, section, may, onPhoto, onClose, onSaved }:
             entity="product"
             nodes={{
               name: { wide: true, node: <Labeled label="Name"><input autoFocus required disabled={!mayEdit} className={fieldClass} value={f.name} onChange={set('name')} /></Labeled> },
+              kind: { node: <Labeled label="Type">
+          <select disabled={!mayEdit} className={fieldClass} value={f.kind} onChange={set('kind')}>
+            <option value="goods">Goods</option>
+            <option value="service">Service</option>
+          </select>
+        </Labeled> },
               description: { wide: true, node: <Labeled label="Description"><input disabled={!mayEdit} className={fieldClass} value={f.description} onChange={set('description')} /></Labeled> },
               price: { node: <Labeled label="Price (₹, before GST)"><input inputMode="decimal" required disabled={!mayPrice} className={fieldClass} value={f.price} onChange={set('price')} /></Labeled> },
               gst_rate: { node: <Labeled label="GST rate">

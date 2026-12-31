@@ -10,6 +10,7 @@ export interface Product {
   description: string | null;
   sku: string;
   hsn_sac_code: string | null;
+  kind: 'goods' | 'service';
   gst_rate: string;
   price_in_paise: number;
   unit: string | null;

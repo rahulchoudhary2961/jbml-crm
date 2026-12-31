@@ -84,10 +84,14 @@ export class DocumentSettingsService {
       pipelines = [...new Set(b.pipeline_ids as string[])];
       if ((await this.db.query(`SELECT id FROM pipelines WHERE id = ANY($1::uuid[])`, [pipelines], ctx)).rows.length !== pipelines.length) throw new BadRequestException('One of those pipelines does not exist');
     }
+    const itemKind = b.item_kind === undefined ? (existing?.item_kind ?? 'all') : b.item_kind;
+    if (!['all', 'goods', 'service'].includes(itemKind as string)) throw new BadRequestException('item_kind must be all, goods or service');
+    if (recordType === 'invoice' && itemKind !== 'all') throw new BadRequestException('An invoice template lists everything the invoice bills');
     // Who may use it (CRM-40): empty lists mean everyone.
     const people = await this.chosen(ctx, b.user_ids, existing?.user_ids, 'SELECT id FROM tenant_members() WHERE id = ANY($1::uuid[])', 'people');
     const departments = await this.chosen(ctx, b.department_ids, existing?.department_ids, 'SELECT id FROM departments WHERE id = ANY($1::uuid[])', 'departments');
     return {
+      itemKind,
       people,
       departments,
       active: flag(b.is_active, existing?.is_active ?? true),
@@ -113,9 +117,9 @@ export class DocumentSettingsService {
     if ((await this.db.query(`SELECT count(*)::int AS n FROM document_templates`, [], ctx)).rows[0].n >= MAX_TEMPLATES) throw new BadRequestException(`You can have up to ${MAX_TEMPLATES} templates`);
     try {
       const r = await this.db.query(
-        `INSERT INTO document_templates (tenant_id, name, record_type, format, body, print_company, print_logo, bank_mode, bank_account_ids, print_stamp, print_signature, print_qr, created_by, is_active, sort, pipeline_ids, user_ids, department_ids)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id`,
-        [ctx.tenantId, c.name, c.recordType, c.format, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, ctx.userId, c.active, c.sort, c.pipelines, c.people, c.departments],
+        `INSERT INTO document_templates (tenant_id, name, record_type, format, body, print_company, print_logo, bank_mode, bank_account_ids, print_stamp, print_signature, print_qr, created_by, is_active, sort, pipeline_ids, user_ids, department_ids, item_kind)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
+        [ctx.tenantId, c.name, c.recordType, c.format, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, ctx.userId, c.active, c.sort, c.pipelines, c.people, c.departments, c.itemKind],
         ctx
       );
       return { id: r.rows[0].id as string };
@@ -132,8 +136,8 @@ export class DocumentSettingsService {
     const c = await this.clean(ctx, b ?? {}, cur);
     try {
       await this.db.query(
-        `UPDATE document_templates SET name = $2, body = $3, print_company = $4, print_logo = $5, bank_mode = $6, bank_account_ids = $7, print_stamp = $8, print_signature = $9, print_qr = $10, is_active = $11, sort = $12, pipeline_ids = $13, user_ids = $14, department_ids = $15, updated_at = now() WHERE id = $1`,
-        [idv, c.name, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, c.active, c.sort, c.pipelines, c.people, c.departments],
+        `UPDATE document_templates SET name = $2, body = $3, print_company = $4, print_logo = $5, bank_mode = $6, bank_account_ids = $7, print_stamp = $8, print_signature = $9, print_qr = $10, is_active = $11, sort = $12, pipeline_ids = $13, user_ids = $14, department_ids = $15, item_kind = $16, updated_at = now() WHERE id = $1`,
+        [idv, c.name, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, c.active, c.sort, c.pipelines, c.people, c.departments, c.itemKind],
         ctx
       );
     } catch (err) {

@@ -26,6 +26,7 @@ interface Template {
   is_active: boolean;
   sort: number;
   pipeline_ids: string[];
+  item_kind?: 'all' | 'goods' | 'service';
   user_ids?: string[];
   department_ids?: string[];
 }
@@ -140,6 +141,7 @@ export function DocumentTemplatesView() {
                     <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{KIND[t.record_type]}</span>
                     <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{t.format === 'docx' ? 'Word file' : 'Text'}</span>
                     {!t.is_active && <span className="rounded-sm bg-surface-muted px-1 text-xs text-ink-700">Off</span>}
+                    {t.item_kind && t.item_kind !== 'all' && <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{t.item_kind === 'goods' ? 'Goods only' : 'Services only'}</span>}
                     {t.pipeline_ids.length > 0 && <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{t.pipeline_ids.length} {t.pipeline_ids.length === 1 ? 'pipeline' : 'pipelines'}</span>}
                     {t.format === 'docx' && !t.has_docx && <span className="rounded-sm bg-warning-faint px-1 text-xs text-warning-strong">No file yet</span>}
                   </div>
@@ -234,7 +236,7 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
       setProblem('');
       try {
         let id = initial.id;
-        const body = { ...f, bank_account_ids: f.bank_mode === 'chosen' ? f.bank_account_ids : [] };
+        const body = { ...f, item_kind: f.record_type === 'invoice' ? 'all' : (f.item_kind ?? 'all'), bank_account_ids: f.bank_mode === 'chosen' ? f.bank_account_ids : [] };
         if (id) await api(`/documents/admin/templates/${id}`, { method: 'PUT', body });
         else id = (await api<{ id: string }>('/documents/admin/templates', { method: 'POST', body })).id;
         if (f.format === 'docx' && file) await apiUpload(`/documents/admin/templates/${id}/docx`, file, 'POST');
@@ -316,6 +318,15 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
         </div>
         <p className="mt-2 text-sm text-ink-500">A department includes the departments under it. The owner and admins can always use every template.</p>
       </details>
+      {f.record_type !== 'invoice' && (
+        <Labeled label="Lines it prints">
+          <select className={fieldClass} value={f.item_kind ?? 'all'} onChange={(e) => set('item_kind', e.target.value as 'all' | 'goods' | 'service')}>
+            <option value="all">Goods and services</option>
+            <option value="goods">Goods only, and their total</option>
+            <option value="service">Services only, and their total</option>
+          </select>
+        </Labeled>
+      )}
       {f.record_type === 'deal' && pipelines.length > 1 && (
         <fieldset className="flex flex-col gap-2 rounded-md border border-line p-3">
           <legend className="px-1 text-sm font-medium text-ink-700">Pipelines (none ticked means every pipeline)</legend>

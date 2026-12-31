@@ -154,6 +154,28 @@ describe('Documents from templates', () => {
     expect(p.content).not.toContain('{{');
   });
 
+  it('prints only the goods or only the services of a quote or a deal, with a total of those lines', async () => {
+    const id = await make(ann, 'quote', '29');
+    // A product marked as a service counts as one whatever its code; a typed line goes by its code (a SAC starts with 99).
+    const product = (await admin.query(`INSERT INTO products (tenant_id, name, sku, price_in_paise, gst_rate, kind) VALUES ($1, 'Training', 'TR-1', 100000, 18, 'service') RETURNING id`, [tenant])).rows[0].id as string;
+    await as(ann, () => invoices.addLineItem(tenant, id, { product_id: product, quantity: 1 } as any));
+    const services = (await make_tpl({ name: 'Zz services', record_type: 'quote', bank_mode: 'none', body: '{{items_table}}', item_kind: 'service' })).id;
+    const goods = (await make_tpl({ name: 'Zz goods', record_type: 'quote', bank_mode: 'none', body: '{{items_table}}', item_kind: 'goods' })).id;
+    const s = await preview(ann, 'quote', id, services);
+    for (const d of ['Website design', 'Training']) expect(s.html).toContain(d);
+    expect(s.html).not.toContain('Support');
+    expect(s.totals.subtotal).toBe(1334567);
+    expect(s.totals.igst).toBe(222222 + 18000);
+    const g = await preview(ann, 'quote', id, goods);
+    expect(g.html).not.toContain('Website design');
+    // The two halves are the whole quote.
+    expect(s.totals.total + g.totals.total).toBe(Number((await total(id)).total_in_paise));
+    const deals_ = (await make_tpl({ name: 'Zz deal services', record_type: 'deal', bank_mode: 'none', body: '{{items_table}}', item_kind: 'service' })).id;
+    await expect(preview(ann, 'deal', await deal('No lines', ann), deals_)).rejects.toThrow(/prints only services/);
+    await expect(make_tpl({ name: 'Zz half an invoice', record_type: 'invoice', bank_mode: 'none', item_kind: 'goods' })).rejects.toThrow(/everything the invoice bills/);
+    for (const t of [services, goods, deals_]) await as(ann, () => settings.deleteTemplate(ctx(ann), t));
+  });
+
   it('prints IGST for another state', async () => {
     const id = await make(ann, 'quote', '29');
     const t = await total(id);
