@@ -160,11 +160,18 @@ export class FormLayoutsService {
     const forPipeline = pipelineId ? standard(pipelineId) : undefined;
     const forCompany = standard(null);
     // The layouts given to this person that fit the form, and what they switched to (203).
+    // Given by name comes before given to their department (the nearest first), which comes before given to everyone.
     const named = entity.startsWith(BOXES) ? [] : ((await this.db.query(
-      `SELECT l.id, l.name, l.layout FROM crm_named_layouts l
-        WHERE l.entity = $1 AND (l.pipeline_id IS NULL OR l.pipeline_id = $2)
-          AND (l.for_everyone OR EXISTS (SELECT 1 FROM crm_named_layout_people p WHERE p.layout_id = l.id AND p.user_id = $3))
-        ORDER BY (l.pipeline_id IS NULL), l.name, l.id`,
+      `WITH RECURSIVE up AS (
+         SELECT d.id, d.parent_id, 1 AS n FROM department_members m JOIN departments d ON d.id = m.department_id WHERE m.user_id = $3
+         UNION ALL SELECT d.id, d.parent_id, up.n + 1 FROM up JOIN departments d ON d.id = up.parent_id WHERE up.n < 50)
+       SELECT l.id, l.name, l.layout FROM crm_named_layouts l
+        CROSS JOIN LATERAL (SELECT CASE
+                 WHEN EXISTS (SELECT 1 FROM crm_named_layout_people p WHERE p.layout_id = l.id AND p.user_id = $3) THEN 0
+                 ELSE COALESCE((SELECT min(up.n) FROM crm_named_layout_departments g JOIN up ON up.id = g.department_id WHERE g.layout_id = l.id),
+                               CASE WHEN l.for_everyone THEN 100 END) END AS rank) r
+        WHERE l.entity = $1 AND (l.pipeline_id IS NULL OR l.pipeline_id = $2) AND r.rank IS NOT NULL
+        ORDER BY (l.pipeline_id IS NULL), r.rank, l.name, l.id`,
       [entity, pipelineId, ctx.userId], ctx)).rows as { id: string; name: string; layout: Layout | null }[]);
     const options: LayoutOption[] = [{ id: 'standard', name: 'Standard layout' }, ...(personal ? [{ id: 'personal', name: 'My own layout' }] : []), ...named.map((l) => ({ id: l.id, name: l.name }))];
     let current: string | undefined;

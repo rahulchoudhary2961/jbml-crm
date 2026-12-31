@@ -30,6 +30,18 @@ export class NamedLayoutsService {
     return ids;
   }
 
+  private async departments(client: Client, raw: unknown): Promise<string[]> {
+    if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string' || !UUID.test(x))) throw new BadRequestException('Choose departments from the list');
+    const ids = [...new Set(raw as string[])];
+    if ((await client.query(`SELECT id FROM departments WHERE id = ANY($1::uuid[])`, [ids])).rows.length !== ids.length) throw new BadRequestException('Choose departments from the list');
+    return ids;
+  }
+
+  private async setDepartments(client: Client, ctx: Who, id: string, departments: string[]) {
+    await client.query(`DELETE FROM crm_named_layout_departments WHERE layout_id = $1 AND NOT (department_id = ANY($2::uuid[]))`, [id, departments]);
+    await client.query(`INSERT INTO crm_named_layout_departments (layout_id, tenant_id, department_id) SELECT $1, $2, d FROM unnest($3::uuid[]) d ON CONFLICT DO NOTHING`, [id, ctx.tenantId, departments]);
+  }
+
   private async row(client: Client, id: string) {
     const r = UUID.test(String(id)) ? (await client.query(`SELECT id, entity, pipeline_id, name, layout, for_everyone FROM crm_named_layouts WHERE id = $1`, [id])).rows[0] : null;
     if (!r) throw new NotFoundException('That layout does not exist any more');
@@ -50,7 +62,8 @@ export class NamedLayoutsService {
     const rows = (
       await this.db.query(
         `SELECT l.id, l.name, l.pipeline_id, l.for_everyone,
-                COALESCE((SELECT array_agg(p.user_id ORDER BY p.user_id) FROM crm_named_layout_people p WHERE p.layout_id = l.id), '{}') AS user_ids
+                COALESCE((SELECT array_agg(p.user_id ORDER BY p.user_id) FROM crm_named_layout_people p WHERE p.layout_id = l.id), '{}') AS user_ids,
+                COALESCE((SELECT array_agg(g.department_id ORDER BY g.department_id) FROM crm_named_layout_departments g WHERE g.layout_id = l.id), '{}') AS department_ids
            FROM crm_named_layouts l WHERE l.entity = $1 ORDER BY l.name, l.id`,
         [entity], ctx)
     ).rows;
@@ -65,7 +78,7 @@ export class NamedLayoutsService {
   }
 
   /** A new layout starts as a copy of the standard one, so nothing disappears before someone takes it off. */
-  async create(ctx: Who, body: { entity?: unknown; pipeline_id?: unknown; name?: unknown; user_ids?: unknown; for_everyone?: unknown }) {
+  async create(ctx: Who, body: { entity?: unknown; pipeline_id?: unknown; name?: unknown; user_ids?: unknown; department_ids?: unknown; for_everyone?: unknown }) {
     const entity = this.layouts.entity(body?.entity);
     if (entity.startsWith('boxes:')) throw new BadRequestException('Named layouts are for the fields of a form');
     const pipelineId = this.layouts.pipeline(entity, body?.pipeline_id);
@@ -79,13 +92,14 @@ export class NamedLayoutsService {
         `INSERT INTO crm_named_layouts (tenant_id, entity, pipeline_id, name, layout, for_everyone, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
         [ctx.tenantId, entity, pipelineId, name, standard.layout ? JSON.stringify(standard.layout) : null, body?.for_everyone === true, ctx.userId])).rows[0];
       await this.setPeople(client, ctx, row.id, people);
+      if (body?.department_ids !== undefined) await this.setDepartments(client, ctx, row.id, await this.departments(client, body.department_ids));
       return row.id as string;
     });
     return { id, ...(await this.list(ctx, entity)) };
   }
 
   /** Renames a layout, changes who has it, or its fields: only what is sent changes. */
-  async update(ctx: Who, id: string, body: { name?: unknown; user_ids?: unknown; for_everyone?: unknown; layout?: unknown }) {
+  async update(ctx: Who, id: string, body: { name?: unknown; user_ids?: unknown; department_ids?: unknown; for_everyone?: unknown; layout?: unknown }) {
     const l = await this.row({ query: (s, p) => this.db.query(s, p ?? [], ctx) }, id);
     const name = body?.name === undefined ? null : this.name(body.name);
     if (body?.for_everyone !== undefined && typeof body.for_everyone !== 'boolean') throw new BadRequestException('Choose yes or no');
@@ -94,6 +108,7 @@ export class NamedLayoutsService {
       await client.query(`UPDATE crm_named_layouts SET name = COALESCE($2, name), for_everyone = COALESCE($3, for_everyone), layout = COALESCE($4::jsonb, layout), updated_at = now() WHERE id = $1`, [
         id, name, (body?.for_everyone as boolean | undefined) ?? null, layout ? JSON.stringify(layout) : null]);
       if (body?.user_ids !== undefined) await this.setPeople(client, ctx, id, await this.people(client, body.user_ids));
+      if (body?.department_ids !== undefined) await this.setDepartments(client, ctx, id, await this.departments(client, body.department_ids));
     });
     return this.list(ctx, l.entity);
   }

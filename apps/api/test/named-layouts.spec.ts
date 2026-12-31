@@ -109,6 +109,27 @@ describe('Named form layouts', () => {
     await expect(as(ann, (r) => ctl.createNamed(r, { entity: 'boxes:deal', name: 'P' }))).rejects.toThrow(/fields of a form/);
   });
 
+  it('gives a layout to a department and those under it, ranked between a person and everyone', async () => {
+    const top = (await admin.query(`INSERT INTO departments (tenant_id, name) VALUES ($1, 'Sales team') RETURNING id`, [tenant])).rows[0].id as string;
+    const under = (await admin.query(`INSERT INTO departments (tenant_id, name, parent_id) VALUES ($1, 'North desk', $2) RETURNING id`, [tenant, top])).rows[0].id as string;
+    const all = await make('Aaa everyone', { for_everyone: true });
+    const team = await make('Bbb team', { department_ids: [top] });
+    const desk = await make('Ccc desk', { department_ids: [under] });
+    const names = async (who: string) => ((await seen(who, sales)).options as { id: string }[]).map((o) => o.id).filter((id) => [all, team, desk].includes(id));
+    expect(await names(raj)).toEqual([all]);
+    await admin.query(`INSERT INTO department_members (tenant_id, department_id, user_id) VALUES ($1, $2, $3)`, [tenant, under, raj]);
+    // Their own department first, then the one above, then everyone's.
+    expect(await names(raj)).toEqual([desk, team, all]);
+    expect(await names(mia)).toEqual([all]);
+    await as(ann, (r) => ctl.updateNamed(r, team, { user_ids: [raj] }));
+    expect((await names(raj))[0]).toBe(team);
+    await expect(make('Zz ghost', { department_ids: [raj] })).rejects.toThrow(/departments/);
+    await as(ann, (r) => ctl.updateNamed(r, desk, { department_ids: [] }));
+    expect(await names(raj)).toEqual([team, all]);
+    for (const id of [all, team, desk]) await as(ann, (r) => ctl.removeNamed(r, id));
+    await admin.query('DELETE FROM departments WHERE id IN ($1, $2)', [under, top]);
+  });
+
   it('is made and changed only with the layout right, and only inside the company', async () => {
     const id = await make('Private');
     for (const act of [

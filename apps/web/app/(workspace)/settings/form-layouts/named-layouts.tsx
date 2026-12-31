@@ -14,6 +14,7 @@ export interface NamedLayout {
   pipeline_id: string | null;
   for_everyone: boolean;
   user_ids: string[];
+  department_ids: string[];
 }
 interface Listed {
   layouts: NamedLayout[];
@@ -24,13 +25,15 @@ interface Listed {
 export function NamedLayouts({ entity, pipelines, pipelineId, openId, onOpen }: { entity: RecordKind; pipelines: { id: string; name: string }[]; pipelineId: string; openId: string | null; onOpen: (l: NamedLayout | null) => void }) {
   const [data, setData] = useState<Listed | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [editing, setEditing] = useState<NamedLayout | 'new' | null>(null);
   const [problem, setProblem] = useState('');
 
   const load = useCallback(() => {
-    Promise.all([api<Listed>(`/form-layouts/named?entity=${entity}`), api<{ people: Person[] }>('/people')])
-      .then(([d, p]) => {
+    Promise.all([api<Listed>(`/form-layouts/named?entity=${entity}`), api<{ people: Person[] }>('/people'), api<{ departments: { id: string; name: string }[] }>('/departments')])
+      .then(([d, p, dep]) => {
+        setDepartments(dep.departments);
         setData(d);
         setPeople(activePeople(p.people));
         setError(null);
@@ -44,7 +47,10 @@ export function NamedLayouts({ entity, pipelines, pipelineId, openId, onOpen }: 
 
   const who = (l: NamedLayout) => {
     if (l.for_everyone) return 'Everyone';
-    const names = l.user_ids.map((id) => people.find((p) => p.id === id)?.name ?? 'Former member');
+    const names = [
+      ...l.department_ids.map((id) => departments.find((d) => d.id === id)?.name ?? 'Department'),
+      ...l.user_ids.map((id) => people.find((p) => p.id === id)?.name ?? 'Former member'),
+    ];
     return names.length === 0 ? 'Nobody yet' : names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
   };
   const remove = async (l: NamedLayout) => {
@@ -99,6 +105,7 @@ export function NamedLayouts({ entity, pipelines, pipelineId, openId, onOpen }: 
           entity={entity}
           layout={editing === 'new' ? null : editing}
           people={people}
+          departments={departments}
           pipelines={pipelines}
           pipelineId={pipelineId}
           onClose={() => setEditing(null)}
@@ -115,12 +122,13 @@ export function NamedLayouts({ entity, pipelines, pipelineId, openId, onOpen }: 
   );
 }
 
-function LayoutDialog({ entity, layout, people, pipelines, pipelineId, onClose, onSaved }: { entity: RecordKind; layout: NamedLayout | null; people: Person[]; pipelines: { id: string; name: string }[]; pipelineId: string; onClose: () => void; onSaved: (d: Listed, id?: string) => void }) {
+function LayoutDialog({ entity, layout, people, departments, pipelines, pipelineId, onClose, onSaved }: { entity: RecordKind; layout: NamedLayout | null; people: Person[]; departments: { id: string; name: string }[]; pipelines: { id: string; name: string }[]; pipelineId: string; onClose: () => void; onSaved: (d: Listed, id?: string) => void }) {
   const [name, setName] = useState(layout?.name ?? '');
   const [pipeline, setPipeline] = useState(pipelineId);
   const [everyone, setEveryone] = useState(layout?.for_everyone ?? false);
   const [picked, setPicked] = useState<Set<string>>(new Set(layout?.user_ids ?? []));
   const [find, setFind] = useState('');
+  const [teams, setTeams] = useState<string[]>(layout?.department_ids ?? []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const shown = people.filter((p) => p.name.toLowerCase().includes(find.trim().toLowerCase()));
@@ -130,7 +138,7 @@ function LayoutDialog({ entity, layout, people, pipelines, pipelineId, onClose, 
     setBusy(true);
     setError('');
     // People who left are dropped from the list when it is saved.
-    const body = { name, for_everyone: everyone, user_ids: people.filter((p) => picked.has(p.id)).map((p) => p.id) };
+    const body = { name, for_everyone: everyone, user_ids: people.filter((p) => picked.has(p.id)).map((p) => p.id), department_ids: teams };
     try {
       if (layout) onSaved(await api<Listed>(`/form-layouts/named/${layout.id}`, { method: 'PUT', body }));
       else {
@@ -168,6 +176,19 @@ function LayoutDialog({ entity, layout, people, pipelines, pipelineId, onClose, 
           <input type="checkbox" checked={everyone} onChange={(e) => setEveryone(e.target.checked)} />
           Everyone, including people who join later
         </label>
+        {departments.length > 0 && (
+          <fieldset className="flex flex-col gap-1">
+            <legend className="text-sm font-medium text-ink-700">Departments that get it, with the departments under them ({teams.length})</legend>
+            <div className="flex max-h-40 flex-col gap-1 overflow-y-auto rounded-md border border-line p-2">
+              {departments.map((d) => (
+                <label key={d.id} className="flex items-center gap-2 text-base">
+                  <input type="checkbox" checked={teams.includes(d.id)} onChange={(e) => setTeams(e.target.checked ? [...teams, d.id] : teams.filter((x) => x !== d.id))} />
+                  {d.name}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         {!everyone && (
           <fieldset className="flex flex-col gap-2">
             <legend className="text-sm font-medium text-ink-700">People who get it ({picked.size})</legend>
