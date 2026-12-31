@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { BillChoice } from '@/components/crm/BillChoice';
 import { CarriedFields } from '@/components/crm/CarriedFields';
 import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
+import { SellerSelect } from '@/components/crm/SellerSelect';
 import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelect';
 import { useCustomFieldNodes } from '@/components/crm/CustomFieldInputs';
 import { LayoutFields } from '@/components/crm/LayoutFields';
@@ -64,6 +65,8 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
   const [lines, setLines] = useState<Line[]>([blank(0)]);
   const [custom, setCustom] = useState<Record<string, unknown>>({});
   /** undefined until somebody chooses: the customer's default details are used. */
+  /** undefined until somebody chooses: the default seller issues it. */
+  const [seller, setSeller] = useState<string | null | undefined>(undefined);
   const [detailSet, setDetailSet] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState('');
   const [busy, once] = useOnce();
@@ -159,6 +162,7 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
             invoice_date: f.invoice_date || undefined,
             due_date: lastDay === null ? undefined : lastDay || null,
             detail_set_id: detailSet,
+            own_company_id: seller,
             place_of_supply: f.place_of_supply || undefined,
             notes: f.notes || undefined,
             terms_conditions: f.terms_conditions || undefined,
@@ -192,6 +196,7 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
         }}
       >
         <p className="text-sm text-ink-500">The number is given when you save. Close this and nothing is kept.</p>
+        <SellerSelect value={seller} onChange={setSeller} hint="The number and the GST go by this company. It cannot be changed after saving." />
         <LayoutFields
           entity={kind}
           customNodes={cust.nodes}

@@ -64,8 +64,12 @@ export class DocumentsController {
   }
 
   @Get('admin/company')
-  company(@NestRequest() req: any) {
-    return this.settings.company(ctx(req));
+  company(@NestRequest() req: any, @Query('own_company_id') own?: string) {
+    return this.settings.company(ctx(req), own);
+  }
+  @Get('admin/bank-accounts')
+  allAccounts(@NestRequest() req: any) {
+    return this.settings.allAccounts(ctx(req));
   }
   @Post('admin/bank-accounts')
   addAccount(@NestRequest() req: any, @Body() body: any) {
@@ -81,19 +85,19 @@ export class DocumentsController {
   }
   @Put('admin/signatory')
   signatory(@NestRequest() req: any, @Body() body: any) {
-    return this.settings.setSignatory(ctx(req), body?.signatory);
+    return this.settings.setSignatory(ctx(req), body?.signatory, body?.own_company_id);
   }
   @Put('admin/assets/:kind')
-  async setAsset(@NestRequest() req: Request & { tenantId: string; userId: string }, @Param('kind') kind: string) {
-    return this.settings.setAsset(ctx(req), kind, await readBody(req, MAX_IMAGE_BYTES + 1));
+  async setAsset(@NestRequest() req: Request & { tenantId: string; userId: string }, @Param('kind') kind: string, @Query('own_company_id') own?: string) {
+    return this.settings.setAsset(ctx(req), kind, await readBody(req, MAX_IMAGE_BYTES + 1), own);
   }
   @Delete('admin/assets/:kind')
-  clearAsset(@NestRequest() req: any, @Param('kind') kind: string) {
-    return this.settings.clearAsset(ctx(req), kind);
+  clearAsset(@NestRequest() req: any, @Param('kind') kind: string, @Query('own_company_id') own?: string) {
+    return this.settings.clearAsset(ctx(req), kind, own);
   }
   @Get('admin/assets/:kind')
-  async asset(@NestRequest() req: any, @Param('kind') kind: string, @Res({ passthrough: true }) res: Response) {
-    return sendFile(res, await this.settings.asset(ctx(req), kind));
+  async asset(@NestRequest() req: any, @Param('kind') kind: string, @Query('own_company_id') own: string | undefined, @Res({ passthrough: true }) res: Response) {
+    return sendFile(res, await this.settings.asset(ctx(req), kind, own));
   }
 
   // ---- one document ----

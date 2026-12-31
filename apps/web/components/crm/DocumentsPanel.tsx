@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SellerSelect } from '@/components/crm/SellerSelect';
 import { Button, Labeled, Modal, Skeleton, fieldClass } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { apiFile, fileBase, printBlob, publicLink, saveBlob, type DocPreview, type DocRecordType, type DocTemplateSummary, type SavedDocument } from '@/lib/documents';
@@ -162,6 +163,8 @@ export function DocumentsPanel({ type, id, onChanged }: { type: DocRecordType; i
 function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: string; onClose: () => void; onSaved: () => void }) {
   const [templates, setTemplates] = useState<DocTemplateSummary[] | null>(null);
   const [key, setKey] = useState('');
+  /** A deal's document can be of any of our companies; a quote's or invoice's is of the one that issued it (CRM-11). */
+  const [seller, setSeller] = useState<string | null | undefined>(undefined);
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [text, setText] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
@@ -185,7 +188,7 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
   useEffect(() => {
     if (!key) return;
     const n = ++seq.current;
-    api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key } })
+    api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, own_company_id: seller } })
       .then((p) => {
         if (n !== seq.current) return;
         setPreview(p);
@@ -196,19 +199,19 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
         setProblem('');
       })
       .catch((err: Error) => n === seq.current && setProblem(err.message));
-  }, [key, type, id]);
+  }, [key, type, id, seller]);
 
   // Draw the text again as it is edited.
   useEffect(() => {
     if (!preview || preview.template.format !== 'text' || text === preview.content) return;
     const n = ++seq.current;
     const t = setTimeout(() => {
-      api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, content: text } })
+      api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, content: text, own_company_id: seller } })
         .then((p) => n === seq.current && setHtml(p.html))
         .catch(() => {});
     }, 400);
     return () => clearTimeout(t);
-  }, [text, preview, key, type, id]);
+  }, [text, preview, key, type, id, seller]);
 
   const save = () =>
     once(async () => {
@@ -216,7 +219,7 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
       try {
         await api('/documents', {
           method: 'POST',
-          body: { record_type: type, record_id: id, template_key: key, name, ...(preview?.template.format === 'docx' ? { values } : { content: text }) },
+          body: { record_type: type, record_id: id, template_key: key, name, own_company_id: seller, ...(preview?.template.format === 'docx' ? { values } : { content: text }) },
         });
         onSaved();
       } catch (err) {
@@ -247,6 +250,7 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
               ))}
             </select>
           </Labeled>
+          {type === 'deal' && <SellerSelect value={seller} onChange={setSeller} hint="Changing it fills the text in again." />}
           {problem && <p role="alert" className="text-sm text-danger-text">{problem}</p>}
           {!preview && !problem && <Skeleton className="h-40 w-full" />}
           {preview && (

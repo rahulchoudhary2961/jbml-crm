@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { pickSeller } from '../common/sellers.js';
 import { DatabaseService } from '../database/database.service.js';
 import { GST_SLABS, documentTotals, lineAmounts } from '../common/gst.js';
 import { canEditSql, hasRight, refuseEdit, requireRight, requireRightIn, withCompanyWide } from '../common/access.js';
@@ -148,7 +149,8 @@ export class RecordProductsService {
 
   /** The record's place of supply: its company's (or contact's) state, else the seller's, so tax is CGST+SGST or IGST as on a quote. */
   private async place(client: Q, kind: Kind, id: string): Promise<{ place: string | null; seller: string | null }> {
-    const seller = (await client.query(`SELECT state FROM tenants WHERE id = current_setting('app.tenant_id', true)::uuid`)).rows[0]?.state ?? null;
+    // A quote or invoice made from it is issued by the default seller (CRM-11).
+    const { state: seller } = await pickSeller(client, undefined);
     if (kind === 'items') {
       // The first linked company's state, else the first linked contact's (or that contact's company's).
       const row = (await client.query(

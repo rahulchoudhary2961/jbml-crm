@@ -100,8 +100,11 @@ export class ExportsService {
       }));
       // A quote has a date it is valid until and nothing to pay; an invoice has a due date and payments.
       const quote = k === 'quotes';
-      header = ['Number', 'Date', quote ? 'Valid until' : 'Due date', 'Customer', 'Taxable value (₹)', 'GST (₹)', 'Total (₹)', ...(quote ? [] : ['Paid (₹)']), 'Status', ...(quote ? [] : ['Payment']), 'Owner'];
-      cells = (i) => [i.invoice_number, day(i.invoice_date), day(i.due_date), i.bill_to_name, rupees(i.subtotal_in_paise), rupees(i.total_tax_in_paise), rupees(i.total_in_paise), ...(quote ? [] : [rupees(i.paid_amount_in_paise)]), capital(i.status), ...(quote ? [] : [PAY[i.payment_status] ?? i.payment_status]), who(i.owner_id)];
+      // Who issued it, once there is more than one company of ours (CRM-11).
+      const own = new Map<string | null, string>((await this.db.query(`SELECT id, name FROM own_companies UNION ALL SELECT NULL, name FROM tenants WHERE id = $1`, [ctx.tenantId], ctx)).rows.map((r: Row) => [r.id, r.name]));
+      const several = own.size > 1;
+      header = ['Number', 'Date', quote ? 'Valid until' : 'Due date', 'Customer', 'Taxable value (₹)', 'GST (₹)', 'Total (₹)', ...(quote ? [] : ['Paid (₹)']), 'Status', ...(quote ? [] : ['Payment']), 'Owner', ...(several ? ['My company'] : [])];
+      cells = (i) => [i.invoice_number, day(i.invoice_date), day(i.due_date), i.bill_to_name, rupees(i.subtotal_in_paise), rupees(i.total_tax_in_paise), rupees(i.total_in_paise), ...(quote ? [] : [rupees(i.paid_amount_in_paise)]), capital(i.status), ...(quote ? [] : [PAY[i.payment_status] ?? i.payment_status]), who(i.owner_id), ...(several ? [own.get(i.own_company_id ?? null) ?? ''] : [])];
     }
 
     const kept = rows.filter((r) => r.include_in_export !== false);

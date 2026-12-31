@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import QRCode from 'qrcode';
 import { canEditSql, requireCan, type Entity } from '../common/access.js';
+import { pickSeller, readSeller } from '../common/sellers.js';
 import { withDetailSet } from '../common/detail-sets.js';
 import { GST_STATES } from '../common/gst.js';
 import { DatabaseService } from '../database/database.service.js';
@@ -138,10 +139,16 @@ export class DocumentsService {
   }
 
   /** Reads the record as the person (row security applies: a record they cannot see is "not found") and the company's details. */
-  private async load(client: PoolClient, ctx: Ctx, kind: RecordKind, id: string, tpl: Template) {
-    const seller = (await client.query(`SELECT name, gstin, state, address, phone, email, pan, upi_id, website FROM tenants WHERE id = $1`, [ctx.tenantId])).rows[0];
-    const assets = (await client.query(`SELECT logo_file_id, stamp_file_id, signature_file_id, signatory FROM company_document_assets WHERE tenant_id = $1`, [ctx.tenantId])).rows[0];
-    const accounts = (await client.query(`SELECT id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default FROM company_bank_accounts ORDER BY is_default DESC, created_at, id`)).rows;
+  private async load(client: PoolClient, ctx: Ctx, kind: RecordKind, id: string, tpl: Template, sellerId?: unknown) {
+    // A quote or invoice prints the company that issued it. On a deal's document the person chooses, else it is the default seller (CRM-11).
+    const issued = kind === 'deal' ? undefined : (await client.query(`SELECT own_company_id AS id FROM invoices WHERE id = $1 AND invoice_type = $2`, [id, kind])).rows[0];
+    if (kind !== 'deal' && !issued) throw new NotFoundException(`${kind === 'quote' ? 'Quote' : 'Invoice'} not found`);
+    const seller = issued ? await readSeller(client, issued.id) : await pickSeller(client, sellerId);
+    // Its own logo, stamp, signature and bank accounts, or none: never another company's.
+    const assets = (seller.id
+      ? await client.query(`SELECT logo_file_id, stamp_file_id, signature_file_id, signatory FROM own_companies WHERE id = $1`, [seller.id])
+      : await client.query(`SELECT logo_file_id, stamp_file_id, signature_file_id, signatory FROM company_document_assets WHERE tenant_id = $1`, [ctx.tenantId])).rows[0];
+    const accounts = (await client.query(`SELECT id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default FROM company_bank_accounts WHERE own_company_id IS NOT DISTINCT FROM $1::uuid ORDER BY is_default DESC, created_at, id`, [seller.id])).rows;
     const people = (await client.query(`SELECT id, full_name, email FROM tenant_members()`)).rows;
     const person = (pid: string | null) => people.find((p) => p.id === pid);
 
@@ -186,7 +193,7 @@ export class DocumentsService {
       dealTitle = d.name;
       date = istDay(new Date());
       due = dayText(d.expected_close_date);
-      terms = (await client.query(`SELECT invoice_terms FROM tenants WHERE id = $1`, [ctx.tenantId])).rows[0]?.invoice_terms ?? null;
+      terms = seller.invoice_terms;
     } else {
       const i = (await client.query(`SELECT * FROM invoices WHERE id = $1 AND invoice_type = $2`, [id, kind])).rows[0];
       if (!i) throw new NotFoundException(`${kind === 'quote' ? 'Quote' : 'Invoice'} not found`);
@@ -214,7 +221,11 @@ export class DocumentsService {
     let chosen = accounts;
     if (tpl.bankMode === 'none') chosen = [];
     else if (tpl.bankMode === 'default') chosen = accounts.slice(0, 1);
-    else if (tpl.bankMode === 'chosen') chosen = accounts.filter((a) => tpl.bankAccountIds.includes(a.id));
+    else if (tpl.bankMode === 'chosen') {
+      chosen = accounts.filter((a) => tpl.bankAccountIds.includes(a.id));
+      // The template's accounts are other companies' of ours: this one's default account is printed.
+      if (!chosen.length) chosen = accounts.slice(0, 1);
+    }
     const banks: DocBank[] = chosen.map((a) => ({ label: a.label, accountName: a.account_name, bankName: a.bank_name, accountNumber: a.account_number, ifsc: a.ifsc, branch: a.branch, upiId: a.upi_id }));
 
     // The UPI QR code is for an invoice still owing money, when the template asks and an UPI ID is known.
@@ -246,7 +257,7 @@ export class DocumentsService {
       me: { name: person(ctx.userId)?.full_name ?? null, email: person(ctx.userId)?.email ?? null },
       signatory: tpl.printSignature ? assets?.signatory ?? null : null,
     };
-    return { data, assets, upiLink };
+    return { data, assets, upiLink, sellerId: seller.id };
   }
 
   private flags(data: DocData, images: DocImages, tpl: Template) {
@@ -280,7 +291,7 @@ export class DocumentsService {
     if (tpl.recordType !== kind) throw new BadRequestException(`That template is for ${tpl.recordType === 'quote' ? 'quotes' : `${tpl.recordType}s`}`);
     await this.assertPipeline(ctx, tpl, kind, id);
     return this.db.transaction(async (client) => {
-      const { data, assets, upiLink } = await this.load(client, ctx, kind, id, tpl);
+      const { data, assets, upiLink, sellerId } = await this.load(client, ctx, kind, id, tpl, body.own_company_id);
       const images = await this.images(ctx, tpl, assets, upiLink);
       const values = documentValues(data, this.flags(data, images, tpl), istDay(new Date()));
       let fields: { key: string; value: string }[] | undefined;
@@ -302,6 +313,7 @@ export class DocumentsService {
         fields,
         can_save: canSave === true,
         totals: data.totals,
+        own_company_id: sellerId,
       };
     }, ctx);
   }
@@ -321,7 +333,7 @@ export class DocumentsService {
         const ok = await this.canEdit(client, kind, id);
         if (ok === null) throw new NotFoundException('Record not found');
         if (!ok) throw new ForbiddenException('You can see this record but your role does not let you change it, so you cannot save a document on it.');
-        const { data, assets, upiLink } = await this.load(client, ctx, kind, id, tpl);
+        const { data, assets, upiLink, sellerId } = await this.load(client, ctx, kind, id, tpl, body.own_company_id);
         const images = await this.images(ctx, tpl, assets, upiLink);
         const values = documentValues(data, this.flags(data, images, tpl), istDay(new Date()));
         let content: string;
@@ -348,9 +360,9 @@ export class DocumentsService {
         created.push(docxFile.id);
         const snapshot = { ...data, banks: data.banks.map((b) => ({ label: b.label })), upiLink: undefined };
         const r = await client.query(
-          `INSERT INTO documents (tenant_id, deal_id, invoice_id, name, template_key, template_name, content, snapshot, pdf_file_id, docx_file_id, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-          [ctx.tenantId, kind === 'deal' ? id : null, kind === 'deal' ? null : id, name, tpl.key.slice(0, 60), tpl.name, content, JSON.stringify(snapshot), pdfFile.id, docxFile.id, ctx.userId]
+          `INSERT INTO documents (tenant_id, deal_id, invoice_id, name, template_key, template_name, content, snapshot, pdf_file_id, docx_file_id, created_by, own_company_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+          [ctx.tenantId, kind === 'deal' ? id : null, kind === 'deal' ? null : id, name, tpl.key.slice(0, 60), tpl.name, content, JSON.stringify(snapshot), pdfFile.id, docxFile.id, ctx.userId, sellerId]
         );
         await this.timeline(client, ctx, kind, id, `Document '${name}' saved`);
         return r.rows[0].id as string;

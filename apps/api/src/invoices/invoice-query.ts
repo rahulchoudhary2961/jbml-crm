@@ -19,6 +19,8 @@ export type InvoiceQuery = {
   bucket?: DeadlineBucket;
   search?: string;
   owner?: string;
+  /** One of our own companies, or "main" (CRM-11). */
+  seller?: string;
   from?: string;
   to?: string;
   sort: string;
@@ -82,6 +84,8 @@ export function cleanInvoiceQuery(q: Record<string, unknown> | undefined, defs: 
   if (dir !== 'asc' && dir !== 'desc') throw new BadRequestException('dir must be asc or desc');
   const owner = text(q?.owner, 'owner');
   if (owner && owner !== 'any' && owner !== 'none' && !UUID.test(owner)) throw new BadRequestException('owner must be a person, none or any');
+  const seller = text(q?.seller, 'seller');
+  if (seller && seller !== 'any' && seller !== 'main' && !UUID.test(seller)) throw new BadRequestException('seller must be one of your companies, main or any');
   const from = text(q?.from, 'from');
   const to = text(q?.to, 'to');
   if ((from && !DATE.test(from)) || (to && !DATE.test(to))) throw new BadRequestException('Dates must look like 2026-12-31');
@@ -91,7 +95,7 @@ export function cleanInvoiceQuery(q: Record<string, unknown> | undefined, defs: 
     const t = text(v, k);
     if (t) custom[k] = t;
   }
-  return { type, status, stage, bucket: bucket as DeadlineBucket | undefined, search: text(q?.search, 'search', 100), owner, from, to, sort, sortGiven: !!text(q?.sort, 'sort'), dir: dir as 'asc' | 'desc', custom };
+  return { type, status, stage, bucket: bucket as DeadlineBucket | undefined, search: text(q?.search, 'search', 100), owner, seller, from, to, sort, sortGiven: !!text(q?.sort, 'sort'), dir: dir as 'asc' | 'desc', custom };
 }
 
 export function invoiceWhere(q: InvoiceQuery, params: unknown[], defs: FieldDef[] = []): string {
@@ -108,6 +112,8 @@ export function invoiceWhere(q: InvoiceQuery, params: unknown[], defs: FieldDef[
   }
   if (q.owner === 'none') parts.push('i.owner_id IS NULL');
   else if (q.owner && q.owner !== 'any') parts.push(`i.owner_id = ${p(q.owner)}`);
+  if (q.seller === 'main') parts.push('i.own_company_id IS NULL');
+  else if (q.seller && q.seller !== 'any') parts.push(`i.own_company_id = ${p(q.seller)}`);
   if (q.from) parts.push(`i.invoice_date >= ${p(q.from)}::date`);
   if (q.to) parts.push(`i.invoice_date <= ${p(q.to)}::date`);
   for (const [code, raw] of Object.entries(q.custom)) {

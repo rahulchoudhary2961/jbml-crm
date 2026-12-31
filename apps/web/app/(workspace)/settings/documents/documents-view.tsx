@@ -52,6 +52,8 @@ interface Account {
   label: string;
   bank_name: string | null;
   is_default: boolean;
+  /** Which of our further companies has it; null is the main one. */
+  company_name?: string | null;
 }
 
 const KIND: Record<DocRecordType, string> = { deal: 'Deals', quote: 'Quotes', invoice: 'Invoices' };
@@ -218,7 +220,7 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
   const set = <K extends keyof Template>(k: K, v: Template[K]) => setF((x) => ({ ...x, [k]: v }));
 
   useEffect(() => {
-    api<{ accounts: Account[] }>('/documents/admin/company').then((d) => setAccounts(d.accounts)).catch(() => {});
+    api<{ accounts: Account[] }>('/documents/admin/bank-accounts').then((d) => setAccounts(d.accounts)).catch(() => {});
     api<{ id: string; name: string }[]>('/deals/pipelines').then(setPipelines).catch(() => {});
     api<{ people: { id: string; name: string; status?: string }[] }>('/people').then((d) => setPeople(d.people.filter((p) => p.status !== 'deactivated'))).catch(() => {});
     api<{ departments: { id: string; name: string }[] }>('/departments').then((d) => setDepartments(d.departments)).catch(() => {});
@@ -357,7 +359,7 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
             accounts.map((a) => (
               <label key={a.id} className="flex items-center gap-2 text-base">
                 <input type="checkbox" checked={(f.bank_account_ids ?? []).includes(a.id)} onChange={(e) => set('bank_account_ids', e.target.checked ? [...(f.bank_account_ids ?? []), a.id] : (f.bank_account_ids ?? []).filter((x) => x !== a.id))} />
-                {a.label}{a.bank_name ? ` · ${a.bank_name}` : ''}
+                {a.company_name ? `${a.company_name} · ` : ''}{a.label}{a.bank_name ? ` · ${a.bank_name}` : ''}
               </label>
             ))
           ))}

@@ -10,13 +10,14 @@ import { asSystem, canEditSql, hasRight, requireCan, requireRightIn, withCompany
 import { bulkRecords } from '../common/bulk.js';
 import { canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE, UUID } from '../common/list-sql.js';
+import { pickSeller, readSeller } from '../common/sellers.js';
 import { withDetailSet, type DetailSet } from '../common/detail-sets.js';
 import { DEADLINE, DEADLINE_BUCKETS, cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
 import { checkMove, cleanStatus, hasInvoice, lockDocument, outcomeOf, type DocumentKind } from './status-rules.js';
 
 const LIST_COLUMNS = `i.id, i.invoice_number, i.invoice_date, i.due_date, i.invoice_type, i.status,
   i.subtotal_in_paise, i.total_tax_in_paise, i.total_in_paise, i.payment_status, i.paid_amount_in_paise,
-  i.created_at, i.bill_to_name, i.contact_id, i.deal_id, i.custom, i.owner_id, i.stage_id,
+  i.created_at, i.bill_to_name, i.contact_id, i.own_company_id, i.deal_id, i.custom, i.owner_id, i.stage_id,
   (SELECT MAX(p.paid_at) FROM invoice_payments p WHERE p.invoice_id = i.id) AS last_paid_at, ${focusSql('i', 'invoice')} AS focus_at`;
 
 /** The stage a document sits in, for lists and cards (CRM-39). */
@@ -63,6 +64,8 @@ export interface NewInvoice {
   place_of_supply?: string;
   /** Which of the customer's sets of details to bill (CRM-08): null is the main ones; left out, the customer's default. */
   detail_set_id?: string | null;
+  /** Which of our own companies issues it (CRM-11): null is the main one; left out, the default seller. It cannot change later: the number is in its series. */
+  own_company_id?: string | null;
   notes?: string;
   terms_conditions?: string;
   owner_id?: string;
@@ -99,8 +102,8 @@ export class InvoicesService {
     return `${start}-${String(start + 1).slice(-2)}`;
   }
 
-  // Quotes and invoices are separate series so invoice numbers stay consecutive (CRM-11).
-  private async nextNumber(client: PoolClient, tenantId: string, financialYear: string, type: 'quote' | 'invoice') {
+  // Quotes and invoices are separate series so invoice numbers stay consecutive (CRM-11), and each of our own companies has its own.
+  private async nextNumber(client: PoolClient, tenantId: string, financialYear: string, type: 'quote' | 'invoice', seller: { id: string | null; prefix: string | null }) {
     // Lock the series so two invoices created at once can't get the same number.
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${tenantId}:${financialYear}:${type}`]);
     // A quote in the recycle bin keeps its number until it is purged, so it counts here (the number is unique).
@@ -109,12 +112,12 @@ export class InvoicesService {
     const result = await withCompanyWide(client, () =>
       client.query(
         `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
-         FROM invoices WHERE financial_year = $1 AND invoice_type = $2`,
-        [financialYear, type]
+         FROM invoices WHERE financial_year = $1 AND invoice_type = $2 AND own_company_id IS NOT DISTINCT FROM $3::uuid`,
+        [financialYear, type, seller.id]
       )
     );
     const nextNum = (result.rows[0]?.max_num || 0) + 1;
-    return `${type === 'quote' ? 'Q/' : ''}${financialYear}/${String(nextNum).padStart(5, '0')}`;
+    return `${type === 'quote' ? 'Q/' : ''}${seller.prefix ? `${seller.prefix}/` : ''}${financialYear}/${String(nextNum).padStart(5, '0')}`;
   }
 
   calculateGST(subtotalInPaise: number, gstRate: number, placeOfSupply: string, tenantState?: string) {
@@ -371,8 +374,8 @@ export class InvoicesService {
     return (r.rows[0]?.day as string | null | undefined) ?? null;
   }
 
-  /** Creates a numbered quote or invoice inside the caller's transaction and returns its id. */
-  async insertInvoice(client: PoolClient, tenantId: string, data: NewInvoice, userId?: string): Promise<string> {
+  /** Creates a numbered quote or invoice inside the caller's transaction and returns its id. `carried`: made from another document, whose seller may be switched off by now. */
+  async insertInvoice(client: PoolClient, tenantId: string, data: NewInvoice, userId?: string, carried = false): Promise<string> {
     if (!['quote', 'invoice'].includes(data?.invoice_type)) throw new BadRequestException('invoice_type must be quote or invoice');
     const invoiceDate = cleanDate(data.invoice_date, 'Invoice date') ?? this.todayInIST();
     // A quote made without the date is valid for as long as the company's CRM settings say; a date given, or left empty on purpose, stays.
@@ -399,22 +402,22 @@ export class InvoicesService {
     if (setId && !contactId && !companyId) throw new BadRequestException('Choose the customer before their details');
     // A contact brings their company; with no contact, a company is billed directly (CRM-39).
     const bill = !contactId && companyId ? await this.billToCompany(client, companyId, setId) : await this.billTo(client, contactId, setId);
-    const tenant = (await client.query(`SELECT state, invoice_terms FROM tenants WHERE id = $1`, [tenantId])).rows[0];
-    const place = cleanState(data.place_of_supply) ?? bill?.state ?? tenant?.state ?? null;
-    const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
+    const seller = await pickSeller(client, data.own_company_id, carried);
+    const place = cleanState(data.place_of_supply) ?? bill?.state ?? seller.state ?? null;
+    const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type, seller);
     // A quote and an invoice have their own custom fields; those required on every save must be filled (ADM-13).
     const customClean = await this.cf.clean({ tenantId, userId }, data.invoice_type, data.custom ?? undefined, { enforce: true, q: client });
     const r = await withCompanyWide(client, () => client.query(
       `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
                              due_date, place_of_supply, notes, terms_conditions, owner_id, status,
-                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom, bill_to_details, bill_to_set)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18, $19, $20)
+                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom, bill_to_details, bill_to_set, own_company_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18, $19, $20, $21)
        RETURNING id`,
       [
         tenantId, data.deal_id || null, contactId, data.invoice_type, number, financialYear, invoiceDate, dueDate, place,
-        data.notes?.trim() || null, data.terms_conditions?.trim() || tenant?.invoice_terms || null, data.owner_id || userId || null,
+        data.notes?.trim() || null, data.terms_conditions?.trim() || seller.invoice_terms || null, data.owner_id || userId || null,
         bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
-        JSON.stringify(customClean.custom), bill?.details ?? null, bill?.set ?? null,
+        JSON.stringify(customClean.custom), bill?.details ?? null, bill?.set ?? null, seller.id,
       ]
     ));
     const id = r.rows[0].id as string;
@@ -614,10 +617,11 @@ export class InvoicesService {
 
   private async recalculate(client: PoolClient, tenantId: string, invoiceId: string) {
     const items = (await client.query(`SELECT line_total_in_paise, gst_rate FROM invoice_line_items WHERE invoice_id = $1`, [invoiceId])).rows;
-    const place = (await client.query(`SELECT place_of_supply FROM invoices WHERE id = $1`, [invoiceId])).rows[0]?.place_of_supply;
-    const tenantState = (await client.query(`SELECT state FROM tenants WHERE id = $1`, [tenantId])).rows[0]?.state;
+    const doc = (await client.query(`SELECT place_of_supply, own_company_id FROM invoices WHERE id = $1`, [invoiceId])).rows[0];
+    // CGST and SGST or IGST go by the state of the company that sells (CRM-11).
+    const sellerState = (await readSeller(client, doc?.own_company_id ?? null)).state;
     // The same function the products on deals and leads use, so the totals agree to the paisa.
-    const { subtotal, cgst, sgst, igst, tax } = documentTotals(items.map((i) => ({ net: Number(i.line_total_in_paise), tax_rate: Number(i.gst_rate) })), place, tenantState);
+    const { subtotal, cgst, sgst, igst, tax } = documentTotals(items.map((i) => ({ net: Number(i.line_total_in_paise), tax_rate: Number(i.gst_rate) })), doc?.place_of_supply, sellerState);
     await client.query(
       `UPDATE invoices SET subtotal_in_paise = $1, cgst_amount_in_paise = $2, sgst_amount_in_paise = $3,
               igst_amount_in_paise = $4, total_tax_in_paise = $5, total_in_paise = $6,
@@ -651,11 +655,7 @@ export class InvoicesService {
         [invoiceId],
         { tenantId }
       ),
-      this.db.query(
-        `SELECT name, gstin, state, address, phone, email, pan, bank_details, upi_id FROM tenants WHERE id = $1`,
-        [tenantId],
-        { tenantId }
-      ),
+      readSeller({ query: (sql, p) => this.db.query(sql, p as any[], { tenantId }) }, result.rows[0].own_company_id),
     ]);
     const inv = result.rows[0];
     return {
@@ -665,7 +665,7 @@ export class InvoicesService {
       place_of_supply_name: inv.place_of_supply ? GST_STATES[inv.place_of_supply] ?? null : null,
       line_items: lineItems,
       payments: payments.rows,
-      seller: { ...company.rows[0], state_name: company.rows[0]?.state ? GST_STATES[company.rows[0].state] ?? null : null },
+      seller: { ...company, state_name: company.state ? GST_STATES[company.state] ?? null : null },
     };
   }
 
@@ -711,12 +711,14 @@ export class InvoicesService {
         contact_id: quote.contact_id ?? undefined,
         // Billed as quoted: the default may have changed since. One of the other sets is copied from the quote below.
         detail_set_id: null,
+        // The company that quoted also bills, whoever the default seller is now.
+        own_company_id: quote.own_company_id,
         deal_id: quote.deal_id ?? undefined,
         from_deal: false,
         place_of_supply: quote.place_of_supply ?? undefined,
         notes: quote.notes ?? undefined,
         terms_conditions: quote.terms_conditions ?? undefined,
-      }, userId);
+      }, userId, true);
       await client.query(
         `INSERT INTO invoice_line_items (invoice_id, product_id, description, quantity, unit_price_in_paise, gst_rate,
                                          line_total_in_paise, hsn_sac_code, unit, position, discount_percent, discount_in_paise)

@@ -6,18 +6,11 @@ import { companyWide } from '../common/access.js';
 import { pgToHttp } from '../common/db-helpers.js';
 import { AuthService } from '../auth/auth.service.js';
 import { initialsOf, nameFromEmail } from '../tasks/people.service.js';
-import { GST_STATES, cleanPan, cleanStateCode, parseGstin } from '../common/gst.js';
+import { cleanProfile } from '../common/company-profile.js';
+import { GST_STATES } from '../common/gst.js';
 
 type Ctx = { tenantId: string; userId: string };
 const INVITE_DAYS = 7;
-/** A UPI ID looks like name@bank. */
-function cleanUpi(v: unknown): string | null {
-  if (v === undefined || v === null || v === '') return null;
-  const u = typeof v === 'string' ? v.trim() : '';
-  if (!/^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/.test(u)) throw new BadRequestException('UPI ID should look like sharmatextiles@okhdfcbank');
-  return u;
-}
-
 const PLAN_LABEL: Record<string, string> = {
   free: 'Free',
   start: 'Start',
@@ -86,22 +79,15 @@ export class TeamService {
   }
 
   async updateCompanyProfile(ctx: Ctx, body: Record<string, unknown>) {
-    const b = body ?? {};
-    const { gstin, state: fromGstin } = parseGstin(b.gstin);
-    const state = fromGstin ?? cleanStateCode(b.state);
-    const email = typeof b.email === 'string' ? b.email.trim() : '';
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email');
-    const text = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).trim() : '') || null;
-    const website = text('website');
-    if (website && (website.length > 200 || !/^(https?:\/\/)?[^\s\/.]+(\.[^\s\/.]+)+(\/\S*)?$/i.test(website))) throw new BadRequestException('Enter a website like www.example.in');
+    const p = cleanProfile(body);
     try {
       await this.db.query(
         'SELECT company_update_profile($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-        [text('name'), gstin, state, text('address'), text('phone'), email || null, gstin ? gstin.slice(2, 12) : cleanPan(b.pan), text('bank_details'), text('invoice_terms'), cleanUpi(b.upi_id)],
+        [p.name, p.gstin, p.state, p.address, p.phone, p.email, p.pan, p.bank_details, p.invoice_terms, p.upi_id],
         ctx
       );
       // Left out of the request, the website stays as it is.
-      if (b.website !== undefined) await this.db.query('SELECT company_set_website($1)', [website], ctx);
+      if (body?.website !== undefined) await this.db.query('SELECT company_set_website($1)', [p.website], ctx);
     } catch (err) {
       throw pgToHttp(err);
     }

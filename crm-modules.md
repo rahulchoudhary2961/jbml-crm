@@ -2,7 +2,7 @@
 
 Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
 
-**Still not built** (marked in its article below): several own companies with a default seller.
+**Still different on purpose:** the limits listed under 24353440 and 25770635 below.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -35,7 +35,8 @@ Left out: SMS, calendar events for calls, sending to outside email addresses, "S
 
 ## 24353440 Company details
 Built: name, GSTIN, PAN, state, address, phone, email, bank accounts with a default, logo, stamp, signature, who may change them.
-**To build (go-ahead 1 Jan 2027):** several own companies, a default seller and a choice per document. It changes GSTIN, tax and invoice numbering (CRM-11).
+Added: several own companies (Settings → Company profile → Your companies), each with its own GSTIN, state, address, terms, bank accounts, logo, stamp, signature and number series; a default seller; "My company" on new quotes, invoices and deal documents, and as a column, a filter and an export column. GST splits by the state of the company that sells. A quote is billed by the company that quoted.
+Differs: the company cannot be changed after a quote or invoice is saved, because its number belongs to that company's series. The number prefix is one or two characters, so an invoice number stays within the 16 that GST allows. Imported documents, and those made by web forms and automation, are the default seller's.
 **Added:** website on the company profile, and as a document merge field.
 
 ## 25461591 Document templates
@@ -47,7 +48,8 @@ Left out: templates of other countries, per-country formats (India formats only)
 
 ## 25770635 Detail templates
 **Added (CRM-08):** Settings, Detail templates. Three to start with (individual, sole proprietor, company or LLP) and your own: name, on or off, sort order, fields to add, rename and reorder, and the one new contacts or new companies start with. Each client uses one, chosen on its form. PAN, GSTIN, CIN, LLPIN, TAN and Udyam number are checked for their format. A sole proprietor billed without a company uses their own GSTIN and state. Quotes and invoices keep the details as billed, and documents print them with the field "Client details".
-Differs: one template per client, where Bitrix24 lets a client have several sets of details. Lead conversion, imports and web forms do not fill these fields, and exports leave them out.
+Added: several sets of legal details per client, one of them the default, chosen on each quote and invoice. Imports, web forms and lead conversion fill the details, and exports carry them.
+Differs: a client's further sets are exported as readable text only and are not imported. Deal documents print the client's default set.
 
 ## 25909195 Create from another record
 Built: all seven results from a lead; quote and invoice from a deal; deal and invoice from a quote; products and custom fields carry over; fields the new record lacks can be created; permissions checked; shown on the timeline.

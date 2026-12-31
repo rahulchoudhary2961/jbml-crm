@@ -38,6 +38,7 @@ import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { BillChoice } from '@/components/crm/BillChoice';
+import { sellerName, useOwnCompanies } from '@/lib/own-companies';
 import { ContactSelect } from '@/components/crm/ContactSelect';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
 
@@ -119,6 +120,9 @@ export function InvoicesView() {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('any');
   const [owner, setOwner] = useState('any');
+  /** Which of our companies issued it: any, main, or one's id (CRM-11). */
+  const [seller, setSeller] = useState('any');
+  const { data: sellers } = useOwnCompanies();
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [columnsOf, setColumnsOf] = useState(USUAL);
   const [names, setNames] = useState<Record<string, string>>({});
@@ -151,6 +155,8 @@ export function InvoicesView() {
     if (status === 'unpaid' || status === 'overdue') qs.set('status', status);
     else if (status !== 'any' && (stages.length === 0 || stages.some((s) => s.code === status || s.id === status))) qs.set('stage', status);
     if (owner !== 'any') qs.set('owner', owner);
+    // A saved view may name a company deleted since.
+    if (seller === 'main' || (seller !== 'any' && (!sellers || sellers.companies.some((c) => c.id === seller)))) qs.set('seller', seller);
     // A saved view may name a custom field that was deleted since: it neither filters nor sorts.
     for (const [code, v] of Object.entries(custom)) if (!fields || fields.some((f) => f.code === code)) qs.set(code, v);
     const sortGone = CUSTOM_CODE.test(sort) && !fields?.some((f) => f.code === sort && SORTABLE_TYPES.includes(f.type));
@@ -159,7 +165,7 @@ export function InvoicesView() {
       qs.set('dir', dir);
     }
     return qs.toString();
-  }, [tab, query, status, owner, custom, fields, sort, dir, stages]);
+  }, [tab, query, status, owner, seller, sellers, custom, fields, sort, dir, stages]);
   /** The same filters without a sort, for the board and the deadline view, which order their own columns. */
   const viewQs = useMemo(() => {
     const qs = new URLSearchParams(filterQs);
@@ -242,8 +248,8 @@ export function InvoicesView() {
   const ids = rows.map((r) => r.id);
   const pageTicked = ids.filter((id) => ticked.has(id));
   const bulkCount = allMatching ? total : pageTicked.length;
-  const filtersOn = !!query.trim() || status !== 'any' || owner !== 'any' || Object.keys(custom).length > 0;
-  const allColumns: ColumnSpec[] = [...COLUMNS[tab], ...(fields ?? []).map((f) => ({ id: f.code, label: f.label }))];
+  const filtersOn = !!query.trim() || status !== 'any' || owner !== 'any' || seller !== 'any' || Object.keys(custom).length > 0;
+  const allColumns: ColumnSpec[] = [...COLUMNS[tab], ...(sellers?.companies.length ? [{ id: 'seller', label: 'My company' }] : []), ...(fields ?? []).map((f) => ({ id: f.code, label: f.label }))];
   const columns = columnsOf[tab];
   const shown = shownColumns(columns, allColumns);
   const linked = (fields ?? []).filter((f) => f.type === 'record' && columns.includes(f.code));
@@ -287,6 +293,7 @@ export function InvoicesView() {
     setQuery('');
     setStatus('any');
     setOwner('any');
+    setSeller('any');
     setCustom({});
     setPage(0);
   };
@@ -295,6 +302,7 @@ export function InvoicesView() {
     setQuery(f.search ?? '');
     setStatus(f.status ?? 'any');
     setOwner(f.owner ?? 'any');
+    setSeller(f.seller ?? 'any');
     setCustom(Object.fromEntries(Object.entries(f).filter(([k, val]) => CUSTOM_CODE.test(k) && val)));
     // A view saved before this list had columns to choose holds none: it opens with the usual ones.
     setColumnsOf((c) => ({ ...c, [tab]: v?.columns.length ? v.columns : USUAL[tab] }));
@@ -388,6 +396,8 @@ export function InvoicesView() {
             <InlineCell label="Owner" kind="select" options={activePeople(team).map((p) => ({ value: p.id, label: p.name }))} display={ownerName(i.owner_id)} raw={i.owner_id} canEdit={editable} onSave={(v) => handOver(i.id, v)} />
           </td>
         );
+      case 'seller':
+        return <td key={id} className="p-3 text-ink-700">{sellerName(sellers, i.own_company_id)}</td>;
       case 'created':
         return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{formatDay(new Date(new Date(i.created_at).getTime() + 330 * 60000).toISOString().slice(0, 10))}</td>;
       default: {
@@ -441,7 +451,7 @@ export function InvoicesView() {
           <SavedViewsBar
             key={tab}
             entity={tab === 'quote' ? 'quotes' : 'invoices'}
-            current={{ filters: { search: query, status, owner, sort: sort === 'date' && dir === 'desc' ? '' : sort, dir: sort === 'date' && dir === 'desc' ? '' : dir, ...custom }, columns, layout }}
+            current={{ filters: { search: query, status, owner, seller, sort: sort === 'date' && dir === 'desc' ? '' : sort, dir: sort === 'date' && dir === 'desc' ? '' : dir, ...custom }, columns, layout }}
             columns={allColumns}
             defaultColumns={USUAL[tab]}
             onApply={applyView}
@@ -472,6 +482,13 @@ export function InvoicesView() {
             <option value="none">No owner</option>
             {activePeople(team).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
+          {!!sellers?.companies.length && (
+            <select aria-label="My company" className={cn(fieldBase, 'w-44')} value={seller} onChange={(e) => { setSeller(e.target.value); setPage(0); }}>
+              <option value="any">My company: any</option>
+              <option value="main">{sellers.main.name}</option>
+              {sellers.companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          )}
         </div>
       </div>
 
@@ -661,8 +678,9 @@ function DocumentFields({
   const billed = (
     <div className="text-sm text-ink-500">
       {!inv.contact_id && inv.bill_to_name && <p>Billed to {inv.bill_to_name}</p>}
-      {inv.bill_to_gstin && <p>GSTIN {inv.bill_to_gstin}</p>}
+      {inv.bill_to_gstin && <p>Customer’s GSTIN {inv.bill_to_gstin}</p>}
       {inv.bill_to_address && <p className="whitespace-pre-wrap">{inv.bill_to_address}</p>}
+      <p className="mt-2">My company: {inv.seller.name}</p>
     </div>
   );
   const place = (
@@ -932,7 +950,7 @@ function InvoiceEditor({ id, onClose, onChanged }: { id: string; onClose: () => 
       {!isQuote && <Observers key={`o-${inv.id}`} kind="invoice" id={inv.id} canEdit={mayEdit} />}
       {!inv.seller.state && (
         <p className="rounded-md border border-warning-line bg-warning-faint p-2 text-sm text-warning-strong">
-          Your company has no GST state yet. <Link href="/settings/company" className="underline">Add your GSTIN</Link> so this splits CGST/SGST vs IGST correctly.
+          {inv.seller.name} has no GST state yet. <Link href="/settings/company" className="underline">Add your GSTIN</Link> so this splits CGST/SGST vs IGST correctly.
         </p>
       )}
       {upi && <p className="text-sm text-ink-500">UPI link for the amount due is included when you share it.</p>}

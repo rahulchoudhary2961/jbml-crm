@@ -35,6 +35,8 @@ export interface InvoiceSummary {
   payment_status: string;
   paid_amount_in_paise: number;
   bill_to_name: string | null;
+  /** Which of our own companies issued it; null is the main one (CRM-11). */
+  own_company_id?: string | null;
   contact_id: string | null;
   deal_id: string | null;
   last_paid_at: string | null;

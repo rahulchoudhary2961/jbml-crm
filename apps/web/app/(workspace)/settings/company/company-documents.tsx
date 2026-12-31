@@ -32,7 +32,8 @@ const KINDS = [
 ] as const;
 
 /** Bank accounts, logo, stamp and signature that documents print (CRM-40). Only people with the CRM settings right see this. */
-export function CompanyDocuments() {
+export function CompanyDocuments({ company }: { company?: { id: string; name: string } }) {
+  const own = company ? `?own_company_id=${company.id}` : '';
   const [data, setData] = useState<Reply | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [editing, setEditing] = useState<Partial<Account> | null>(null);
@@ -43,7 +44,7 @@ export function CompanyDocuments() {
   const [busy, once] = useOnce();
 
   const load = useCallback(() => {
-    api<Reply>('/documents/admin/company')
+    api<Reply>(`/documents/admin/company${own}`)
       .then((d) => {
         setData(d);
         // A reload after an upload must not wipe what is being typed.
@@ -51,7 +52,7 @@ export function CompanyDocuments() {
         setError(null);
       })
       .catch(setError);
-  }, []);
+  }, [own]);
   useEffect(() => {
     // Loading when the page opens is what this effect is for.
     load();
@@ -71,11 +72,12 @@ export function CompanyDocuments() {
     });
 
   return (
-    <section aria-label="Documents" className="mx-auto mt-6 flex max-w-3xl flex-col gap-3">
+    <section aria-label={company ? `Documents of ${company.name}` : 'Documents'} className={company ? 'flex flex-col gap-3' : 'mx-auto mt-6 flex max-w-3xl flex-col gap-3'}>
       <div>
-        <h2 className="text-2xl font-semibold">For documents</h2>
+        <h2 className={company ? 'text-lg font-semibold' : 'text-2xl font-semibold'}>{company ? `Bank accounts, logo and signature of ${company.name}` : 'For documents'}</h2>
         <p className="text-base text-ink-500">
-          Bank accounts, logo, stamp and signature that your document templates can print. <Link href="/settings/documents" className="text-primary hover:underline">Document templates</Link>
+          {company ? 'Only these print on what this company issues. Nothing is taken from your main company. ' : 'Bank accounts, logo, stamp and signature that your document templates can print. '}
+          <Link href="/settings/documents" className="text-primary hover:underline">Document templates</Link>
         </p>
       </div>
       {error ? (
@@ -129,12 +131,12 @@ export function CompanyDocuments() {
           <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4">
             <h3 className="text-md font-semibold">Logo, stamp and signature</h3>
             {KINDS.map((k) => (
-              <AssetRow key={k.key} kind={k.key} label={k.label} hint={k.hint} has={data.assets[k.key]} busy={busy} act={act} />
+              <AssetRow key={k.key} kind={k.key} label={k.label} hint={k.hint} has={data.assets[k.key]} own={own} busy={busy} act={act} />
             ))}
             <Labeled label="Name under the signature (for example, “Authorised signatory”)">
               <span className="flex gap-2">
                 <input className={fieldClass} value={signatory} maxLength={120} onChange={(e) => setSignatory(e.target.value)} />
-                <Button disabled={busy || signatory === (data.signatory ?? '')} onClick={() => void act(async () => { await api('/documents/admin/signatory', { method: 'PUT', body: { signatory } }); return 'Saved.'; })}>Save</Button>
+                <Button disabled={busy || signatory === (data.signatory ?? '')} onClick={() => void act(async () => { await api('/documents/admin/signatory', { method: 'PUT', body: { signatory, own_company_id: company?.id } }); return 'Saved.'; })}>Save</Button>
               </span>
             </Labeled>
           </div>
@@ -143,6 +145,7 @@ export function CompanyDocuments() {
       {editing && (
         <AccountDialog
           initial={editing}
+          ownId={company?.id}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -155,13 +158,13 @@ export function CompanyDocuments() {
   );
 }
 
-function AssetRow({ kind, label, hint, has, busy, act }: { kind: string; label: string; hint: string; has: boolean; busy: boolean; act: (fn: () => Promise<string | void>) => Promise<unknown> }) {
+function AssetRow({ kind, label, hint, has, own, busy, act }: { own: string; kind: string; label: string; hint: string; has: boolean; busy: boolean; act: (fn: () => Promise<string | void>) => Promise<unknown> }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     if (!has) return;
     let url: string | null = null;
     let stop = false;
-    apiFile(`/documents/admin/assets/${kind}`)
+    apiFile(`/documents/admin/assets/${kind}${own}`)
       .then((b) => {
         if (stop) return;
         url = URL.createObjectURL(b);
@@ -172,7 +175,7 @@ function AssetRow({ kind, label, hint, has, busy, act }: { kind: string; label: 
       stop = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [has, kind]);
+  }, [has, kind, own]);
   return (
     <div className="flex flex-wrap items-center gap-3">
       <div className="flex h-16 w-24 items-center justify-center rounded-md border border-line bg-surface-subtle">
@@ -191,17 +194,17 @@ function AssetRow({ kind, label, hint, has, busy, act }: { kind: string; label: 
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = '';
-              if (file) void act(async () => { await apiUpload(`/documents/admin/assets/${kind}`, file); return `${label} saved.`; });
+              if (file) void act(async () => { await apiUpload(`/documents/admin/assets/${kind}${own}`, file); return `${label} saved.`; });
             }}
           />
-          {has && <Button size="sm" disabled={busy} onClick={() => void act(async () => { await api(`/documents/admin/assets/${kind}`, { method: 'DELETE' }); setSrc(null); return `${label} removed.`; })}>Remove</Button>}
+          {has && <Button size="sm" disabled={busy} onClick={() => void act(async () => { await api(`/documents/admin/assets/${kind}${own}`, { method: 'DELETE' }); setSrc(null); return `${label} removed.`; })}>Remove</Button>}
         </span>
       </div>
     </div>
   );
 }
 
-function AccountDialog({ initial, onClose, onSaved }: { initial: Partial<Account>; onClose: () => void; onSaved: () => void }) {
+function AccountDialog({ initial, ownId, onClose, onSaved }: { ownId?: string; initial: Partial<Account>; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState<Record<string, string>>({
     label: initial.label ?? '',
     account_name: initial.account_name ?? '',
@@ -223,7 +226,7 @@ function AccountDialog({ initial, onClose, onSaved }: { initial: Partial<Account
     once(async () => {
       setProblem('');
       try {
-        const body = { ...f, is_default: isDefault };
+        const body = { ...f, is_default: isDefault, own_company_id: ownId };
         if (initial.id) await api(`/documents/admin/bank-accounts/${initial.id}`, { method: 'PUT', body });
         else await api('/documents/admin/bank-accounts', { method: 'POST', body });
         onSaved();

@@ -26,12 +26,12 @@ const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly s
     columns: ['gstin', 'industry', 'type', 'size', 'state', 'phone', 'email', 'people', 'owner', 'created'],
   },
   quotes: {
-    filters: ['search', 'status', 'owner', 'from', 'to', 'sort', 'dir'],
-    columns: ['client', 'date', 'valid_until', 'total', 'status', 'owner', 'created'],
+    filters: ['search', 'status', 'owner', 'seller', 'from', 'to', 'sort', 'dir'],
+    columns: ['client', 'date', 'valid_until', 'total', 'status', 'owner', 'seller', 'created'],
   },
   invoices: {
-    filters: ['search', 'status', 'payment', 'owner', 'from', 'to', 'sort', 'dir'],
-    columns: ['client', 'date', 'due', 'total', 'status', 'payment', 'owner', 'created'],
+    filters: ['search', 'status', 'payment', 'owner', 'seller', 'from', 'to', 'sort', 'dir'],
+    columns: ['client', 'date', 'due', 'total', 'status', 'payment', 'owner', 'seller', 'created'],
   },
   tasks: {
     filters: ['view', 'filter', 'search', 'status', 'priority', 'responsible', 'creator', 'helper', 'watcher', 'project_id', 'tag', 'due', 'due_from', 'due_to', 'created_from', 'created_to', 'done_from', 'done_to', 'related_type', 'flow_id', 'timer', 'sort', 'dir'],

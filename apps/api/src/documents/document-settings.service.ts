@@ -190,13 +190,41 @@ export class DocumentSettingsService {
 
   // ---------- bank accounts, logo, stamp and signature ----------
 
-  async company(ctx: Ctx) {
+  /** One of our further companies (CRM-11), or null for the main one, which has its files in company_document_assets. */
+  private async own(ctx: Ctx, v: unknown): Promise<string | null> {
+    if (v === undefined || v === null || v === '') return null;
+    const idv = id(v, 'own_company_id');
+    if (!(await this.db.query(`SELECT 1 FROM own_companies WHERE id = $1`, [idv], ctx)).rows[0]) throw new NotFoundException('Company not found');
+    return idv;
+  }
+
+  /** Its logo, stamp, signature and signatory. */
+  private async files(ctx: Ctx, own: string | null): Promise<Record<string, string | null> | undefined> {
+    const cols = 'logo_file_id, stamp_file_id, signature_file_id, signatory';
+    return (own ? await this.db.query(`SELECT ${cols} FROM own_companies WHERE id = $1`, [own], ctx) : await this.db.query(`SELECT ${cols} FROM company_document_assets`, [], ctx)).rows[0];
+  }
+
+  private async setFile(ctx: Ctx, own: string | null, col: string, value: string | null) {
+    if (own) await this.db.query(`UPDATE own_companies SET ${col} = $2, updated_at = now() WHERE id = $1`, [own, value], ctx);
+    else await this.db.query(`INSERT INTO company_document_assets (tenant_id, ${col}) VALUES ($1, $2) ON CONFLICT (tenant_id) DO UPDATE SET ${col} = EXCLUDED.${col}, updated_at = now()`, [ctx.tenantId, value], ctx);
+  }
+
+  /** Every company's accounts, for a template that names the ones it prints. */
+  async allAccounts(ctx: Ctx) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
-    const [accounts, assets] = await Promise.all([
-      this.db.query(`SELECT id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default FROM company_bank_accounts ORDER BY is_default DESC, created_at, id`, [], ctx),
-      this.db.query(`SELECT logo_file_id, stamp_file_id, signature_file_id, signatory FROM company_document_assets`, [], ctx),
+    const r = await this.db.query(
+      `SELECT b.id, b.label, b.bank_name, b.account_number, b.is_default, b.own_company_id, o.name AS company_name FROM company_bank_accounts b LEFT JOIN own_companies o ON o.id = b.own_company_id
+        ORDER BY (b.own_company_id IS NOT NULL), lower(o.name), b.is_default DESC, b.created_at, b.id`, [], ctx);
+    return { accounts: r.rows };
+  }
+
+  async company(ctx: Ctx, ownIn?: unknown) {
+    await requireRight(this.db, ctx, 'crm_settings', WHAT);
+    const own = await this.own(ctx, ownIn);
+    const [accounts, a] = await Promise.all([
+      this.db.query(`SELECT id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default FROM company_bank_accounts WHERE own_company_id IS NOT DISTINCT FROM $1::uuid ORDER BY is_default DESC, created_at, id`, [own], ctx),
+      this.files(ctx, own),
     ]);
-    const a = assets.rows[0];
     return {
       accounts: accounts.rows,
       max_accounts: MAX_BANK_ACCOUNTS,
@@ -220,14 +248,15 @@ export class DocumentSettingsService {
   async addAccount(ctx: Ctx, b: Record<string, unknown>) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const a = this.account(b ?? {});
+    const own = await this.own(ctx, b?.own_company_id);
     return this.db.transaction(async (client) => {
-      const n = (await client.query(`SELECT count(*)::int AS n FROM company_bank_accounts`)).rows[0].n as number;
-      if (n >= MAX_BANK_ACCOUNTS) throw new BadRequestException(`You can have up to ${MAX_BANK_ACCOUNTS} bank accounts`);
+      const n = (await client.query(`SELECT count(*)::int AS n FROM company_bank_accounts WHERE own_company_id IS NOT DISTINCT FROM $1::uuid`, [own])).rows[0].n as number;
+      if (n >= MAX_BANK_ACCOUNTS) throw new BadRequestException(`You can have up to ${MAX_BANK_ACCOUNTS} bank accounts${own ? ' for each company' : ''}`);
       const makeDefault = n === 0 || b?.is_default === true;
-      if (makeDefault) await client.query(`UPDATE company_bank_accounts SET is_default = false WHERE is_default`);
+      if (makeDefault) await client.query(`UPDATE company_bank_accounts SET is_default = false WHERE is_default AND own_company_id IS NOT DISTINCT FROM $1::uuid`, [own]);
       const r = await client.query(
-        `INSERT INTO company_bank_accounts (tenant_id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-        [ctx.tenantId, a.label, a.accountName, a.bankName, a.number, a.ifsc, a.branch, a.upi, makeDefault]
+        `INSERT INTO company_bank_accounts (tenant_id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default, own_company_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+        [ctx.tenantId, a.label, a.accountName, a.bankName, a.number, a.ifsc, a.branch, a.upi, makeDefault, own]
       );
       return { id: r.rows[0].id as string };
     }, ctx);
@@ -238,8 +267,9 @@ export class DocumentSettingsService {
     const idv = id(aid, 'id');
     const a = this.account(b ?? {});
     await this.db.transaction(async (client) => {
-      if (!(await client.query(`SELECT 1 FROM company_bank_accounts WHERE id = $1 FOR UPDATE`, [idv])).rows[0]) throw new NotFoundException('Bank account not found');
-      if (b?.is_default === true) await client.query(`UPDATE company_bank_accounts SET is_default = false WHERE is_default AND id <> $1`, [idv]);
+      const cur = (await client.query(`SELECT own_company_id FROM company_bank_accounts WHERE id = $1 FOR UPDATE`, [idv])).rows[0];
+      if (!cur) throw new NotFoundException('Bank account not found');
+      if (b?.is_default === true) await client.query(`UPDATE company_bank_accounts SET is_default = false WHERE is_default AND id <> $1 AND own_company_id IS NOT DISTINCT FROM $2::uuid`, [idv, cur.own_company_id]);
       await client.query(
         `UPDATE company_bank_accounts SET label = $2, account_name = $3, bank_name = $4, account_number = $5, ifsc = $6, branch = $7, upi_id = $8,
                 is_default = CASE WHEN $9::boolean THEN true ELSE is_default END, updated_at = now() WHERE id = $1`,
@@ -253,11 +283,11 @@ export class DocumentSettingsService {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const idv = id(aid, 'id');
     await this.db.transaction(async (client) => {
-      const r = await client.query(`DELETE FROM company_bank_accounts WHERE id = $1 RETURNING is_default`, [idv]);
+      const r = await client.query(`DELETE FROM company_bank_accounts WHERE id = $1 RETURNING is_default, own_company_id`, [idv]);
       if (!r.rows[0]) throw new NotFoundException('Bank account not found');
       // A template that chose it no longer lists it.
       await client.query(`UPDATE document_templates SET bank_account_ids = array_remove(bank_account_ids, $1::uuid), bank_mode = CASE WHEN bank_mode = 'chosen' AND cardinality(array_remove(bank_account_ids, $1::uuid)) = 0 THEN 'default' ELSE bank_mode END WHERE $1::uuid = ANY(bank_account_ids)`, [idv]);
-      if (r.rows[0].is_default) await client.query(`UPDATE company_bank_accounts SET is_default = true WHERE id = (SELECT id FROM company_bank_accounts ORDER BY created_at, id LIMIT 1)`);
+      if (r.rows[0].is_default) await client.query(`UPDATE company_bank_accounts SET is_default = true WHERE id = (SELECT id FROM company_bank_accounts WHERE own_company_id IS NOT DISTINCT FROM $1::uuid ORDER BY created_at, id LIMIT 1)`, [r.rows[0].own_company_id]);
     }, ctx);
     return { deleted: true };
   }
@@ -267,50 +297,44 @@ export class DocumentSettingsService {
     return v as AssetKind;
   }
 
-  async setAsset(ctx: Ctx, kindIn: unknown, data: Buffer) {
+  async setAsset(ctx: Ctx, kindIn: unknown, data: Buffer, ownIn?: unknown) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const kind = this.kind(kindIn);
     if (data.length > MAX_IMAGE_BYTES) throw new BadRequestException('Keep the picture under 1 MB');
     const type = imageType(data);
     if (!type) throw new BadRequestException('Use a PNG or JPEG picture');
     const col = ASSETS[kind];
-    const old = (await this.db.query(`SELECT ${col} AS f FROM company_document_assets`, [], ctx)).rows[0]?.f as string | undefined;
+    const own = await this.own(ctx, ownIn);
+    const old = (await this.files(ctx, own))?.[col];
     const file = await this.storage.put(ctx, kind, type, data);
-    await this.db.query(
-      `INSERT INTO company_document_assets (tenant_id, ${col}) VALUES ($1, $2) ON CONFLICT (tenant_id) DO UPDATE SET ${col} = EXCLUDED.${col}, updated_at = now()`,
-      [ctx.tenantId, file.id],
-      ctx
-    );
+    await this.setFile(ctx, own, col, file.id);
     if (old) await this.storage.delete(ctx, old);
     return { ok: true };
   }
 
-  async clearAsset(ctx: Ctx, kindIn: unknown) {
+  async clearAsset(ctx: Ctx, kindIn: unknown, ownIn?: unknown) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const col = ASSETS[this.kind(kindIn)];
-    const old = (await this.db.query(`SELECT ${col} AS f FROM company_document_assets`, [], ctx)).rows[0]?.f as string | undefined;
-    await this.db.query(`UPDATE company_document_assets SET ${col} = NULL, updated_at = now()`, [], ctx);
+    const own = await this.own(ctx, ownIn);
+    const old = (await this.files(ctx, own))?.[col];
+    if (old) await this.setFile(ctx, own, col, null);
     if (old) await this.storage.delete(ctx, old);
     return { ok: true };
   }
 
-  async asset(ctx: Ctx, kindIn: unknown) {
+  async asset(ctx: Ctx, kindIn: unknown, ownIn?: unknown) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const col = ASSETS[this.kind(kindIn)];
-    const f = (await this.db.query(`SELECT ${col} AS f FROM company_document_assets`, [], ctx)).rows[0]?.f as string | undefined;
+    const f = (await this.files(ctx, await this.own(ctx, ownIn)))?.[col];
     const file = f ? await this.storage.get(ctx, f) : null;
     if (!file) throw new NotFoundException('Nothing uploaded yet');
     return { data: file.data, contentType: file.contentType };
   }
 
-  async setSignatory(ctx: Ctx, v: unknown) {
+  async setSignatory(ctx: Ctx, v: unknown, ownIn?: unknown) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const s = text(v, 120);
-    await this.db.query(
-      `INSERT INTO company_document_assets (tenant_id, signatory) VALUES ($1, $2) ON CONFLICT (tenant_id) DO UPDATE SET signatory = EXCLUDED.signatory, updated_at = now()`,
-      [ctx.tenantId, s],
-      ctx
-    );
+    await this.setFile(ctx, await this.own(ctx, ownIn), 'signatory', s);
     return { signatory: s };
   }
 }
