@@ -1,7 +1,9 @@
 'use client';
 
 import { SheetImport, type SheetColumn } from '@/components/crm/SheetImport';
+import { useMemo } from 'react';
 import { useCustomFields } from '@/lib/custom-fields';
+import { detailSheetColumns, useDetailTemplates } from '@/lib/detail-templates';
 
 const COLUMNS: SheetColumn[] = [
   { key: 'name', names: ['Company', 'Company name', 'Name', 'Firm', 'Organisation', 'Organization'], example: 'Gupta Traders' },
@@ -31,17 +33,20 @@ const HINTS = [
 /** Adds companies from an Excel or CSV file (CRM-08, CRM-34). The file made by Export can be brought in again as it is. */
 export function ImportCompanies({ onClose, onAdded }: { onClose: () => void; onAdded: (message: string) => void }) {
   const fields = useCustomFields('company');
+  const { data, error } = useDetailTemplates();
+  const columns = useMemo(() => [...COLUMNS, ...detailSheetColumns(data, 'company', [...COLUMNS.flatMap((c) => c.names), ...OURS])], [data]);
+  const hints = error ? [...HINTS, 'The legal details could not load, so their columns are left out. Close this and open it again to bring them in.'] : [...HINTS, 'Legal details go in columns named like “Details: CIN”. “Kind of client” is the name of a detail template; left empty, the one that fits is used.'];
   return (
     <SheetImport
       title="Import companies"
       noun="company"
       nouns="companies"
       path="/companies/import"
-      columns={COLUMNS}
+      columns={columns}
       needs={NEEDS}
-      custom={fields}
+      custom={data || error ? fields : null}
       ours={OURS}
-      hints={HINTS}
+      hints={hints}
       skipLabel="Leave out companies that are already here (the same GSTIN or the same name)"
       leftOut="the company is already here"
       onClose={onClose}

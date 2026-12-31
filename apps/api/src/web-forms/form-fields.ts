@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { cleanPoints, type Point } from '../common/contact-points.js';
+import { KIND_COLUMN, detailColumns, type DetailTemplate } from '../crm-lists/detail-templates.service.js';
 import { normalizePhone } from '../common/db-helpers.js';
 import { cleanPan, parseGstin } from '../common/gst.js';
 
@@ -93,6 +94,18 @@ export const CATALOG: Record<FieldEntity, Record<string, StdField>> = {
 
 /** A custom field of the company, as the form builder offers it. */
 export type CustomDef = { code: string; label: string; type: string; options: { code: string; label: string }[]; visible_to: string[] | null; required?: boolean };
+/** The company's custom fields by record, and its detail templates (CRM-08). */
+export type Customs = Partial<Record<FieldEntity, CustomDef[]>> & { details?: DetailTemplate[] };
+
+/** The legal details a form can ask of a contact or a company: the kind of client, and each detail its templates in use have. */
+export function detailAsk(entity: FieldEntity, templates: DetailTemplate[] = []): { code: string; label: string; type: FType; options: { code: string; label: string }[] }[] {
+  const on = templates.filter((t) => t.is_active);
+  if ((entity !== 'contact' && entity !== 'company') || !on.length) return [];
+  return [
+    { code: 'kind', label: KIND_COLUMN, type: 'list', options: on.map((t) => ({ code: t.id, label: t.name })) },
+    ...detailColumns(on, entity).map((c) => ({ code: c.code, label: c.label, type: 'text' as const, options: [] })),
+  ];
+}
 const CUSTOM_TYPE: Record<string, FType | null> = {
   text: 'text', address: 'longtext', url: 'url', number: 'number', money: 'money', date: 'date', datetime: 'datetime',
   boolean: 'boolean', list: 'list', multilist: 'multilist', person: null, record: null,
@@ -116,17 +129,21 @@ export type FormField = {
   autocomplete?: boolean;
 };
 /** A field as the form uses it: its settings plus what kind of answer it takes. */
-export type ResolvedField = FormField & { entity: FieldEntity; code: string; custom: boolean; type: FType; options: { code: string; label: string }[] };
+export type ResolvedField = FormField & { /** One of the client's legal details (CRM-08), or "kind" for the kind of client. */ detail?: boolean; entity: FieldEntity; code: string; custom: boolean; type: FType; options: { code: string; label: string }[] };
 
-export function splitKey(key: string): { entity: FieldEntity; code: string; custom: boolean } | null {
-  const m = /^(lead|contact|company|deal|quote|item)\.(custom\.)?([A-Za-z0-9_]{1,60})$/.exec(key);
-  return m ? { entity: m[1] as FieldEntity, code: m[3], custom: !!m[2] } : null;
+export function splitKey(key: string): { entity: FieldEntity; code: string; custom: boolean; detail: boolean } | null {
+  const m = /^(lead|contact|company|deal|quote|item)\.(custom\.|detail\.)?([A-Za-z0-9_]{1,60})$/.exec(key);
+  return m ? { entity: m[1] as FieldEntity, code: m[3], custom: m[2] === 'custom.', detail: m[2] === 'detail.' } : null;
 }
 
 /** Looks a field key up in the catalogue and the company's custom fields; null when it cannot be on this kind of form. */
-export function resolveKey(key: string, target: Target, customs: Partial<Record<FieldEntity, CustomDef[]>>): Omit<ResolvedField, keyof FormField> & { label: string } | null {
+export function resolveKey(key: string, target: Target, customs: Customs): Omit<ResolvedField, keyof FormField> & { label: string } | null {
   const k = splitKey(key);
   if (!k || !ENTITIES_OF[target].includes(k.entity)) return null;
+  if (k.detail) {
+    const d = detailAsk(k.entity, customs.details).find((x) => x.code === k.code);
+    return d ? { entity: k.entity, code: k.code, custom: false, detail: true, type: d.type, options: d.options, label: d.label } : null;
+  }
   if (!k.custom) {
     const s = CATALOG[k.entity][k.code];
     return s ? { entity: k.entity, code: k.code, custom: false, type: s.type, options: [], label: s.label } : null;
@@ -142,7 +159,7 @@ const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slic
  * Checks the fields the admin set up: known fields only (never a staff-only one), each once, a show rule only on an earlier field,
  * and the fields every record needs. Returns them clean.
  */
-export function cleanFormFields(raw: unknown, target: Target, customs: Partial<Record<FieldEntity, CustomDef[]>>): FormField[] {
+export function cleanFormFields(raw: unknown, target: Target, customs: Customs): FormField[] {
   if (!Array.isArray(raw)) throw new BadRequestException('Send the fields as a list');
   if (raw.length === 0) throw new BadRequestException('Add at least one field');
   if (raw.length > MAX_FIELDS) throw new BadRequestException(`A form can have at most ${MAX_FIELDS} fields`);

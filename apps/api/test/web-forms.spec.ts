@@ -531,4 +531,27 @@ describe('Web forms', () => {
       expect(saved.legacy).toBe(false);
     });
   });
+
+  it('asks the client’s legal details (CRM-08), checks them, and fills them in on a new and a known client', async () => {
+    const meta = (await forms.meta(A())) as any;
+    const keys = meta.catalog.contact.map((x: any) => x.key);
+    expect(keys).toEqual(expect.arrayContaining(['contact.detail.kind', 'contact.detail.gstin', 'contact.detail.udyam']));
+    // A company's GSTIN and PAN are fields of its own.
+    expect(meta.catalog.company.map((x: any) => x.key)).not.toContain('company.detail.gstin');
+    const ask = [f('contact.name', 'Name'), f('contact.phones', 'Mobile'), f('contact.detail.udyam', 'Udyam no.'), f('contact.detail.pan', 'PAN'), f('company.name', 'Firm'), f('company.detail.tan', 'TAN')];
+    const { key } = await mk('deal', ask, { duplicate_mode: 'merge' });
+    const values = { 'contact.name': 'Udi Shah', 'contact.phones': ['9811100777'], 'company.name': 'Udi & Co' };
+    await expect(send(key, { ...values, 'contact.detail.udyam': '12' })).rejects.toThrow(/Udyam no\. is not right/);
+    const r = await send(key, { ...values, 'contact.detail.udyam': 'udyam-mh-01-0001234', 'company.detail.tan': 'muma12345b' });
+    const person = async () => (await rows('SELECT p.details, t.name FROM contacts p JOIN detail_templates t ON t.id = p.detail_template_id WHERE p.id = $1', [r.contact_id]))[0];
+    expect(await person()).toEqual({ details: { udyam: 'UDYAM-MH-01-0001234' }, name: 'Sole proprietor' });
+    expect((await rows('SELECT details FROM companies WHERE id = $1', [r.company_id]))[0].details).toEqual({ tan: 'MUMA12345B' });
+    // Merging fills what is empty and leaves the rest.
+    await send(key, { ...values, 'contact.detail.udyam': 'UDYAM-GJ-01-0009999', 'contact.detail.pan': 'AAPFU0939F' });
+    expect((await person()).details).toEqual({ udyam: 'UDYAM-MH-01-0001234', pan: 'AAPFU0939F' });
+    await forms.update(A(), (await rows('SELECT id FROM lead_forms WHERE key = $1', [key]))[0]?.id, { duplicate_mode: 'replace' });
+    await send(key, { ...values, 'contact.detail.pan': 'BBPFU0939F' });
+    expect((await person()).details).toEqual({ udyam: 'UDYAM-MH-01-0001234', pan: 'BBPFU0939F' });
+    await expect(mk('lead', [f('lead.name', 'Name'), f('lead.detail.pan', 'PAN')])).rejects.toThrow(/cannot be on this form/);
+  });
 });

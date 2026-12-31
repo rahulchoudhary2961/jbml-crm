@@ -5,6 +5,7 @@ import { Button, Modal } from '@/components/ui';
 import { api } from '@/lib/api';
 import { downloadText, otherPoints, rowsToObjects, toCsv } from '@/lib/csv';
 import { useCustomFields, type CustomField } from '@/lib/custom-fields';
+import { detailSheetColumns, useDetailTemplates } from '@/lib/detail-templates';
 import { formatNumber, plural } from '@/lib/format';
 import { readSheet } from '@/lib/sheet';
 
@@ -45,6 +46,8 @@ interface Row {
   email: string;
   emails: string[];
   custom: Record<string, string>;
+  /** The kind of client and its legal details, by the names the server knows them by. */
+  [detail: string]: unknown;
 }
 interface Answer {
   created: number;
@@ -55,7 +58,7 @@ interface Answer {
 type Plan = { problem: string; limit?: boolean } | { rows: Row[]; unused: string[] };
 
 /** Matches the sheet's headings to the fields of a person, and says what is wrong with the file as a whole. */
-function plan(cells: string[][], custom: CustomField[]): Plan {
+function plan(cells: string[][], custom: CustomField[], details: { key: string; names: string[] }[]): Plan {
   // Two columns with one heading cannot be told apart: a detail of the person keeps the name our export gives it. Its other names
   // ("Phone 2", "Designation") go to a custom field that is called that.
   const fixed = new Set((Object.keys(NAMES) as Key[]).filter((k) => k !== 'phone2' && k !== 'email2').map((k) => bare(NAMES[k][0])));
@@ -64,6 +67,7 @@ function plan(cells: string[][], custom: CustomField[]): Plan {
   const names: Record<string, string[]> = {};
   for (const k of Object.keys(NAMES) as Key[]) names[k] = NAMES[k].filter((n) => !labels.has(bare(n)));
   for (const f of own) names[f.code] = [f.label];
+  for (const d of details) names[d.key] = d.names.filter((n, i) => i === 0 || !labels.has(bare(n)));
   const { objects, missing } = rowsToObjects(cells, names);
   if (missing.includes('name') && missing.includes('first_name')) return { problem: 'The first row needs a “Name” or “First name” column. Download the template to see the layout.' };
   if (!objects.length) return { problem: 'The file has headings but no rows under them.' };
@@ -79,6 +83,7 @@ function plan(cells: string[][], custom: CustomField[]): Plan {
         name: o.name, first_name: o.first_name, last_name: o.last_name, company: o.company, title: o.title, department: o.department, source: o.source,
         phone, phones: [...morePhones, ...otherPoints(o.phone2, o.other_phones)],
         email, emails: [...moreEmails, ...otherPoints(o.email2, o.other_emails)],
+        ...Object.fromEntries(details.map((d) => [d.key, o[d.key]]).filter(([, v]) => v)),
         custom: Object.fromEntries(own.map((f) => [f.code, o[f.code]]).filter(([, v]) => v)) as Record<string, string>,
       };
     }),
@@ -95,7 +100,9 @@ export function ImportContacts({ onClose, onAdded }: { onClose: () => void; onAd
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Answer | null>(null);
-  const planned = useMemo(() => (file ? plan(file.cells, custom) : null), [file, custom]);
+  const { data: legal, error: legalError } = useDetailTemplates();
+  const details = useMemo(() => detailSheetColumns(legal, 'contact', [...Object.values(NAMES).flat(), ...OURS]), [legal]);
+  const planned = useMemo(() => (file ? plan(file.cells, custom, details) : null), [file, custom, details]);
   const ready = planned && 'rows' in planned ? planned : null;
   const problem = planned && 'problem' in planned ? planned : null;
 
@@ -149,6 +156,7 @@ export function ImportContacts({ onClose, onAdded }: { onClose: () => void; onAd
           <ul className="list-disc pl-5 text-sm text-ink-500">
             <li>A company goes by its name. One that is not here yet is added.</li>
             <li>For more phones or emails, use “Other phones” and “Other emails”, with a semicolon between them.</li>
+            <li>{legalError ? 'The legal details could not load, so their columns are left out. Close this and open it again to bring them in.' : 'Legal details go in columns named like “Details: PAN”. “Kind of client” is the name of a detail template; left empty, the one that fits is used.'}</li>
             <li>Dates look like 31-12-2026, and amounts are in rupees. You become the owner of the people you add.</li>
           </ul>
           <div className="flex flex-wrap items-center gap-3">
@@ -194,7 +202,7 @@ export function ImportContacts({ onClose, onAdded }: { onClose: () => void; onAd
             <Button onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button variant="primary" disabled={!ready || !fields || busy} onClick={() => void add()}>
+            <Button variant="primary" disabled={!ready || !fields || (!legal && !legalError) || busy} onClick={() => void add()}>
               {busy ? 'Importing…' : ready ? `Import ${plural(ready.rows.length, 'contact')}` : 'Import contacts'}
             </Button>
           </>

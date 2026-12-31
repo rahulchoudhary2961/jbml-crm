@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { requireRight } from '../common/access.js';
 import { closeDateRules } from '../deals/close-date.js';
 import type { PoolClient } from 'pg';
+import { fittingTemplate, readTemplates, startsWith } from '../crm-lists/detail-templates.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { parseGstin } from '../common/gst.js';
@@ -50,6 +51,15 @@ const TYPED = { contact: 'contact_custom', company: 'company_custom', deal: 'dea
 const LEAD_FIELDS = `id, name, email, phone, phone_normalized, email_lower, status, gstin, owner_id, source, notes,
                      company_name, title, website, city, state_code, expected_value, expected_value_manual, currency, contact_id, company_id,
                      salutation, first_name, last_name, address, source_description, visible_to_all, phones, emails, custom`;
+
+/** A lead's GSTIN passed the format check when it was typed; an older or imported one may not. */
+function validGstin(v: unknown): string | null {
+  try {
+    return parseGstin(v).gstin;
+  } catch {
+    return null;
+  }
+}
 
 function splitName(name: string): { first_name: string; last_name: string | null } {
   const [first, ...rest] = String(name).trim().split(/\s+/);
@@ -301,6 +311,8 @@ export class LeadConversionService {
         values: { value: plan.value, expected_close_date: expectedClose, contact_id: existing || newContact || (repeat && lead.contact_id) ? 'yes' : null, owner_id: plan.owner },
       });
 
+      // A new client starts with the company's usual kind of details (CRM-08), as on the form.
+      const templates = newCompany || newContact ? await readTemplates(client) : [];
       if (newCompany) {
         // A lead's GSTIN passed the format check; an unknown state code just leaves the state empty.
         let gstin: string | null = lead.gstin ?? null;
@@ -314,11 +326,12 @@ export class LeadConversionService {
         const onCompany = !existing && data.create_contact === false;
         companyId = (
           await client.query(
-            `INSERT INTO companies (tenant_id, name, gstin, state_code, pan, website, custom, phones, emails)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+            `INSERT INTO companies (tenant_id, name, gstin, state_code, pan, website, custom, phones, emails, detail_template_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
             [
               ctx.tenantId, companyName.slice(0, 200), gstin, state ?? lead.state_code ?? null, gstin ? gstin.slice(2, 12) : null, lead.website, JSON.stringify(custom.company),
               JSON.stringify(onCompany ? (lead.phones ?? []) : []), JSON.stringify(onCompany ? (lead.emails ?? []) : []),
+              startsWith(templates, 'company')?.id ?? null,
             ]
           )
         ).rows[0].id;
@@ -333,20 +346,25 @@ export class LeadConversionService {
       } else if (newContact) {
         // The lead's name parts, every phone and email with its type, and where it came from all carry over (CRM-28).
         const parts = lead.first_name ? { first_name: lead.first_name as string, last_name: (lead.last_name as string | null) ?? null } : splitName(lead.name);
+        // With no company to have it, the lead's GSTIN is the person's own: a sole proprietor.
+        const own = companyId ? null : validGstin(lead.gstin);
+        const kind = fittingTemplate(templates, 'contact', own ? ['gstin'] : []);
+        const details = own && kind?.fields.some((f) => f.code === 'gstin') ? { gstin: own } : {};
         contact = (
           await client.query(
             `INSERT INTO contacts (tenant_id, company_id, salutation, first_name, last_name, phones, emails,
-                                   title, state_code, is_primary, source, source_description, visible_to_all, custom)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                                   title, state_code, is_primary, source, source_description, visible_to_all, custom, detail_template_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
              RETURNING id, first_name, last_name, email, company_id`,
             [
               ctx.tenantId, companyId, lead.salutation, parts.first_name.slice(0, 100), parts.last_name,
               JSON.stringify(lead.phones ?? []), JSON.stringify(lead.emails ?? []),
-              lead.title, lead.state_code,
+              lead.title, lead.state_code ?? own?.slice(0, 2) ?? null,
               // First person at a new company is its main contact.
               companyCreated,
               lead.source, lead.source_description, lead.visible_to_all ?? true,
               JSON.stringify(custom.contact),
+              kind?.id ?? null, JSON.stringify(details),
             ]
           )
         ).rows[0];

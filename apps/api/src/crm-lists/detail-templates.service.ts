@@ -3,6 +3,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { requireRight } from '../common/access.js';
 import { cleanPan, parseGstin } from '../common/gst.js';
 import { UUID } from '../common/list-sql.js';
+import { NOTHING, cell } from '../common/sheet.js';
 import { DatabaseService } from '../database/database.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
@@ -54,24 +55,81 @@ export async function cleanDetails(
   if (!t.is_active && existing?.detail_template_id !== id) throw new BadRequestException(`The detail template “${t.name}” is switched off`);
   if (data.details !== undefined && data.details !== null && (typeof data.details !== 'object' || Array.isArray(data.details))) throw new BadRequestException('details must be the values by field');
   const sent = (data.details === undefined ? existing?.details : data.details) as Record<string, unknown> | null | undefined;
+  return { detail_template_id: id, details: checkDetails(t, kind, sent) };
+}
+
+/** The values a template has a field for, each checked. */
+function checkDetails(t: DetailTemplate, kind: 'contact' | 'company', sent: Record<string, unknown> | null | undefined): Record<string, string> {
   const details: Record<string, string> = {};
   for (const f of t.fields) {
     if (kind === 'company' && ON_COMPANY.includes(f.code)) continue;
     const raw = sent?.[f.code];
     if (raw === undefined || raw === null) continue;
     if (typeof raw !== 'string') throw new BadRequestException(`${f.label} must be text`);
-    const v = raw.replaceAll('\0', '').trim();
-    if (!v) continue;
-    if (v.length > 500) throw new BadRequestException(`${f.label} is too long (at most 500 characters)`);
-    const known = Object.hasOwn(KNOWN_DETAILS, f.code) ? KNOWN_DETAILS[f.code] : undefined;
-    try {
-      details[f.code] = known?.check?.(v) ?? v;
-    } catch (err) {
-      const why = err instanceof Error ? err.message : 'is not right';
-      throw new BadRequestException(why.startsWith('is not') ? `${f.label} ${why}` : why);
-    }
+    const v = checkDetail(f, raw);
+    if (v) details[f.code] = v;
   }
-  return { detail_template_id: id, details };
+  return details;
+}
+
+/** One value, checked for its format when it is one we know. Null when it is empty. */
+export function checkDetail(f: DetailField, raw: string): string | null {
+  const v = raw.replaceAll('\0', '').trim();
+  if (!v) return null;
+  if (v.length > 500) throw new BadRequestException(`${f.label} is too long (at most 500 characters)`);
+  const known = Object.hasOwn(KNOWN_DETAILS, f.code) ? KNOWN_DETAILS[f.code] : undefined;
+  try {
+    return known?.check?.(v) ?? v;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : 'is not right';
+    throw new BadRequestException(why.startsWith('is not') ? `${f.label} ${why}` : why);
+  }
+}
+
+type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+export const readTemplates = async (q: Q) => (await q.query(`SELECT ${COLS} FROM detail_templates ORDER BY sort, lower(name)`)).rows as DetailTemplate[];
+/** The headings of a sheet: the kind of client, and one column a detail. "Details:" keeps them apart from every other column. */
+export const KIND_COLUMN = 'Kind of client';
+export type DetailColumn = DetailField & { heading: string };
+
+/** Every detail a client of this kind can have, once, in the templates' order. The same field on two templates is one column. */
+export function detailColumns(templates: DetailTemplate[], kind: 'contact' | 'company'): DetailColumn[] {
+  const out: DetailColumn[] = [];
+  for (const t of templates)
+    for (const f of t.fields) {
+      if ((kind === 'company' && ON_COMPANY.includes(f.code)) || out.some((c) => c.code === f.code)) continue;
+      // Two fields of the company's own can have one name.
+      const same = out.some((c) => c.label.toLowerCase() === f.label.toLowerCase());
+      out.push({ ...f, heading: `Details: ${f.label}${same ? ` (${t.name})` : ''}` });
+    }
+  return out;
+}
+
+/** The template a new client starts with. */
+export const startsWith = (templates: DetailTemplate[], kind: 'contact' | 'company') => templates.find((t) => t.is_active && (kind === 'contact' ? t.contact_default : t.company_default));
+
+/** The template that fits these details best: the one a new client starts with when it has them all, else the first that has the most. */
+export function fittingTemplate(templates: DetailTemplate[], kind: 'contact' | 'company', codes: string[]): DetailTemplate | undefined {
+  const start = startsWith(templates, kind);
+  const has = (t: DetailTemplate) => codes.filter((c) => t.fields.some((f) => f.code === c)).length;
+  let best = start;
+  for (const t of templates) if (t.is_active && has(t) > (best ? has(best) : 0)) best = t;
+  return best;
+}
+
+/** The details in one row of a sheet. A column is "detail:" and the field's code; what does not fit the kind of client is said, not dropped. */
+export function sheetDetails(templates: DetailTemplate[], kind: 'contact' | 'company', row: Record<string, unknown> | undefined): { detail_template_id: string | null; details: Record<string, string> } {
+  const sent: Record<string, string> = {};
+  for (const c of detailColumns(templates, kind)) {
+    const v = cell(row?.[`detail:${c.code}`]);
+    if (v && !NOTHING.test(v)) sent[c.code] = v;
+  }
+  const asked = cell(row?.kind_of_client);
+  const t = asked ? templates.find((x) => x.is_active && x.name.toLowerCase() === asked.toLowerCase()) : fittingTemplate(templates, kind, Object.keys(sent));
+  if (asked && !t) throw new BadRequestException(`${KIND_COLUMN}: there is no “${asked.slice(0, 60)}” in your detail templates`);
+  const lost = detailColumns(templates, kind).find((c) => sent[c.code] && !t?.fields.some((f) => f.code === c.code));
+  if (lost) throw new BadRequestException(t ? `${lost.label} is not one of the details of “${t.name}”. Write another kind of client, or leave it empty` : `Write the kind of client for ${lost.label}`);
+  return { detail_template_id: t?.id ?? null, details: t ? checkDetails(t, kind, sent) : {} };
 }
 
 /** Detail templates (CRM-08): the legal details asked of each kind of client. Everyone reads them; the "CRM settings" right changes them. */
@@ -81,8 +139,11 @@ export class DetailTemplatesService {
 
   async list(ctx: Ctx) {
     const r = await this.db.query(`SELECT ${COLS} FROM detail_templates ORDER BY sort, lower(name)`, [], ctx);
+    const templates = r.rows as DetailTemplate[];
     return {
-      templates: r.rows as DetailTemplate[],
+      templates,
+      // The columns of an import file, as an export heads them.
+      sheet: { kind: KIND_COLUMN, contact: detailColumns(templates, 'contact'), company: detailColumns(templates, 'company') },
       known: Object.entries(KNOWN_DETAILS).map(([code, k]) => ({ code, label: k.label })),
       on_company: ON_COMPANY,
       max: MAX_DETAIL_TEMPLATES,

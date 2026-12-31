@@ -11,7 +11,7 @@ import { requestWho } from '../common/request-context.js';
 import { canSee, type FieldDef } from '../custom-fields/custom-fields.service.js';
 import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
 import { cleanDetailSets, type DetailSet } from '../common/detail-sets.js';
-import { cleanDetails } from '../crm-lists/detail-templates.service.js';
+import { cleanDetails, readTemplates, sheetDetails, startsWith, type DetailTemplate } from '../crm-lists/detail-templates.service.js';
 import { contactMatches, serviceReach } from './duplicates.js';
 
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
@@ -52,6 +52,9 @@ type ContactInput = {
 
 /** One row of an import sheet (CRM-08). Only a name is needed. */
 export type ContactImportRow = {
+  /** The name of a detail template (CRM-08); each detail comes as "detail:" and its code. */
+  kind_of_client?: string;
+  [detail: `detail:${string}`]: string | undefined;
   name?: string;
   first_name?: string;
   last_name?: string;
@@ -394,12 +397,13 @@ export class ContactsService {
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');
 
     const defs = await this.cf.defs(tenantId, 'contact');
+    const templates = await readTemplates({ query: (sql, p) => this.db.query(sql, p as any[], { tenantId }) });
     const errors: { row: number; message: string }[] = [];
-    type Clean = { row: number; first: string; last: string | null; company: string; title: string | null; department: string | null; source: string | null; phones: Point[]; emails: Point[]; custom: Record<string, unknown> };
+    type Clean = { row: number; first: string; last: string | null; company: string; title: string | null; department: string | null; source: string | null; phones: Point[]; emails: Point[]; custom: Record<string, unknown>; detail_template_id: string | null; details: Record<string, string> };
     const clean: Clean[] = [];
     for (const [i, r] of rows.entries()) {
       try {
-        clean.push({ row: i + 2, ...(await this.importRow(who, r, defs)) });
+        clean.push({ row: i + 2, ...(await this.importRow(who, r, defs, templates)) });
       } catch (err) {
         if (!(err instanceof BadRequestException || err instanceof ForbiddenException)) throw err;
         errors.push({ row: i + 2, message: err.message });
@@ -458,20 +462,20 @@ export class ContactsService {
       errors.sort((a, b) => a.row - b.row);
 
       if (missing.size) {
-        const added = await client.query(`INSERT INTO companies (tenant_id, name) SELECT $1, n FROM unnest($2::text[]) AS n RETURNING id, name`, [tenantId, [...missing.values()]]);
+        const added = await client.query(`INSERT INTO companies (tenant_id, name, detail_template_id) SELECT $1, n, $3 FROM unnest($2::text[]) AS n RETURNING id, name`, [tenantId, [...missing.values()], startsWith(templates, 'company')?.id ?? null]);
         for (const r of added.rows) companies.set((r.name as string).toLowerCase(), { id: r.id as string, state: null });
       }
       if (toInsert.length) {
         await client.query(
-          `INSERT INTO contacts (tenant_id, company_id, state_code, first_name, last_name, title, department, source, phones, emails, custom)
-           SELECT $1, x.company_id, x.state_code, x.first_name, x.last_name, x.title, x.department, x.source, x.phones, x.emails, x.custom
-             FROM jsonb_to_recordset($2::jsonb) AS x(company_id uuid, state_code text, first_name text, last_name text, title text, department text, source text, phones jsonb, emails jsonb, custom jsonb)`,
+          `INSERT INTO contacts (tenant_id, company_id, state_code, first_name, last_name, title, department, source, phones, emails, custom, detail_template_id, details)
+           SELECT $1, x.company_id, x.state_code, x.first_name, x.last_name, x.title, x.department, x.source, x.phones, x.emails, x.custom, x.detail_template_id, x.details
+             FROM jsonb_to_recordset($2::jsonb) AS x(company_id uuid, state_code text, first_name text, last_name text, title text, department text, source text, phones jsonb, emails jsonb, custom jsonb, detail_template_id uuid, details jsonb)`,
           [
             tenantId,
             JSON.stringify(
               toInsert.map((c) => {
                 const firm = c.company ? companies.get(c.company.toLowerCase()) : undefined;
-                return { company_id: firm?.id ?? null, state_code: firm?.state ?? null, first_name: c.first, last_name: c.last, title: c.title, department: c.department, source: c.source, phones: c.phones, emails: c.emails, custom: c.custom };
+                return { company_id: firm?.id ?? null, state_code: firm?.state ?? (firm ? null : (c.details.gstin?.slice(0, 2) ?? null)), first_name: c.first, last_name: c.last, title: c.title, department: c.department, source: c.source, phones: c.phones, emails: c.emails, custom: c.custom, detail_template_id: c.detail_template_id, details: c.details };
               })
             ),
           ]
@@ -486,7 +490,7 @@ export class ContactsService {
   }
 
   /** Checks one row of a sheet; what is wrong with it is said in words, for the list of rows left out. */
-  private async importRow(who: { tenantId: string; userId?: string }, r: ContactImportRow, defs: FieldDef[]) {
+  private async importRow(who: { tenantId: string; userId?: string }, r: ContactImportRow, defs: FieldDef[], templates: DetailTemplate[]) {
     let first = cell(r?.first_name);
     let last = cell(r?.last_name);
     if (!first && cell(r?.name)) {
@@ -515,6 +519,7 @@ export class ContactsService {
       phones: cleanPoints(phones, 'phone', true),
       emails: cleanPoints(emails, 'email', true),
       custom,
+      ...sheetDetails(templates, 'contact', r as Record<string, unknown>),
     };
   }
 }

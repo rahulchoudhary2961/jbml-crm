@@ -3,6 +3,7 @@ import { requireCan, withCompanyWide } from '../common/access.js';
 import { GST_STATES } from '../common/gst.js';
 import { cachedReads, cell, cut, listCell, ownerFinder, sheetRows } from '../common/sheet.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { readTemplates, sheetDetails } from '../crm-lists/detail-templates.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { cleanCompany } from './companies.service.js';
 
@@ -28,6 +29,7 @@ export class CompanyImportService {
     const rows = sheetRows(body);
     return this.db.transaction(async (client) => {
       const defs = await this.cf.defs(ctx.tenantId, 'company', client);
+      const templates = await readTemplates(client);
       const findOwner = await ownerFinder(client);
       const q = cachedReads(client);
       const errors: { row: number; message: string }[] = [];
@@ -49,7 +51,7 @@ export class CompanyImportService {
           const { custom } = await this.cf.clean(ctx, 'company', r?.custom ?? {}, { lenient: true, enforce: true, q, defs });
           good.push({
             row, name: f.name as string, gstin: (f.gstin as string | null) ?? null,
-            fields: { ...f, phones: JSON.parse(f.phones as string), emails: JSON.parse(f.emails as string), custom, owner_id: owner ? findOwner(owner) : ctx.userId },
+            fields: { ...f, ...sheetDetails(templates, 'company', r), phones: JSON.parse(f.phones as string), emails: JSON.parse(f.emails as string), custom, owner_id: owner ? findOwner(owner) : ctx.userId },
           });
         } catch (err) {
           if (!(err instanceof HttpException)) throw err;
@@ -84,9 +86,9 @@ export class CompanyImportService {
       await withCompanyWide(client, async () => {
         for (let i = 0; i < add.length; i += 500) {
           await client.query(
-            `INSERT INTO companies (tenant_id, name, gstin, pan, state_code, website, industry, company_type, company_size, billing_address, shipping_address, phones, emails, custom, owner_id)
-             SELECT $1, x.name, x.gstin, x.pan, x.state_code, x.website, x.industry, x.company_type, x.company_size, x.billing_address, x.shipping_address, x.phones, x.emails, x.custom, x.owner_id
-               FROM jsonb_to_recordset($2::jsonb) AS x(name text, gstin text, pan text, state_code text, website text, industry text, company_type text, company_size text, billing_address text, shipping_address text, phones jsonb, emails jsonb, custom jsonb, owner_id uuid)`,
+            `INSERT INTO companies (tenant_id, name, gstin, pan, state_code, website, industry, company_type, company_size, billing_address, shipping_address, phones, emails, custom, owner_id, detail_template_id, details)
+             SELECT $1, x.name, x.gstin, x.pan, x.state_code, x.website, x.industry, x.company_type, x.company_size, x.billing_address, x.shipping_address, x.phones, x.emails, x.custom, x.owner_id, x.detail_template_id, x.details
+               FROM jsonb_to_recordset($2::jsonb) AS x(name text, gstin text, pan text, state_code text, website text, industry text, company_type text, company_size text, billing_address text, shipping_address text, phones jsonb, emails jsonb, custom jsonb, owner_id uuid, detail_template_id uuid, details jsonb)`,
             [ctx.tenantId, JSON.stringify(add.slice(i, i + 500).map((g) => g.fields))]
           );
         }

@@ -1,11 +1,12 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { randomBytes } from 'crypto';
+import { readTemplates } from '../crm-lists/detail-templates.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { requireRight } from '../common/access.js';
 import { CAPTCHA_VERIFIER, type CaptchaVerifier } from './recaptcha.js';
 import { FORM_TEMPLATES } from './form-templates.js';
 import {
-  ACCENTS, AFTER_ACTIONS, ANALYTICS_ID, CATALOG, DUPLICATE_MODES, ENTITIES_OF, SIDES, TARGETS, cleanFormFields, cleanRedirect, publicCustom,
+  ACCENTS, AFTER_ACTIONS, ANALYTICS_ID, CATALOG, DUPLICATE_MODES, ENTITIES_OF, SIDES, TARGETS, cleanFormFields, cleanRedirect, detailAsk, type Customs, publicCustom,
   type CustomDef, type FieldEntity, type FormField, type Target,
 } from './form-fields.js';
 import { consentHash } from './submission-log.js';
@@ -59,9 +60,9 @@ export class WebFormsService {
   }
 
   /** The company's custom fields, by kind of record; those of one of its own record types stand under "item" when its id is given. */
-  async customs(tenantId: string, recordTypeId?: string | null): Promise<Partial<Record<FieldEntity, CustomDef[]>>> {
+  async customs(tenantId: string, recordTypeId?: string | null): Promise<Customs> {
     const r = await this.db.query(`SELECT entity, code, label, type, options, visible_to, required_stages FROM custom_fields ORDER BY position, created_at`, [], { tenantId });
-    const out: Partial<Record<FieldEntity, CustomDef[]>> = {};
+    const out: Customs = { details: await readTemplates({ query: (sql, p) => this.db.query(sql, p as any[], { tenantId }) }) };
     for (const row of r.rows) (out[(recordTypeId && row.entity === `type:${recordTypeId}` ? 'item' : row.entity) as FieldEntity] ??= []).push({ code: row.code, label: row.label, type: row.type, options: row.options ?? [], visible_to: row.visible_to, required: (row.required_stages ?? []).includes('*') });
     return out;
   }
@@ -86,6 +87,7 @@ export class WebFormsService {
         e,
         [
           ...Object.entries(CATALOG[e]).map(([code, s]) => ({ key: `${e}.${code}`, label: s.label, type: s.type, options: [] as { code: string; label: string }[], custom: false })),
+          ...detailAsk(e, customs.details).map((d) => ({ key: `${e}.detail.${d.code}`, label: d.label, type: d.type, options: d.options, custom: false })),
           ...ask(e, customs[e]),
         ],
       ])
@@ -103,7 +105,7 @@ export class WebFormsService {
       pipelines: pipelines.rows,
       // Each of the company's own record types has fields of its own (CRM-47).
       record_types: types.rows.map((t) => {
-        const defs = (customs as Record<string, CustomDef[] | undefined>)[`type:${t.id}`];
+        const defs = (customs as unknown as Record<string, CustomDef[] | undefined>)[`type:${t.id}`];
         return { ...t, fields: ask('item', defs), required_custom: must('item', defs) };
       }),
       entities_of: ENTITIES_OF,

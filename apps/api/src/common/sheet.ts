@@ -6,7 +6,7 @@ type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> 
 /** The most rows one import takes. */
 export const MAX_ROWS = 5000;
 /** What people write in a cell that has nothing in it. */
-const NOTHING = /^(-+|—|n\/?a|nil|none)$/i;
+export const NOTHING = /^(-+|—|n\/?a|nil|none)$/i;
 
 /** A cell of a sheet as text. The database refuses a zero character, which a damaged file can hold. */
 export const cell = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).replaceAll('\0', '').trim() : '');

@@ -4,6 +4,7 @@ import { CompaniesService } from '../contacts/companies.service.js';
 import { ContactsService } from '../contacts/contacts.service.js';
 import { normalizePhone } from '../common/db-helpers.js';
 import { canSee, CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { KIND_COLUMN, detailColumns, readTemplates } from '../crm-lists/detail-templates.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { DealsService } from '../deals/deals.service.js';
 import { InvoicesService } from '../invoices/invoices.service.js';
@@ -104,6 +105,17 @@ export class ExportsService {
     }
 
     const kept = rows.filter((r) => r.include_in_export !== false);
+    if (k === 'contacts' || k === 'companies') {
+      // The legal details (CRM-08), only those that somebody has. Import knows these headings; the other sets are for reading.
+      const templates = await readTemplates({ query: (sql, p) => this.db.query(sql, p as any[], ctx) });
+      const cols = detailColumns(templates, k === 'contacts' ? 'contact' : 'company').filter((c) => kept.some((r) => r.details?.[c.code]));
+      const kinds = new Map(templates.map((t) => [t.id, t.name]));
+      const sets = kept.some((r) => r.detail_sets?.length);
+      const one = (s: Row) => `${s.name}: ${[s.gstin && `GSTIN ${s.gstin}`, s.pan && `PAN ${s.pan}`, oneLine(s.address)].filter(Boolean).join(', ') || 'nothing filled in'}`;
+      header = [...header, ...(cols.length ? [KIND_COLUMN, ...cols.map((c) => c.heading)] : []), ...(sets ? ['Other client details'] : [])];
+      const base = cells;
+      cells = (r) => [...base(r), ...(cols.length ? [kinds.get(r.detail_template_id) ?? '', ...cols.map((c) => oneLine(r.details?.[c.code]))] : []), ...(sets ? [((r.detail_sets ?? []) as Row[]).map(one).join('; ')] : [])];
+    }
     const names = await linkedNames(this.db, ctx, defs, kept);
     const file = await exportFile(format, k, capital(k), [...header, ...defs.map((d) => d.label)], kept.map((r) => [...cells(r), ...defs.map((d) => customCell(d, r, people, names))]));
     return { ...file, rows: kept.length, matching: total, left_out: rows.length - kept.length, truncated: total > EXPORT_CAP };

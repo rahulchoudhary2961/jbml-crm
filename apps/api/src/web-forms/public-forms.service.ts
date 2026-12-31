@@ -17,6 +17,7 @@ import { mergeBody, mergeSubject, rupeeText } from '../email-templates/merge.js'
 import { PersonalLinksService, prefillOf, type Personal } from './personal-links.service.js';
 import { WebFormsService, UTM_NAMES } from './web-forms.service.js';
 import { rateLimit } from './rate-limit.js';
+import { checkDetail, fittingTemplate } from '../crm-lists/detail-templates.service.js';
 import { CATALOG, cleanStandard, isEmptyAnswer, matchKeys, resolveKey, visibleKeys, type FieldEntity, type FormField, type ResolvedField, type Target } from './form-fields.js';
 import { consentHash, submissionText, type Answer, type ConsentRecord } from './submission-log.js';
 import { mergePoints, type Point } from '../common/contact-points.js';
@@ -266,13 +267,15 @@ export class PublicFormsService {
         if (f.required) throw new BadRequestException(`${f.label} is required`);
         continue;
       }
-      const clean = cleanStandard(f, r);
+      const clean = f.detail ? this.detail(f, r) : cleanStandard(f, r);
       if (clean === undefined) {
         if (f.required) throw new BadRequestException(`${f.label} is required`);
         continue;
       }
       if (f.type === 'phones' || f.type === 'emails') pointsGiven = true;
-      payload[f.entity][f.code] = clean;
+      if (f.detail && f.code === 'kind') payload[f.entity].detail_template_id = clean;
+      else if (f.detail) payload[f.entity].details = { ...payload[f.entity].details, [f.code]: clean };
+      else payload[f.entity][f.code] = clean;
       answers.push({ key: f.key, label: f.label, value: this.show(f, clean) });
     }
     if (pointsAsked && !pointsGiven && !personal) throw new BadRequestException('Please give a mobile number or an email so we can reply.');
@@ -323,6 +326,25 @@ export class PublicFormsService {
     return this.cfs;
   }
 
+  /** One of the client's legal details (CRM-08), checked as on the client's own form. */
+  private detail(f: ResolvedField, r: unknown): string | undefined {
+    const v = String(Array.isArray(r) ? (r[0] ?? '') : r).trim();
+    if (f.code !== 'kind') return checkDetail({ code: f.code, label: f.label }, v) ?? undefined;
+    if (v && !f.options.some((o) => o.code === v)) throw new BadRequestException(`${f.label}: choose one from the list`);
+    return v || undefined;
+  }
+
+  /**
+   * A client's kind and details from the answers. An answer that the kind of client has no field for stays on the timeline only: a visitor
+   * cannot be asked to put that right.
+   */
+  private legal(c: Ctx, kind: 'contact' | 'company', data: Record<string, any>, has?: { detail_template_id: string | null; details: Record<string, string> | null }) {
+    const all = c.customs.details ?? [];
+    const sent = (data.details ?? {}) as Record<string, string>;
+    const t = all.find((x) => x.id === (has?.detail_template_id ?? data.detail_template_id)) ?? fittingTemplate(all, kind, Object.keys(sent));
+    return { detail_template_id: t?.id ?? null, details: Object.fromEntries(Object.entries(sent).filter(([code]) => t?.fields.some((x) => x.code === code))) };
+  }
+
   /** An answer as people read it in the timeline. */
   private show(f: ResolvedField, v: unknown): string {
     if (Array.isArray(v) && v.length && typeof v[0] === 'object') return v.map((p: Point) => p.value).join(', ');
@@ -340,6 +362,8 @@ export class PublicFormsService {
     for (const k of ['first_name', 'last_name', 'salutation', 'title', 'phones', 'emails']) if (L[k] !== undefined) contact[k] = L[k];
     if (L.name && !contact.first_name) Object.assign(contact, splitName(L.name));
     if (L.address) contact.billing_address = L.address;
+    // With no company on the form, the GSTIN is the person's own.
+    if (L.gstin) contact.details = { gstin: L.gstin };
     return { lead: {}, contact, company: {}, deal: L.notes ? { description: L.notes } : {}, quote: {}, item: {} };
   }
 
@@ -410,7 +434,7 @@ export class PublicFormsService {
    * Updates a record from a submission. Merge fills only the fields that are empty and leaves filled ones alone; replace sets every
    * submitted field. Either way a phone or an email the record does not have yet is added after its own ones: none is ever taken away. Returns what changed, for the timeline.
    */
-  async patch(tenantId: string, table: 'leads' | 'contacts' | 'companies' | 'deals', id: string, entity: FieldEntity, data: Record<string, any>, how: 'merge' | 'replace'): Promise<string[]> {
+  async patch(tenantId: string, table: 'leads' | 'contacts' | 'companies' | 'deals', id: string, entity: FieldEntity, data: Record<string, any>, how: 'merge' | 'replace', c?: Ctx): Promise<string[]> {
     const row = (await this.db.query(`SELECT * FROM ${table} WHERE id = $1 AND tenant_id = $2`, [id, tenantId], Q(tenantId))).rows[0];
     if (!row) return [];
     const sets: string[] = [];
@@ -421,7 +445,7 @@ export class PublicFormsService {
     const money = (code: string) => CATALOG[entity][code]?.type === 'money';
     const read = (code: string, v: unknown) => (money(code) ? rupeeText(v) : String(v).slice(0, 80));
     for (const [code, v] of Object.entries(data)) {
-      if (code === 'custom' || code === 'name' && entity === 'contact') continue;
+      if (code === 'custom' || code === 'details' || code === 'detail_template_id' || code === 'name' && entity === 'contact') continue;
       if (code === 'phones' || code === 'emails') {
         const cur = (row[code] ?? []) as Point[];
         const pts = mergePoints([cur, v as Point[]], code === 'phones' ? 'phone' : 'email');
@@ -446,6 +470,20 @@ export class PublicFormsService {
         const st = String(v).slice(0, 2);
         if (!row.state_code || how === 'replace') put('state_code', st);
         if (table === 'companies' && (!row.pan || how === 'replace')) put('pan', String(v).slice(2, 12));
+      }
+    }
+    if (c && (entity === 'contact' || entity === 'company') && (data.details || data.detail_template_id)) {
+      // A client that has a kind keeps it, unless the form replaces and asks for another that has room for every detail filled in.
+      const asked = how === 'replace' ? (c.customs.details ?? []).find((x) => x.id === data.detail_template_id) : undefined;
+      const own = asked && Object.keys((row.details ?? {}) as object).every((k) => asked.fields.some((f) => f.code === k)) ? null : (row.detail_template_id as string | null);
+      const got = this.legal(c, entity, data, { detail_template_id: own, details: row.details });
+      const t = (c.customs.details ?? []).find((x) => x.id === got.detail_template_id);
+      const old = (row.details ?? {}) as Record<string, string>;
+      const next = Object.fromEntries((t?.fields ?? []).map((f) => [f.code, how === 'merge' ? old[f.code] || got.details[f.code] : got.details[f.code] || old[f.code]]).filter(([, v]) => v)) as Record<string, string>;
+      if (got.detail_template_id && got.detail_template_id !== row.detail_template_id) put('detail_template_id', got.detail_template_id);
+      if (t && JSON.stringify(Object.entries(next).sort()) !== JSON.stringify(Object.entries(old).sort())) {
+        put('details', JSON.stringify(next));
+        for (const f of t.fields) if ((next[f.code] ?? '') !== (old[f.code] ?? '')) changes.push(`${f.label}: ${old[f.code] || 'empty'} → ${next[f.code] ?? 'empty'}`);
       }
     }
     if (data.custom) {
@@ -591,9 +629,9 @@ export class PublicFormsService {
     out.knownCompany = !!companyId;
     const hasCompanyData = Object.keys(K).length > 0;
     if (companyId) {
-      if (how && hasCompanyData) out.touched.push({ type: 'company', id: companyId, changes: await this.patch(c.tenantId, 'companies', companyId, 'company', K, how), outcome: how === 'merge' ? 'merged into this company (empty fields filled)' : 'replaced fields on this company' });
+      if (how && hasCompanyData) out.touched.push({ type: 'company', id: companyId, changes: await this.patch(c.tenantId, 'companies', companyId, 'company', K, how, c), outcome: how === 'merge' ? 'merged into this company (empty fields filled)' : 'replaced fields on this company' });
     } else if (K.name) {
-      const created = await this.companies.createCompany(c.tenantId, { ...K }, undefined);
+      const created = await this.companies.createCompany(c.tenantId, { ...K, ...this.legal(c, 'company', K) }, undefined);
       companyId = created.id;
       out.touched.push({ type: 'company', id: companyId!, changes: [], outcome: 'created this company' });
     }
@@ -602,10 +640,10 @@ export class PublicFormsService {
       out.contactId = found.id;
       if (how) {
         const data = { ...C, ...(companyId && !found.company_id ? { company_id: companyId } : {}) };
-        out.touched.push({ type: 'contact', id: found.id, changes: await this.patch(c.tenantId, 'contacts', found.id, 'contact', data, how), outcome: how === 'merge' ? 'merged into this contact (empty fields filled)' : 'replaced fields on this contact' });
+        out.touched.push({ type: 'contact', id: found.id, changes: await this.patch(c.tenantId, 'contacts', found.id, 'contact', data, how, c), outcome: how === 'merge' ? 'merged into this contact (empty fields filled)' : 'replaced fields on this contact' });
       }
     } else if (C.first_name) {
-      const data: Record<string, any> = { ...C, source: c.source, company_id: companyId ?? undefined };
+      const data: Record<string, any> = { ...C, ...this.legal(c, 'contact', C), source: c.source, company_id: companyId ?? undefined };
       this.hiddenIntoCustom(c, 'contact', data);
       const created = await this.contacts.createContact(c.tenantId, data, undefined);
       out.contactId = created.id;
