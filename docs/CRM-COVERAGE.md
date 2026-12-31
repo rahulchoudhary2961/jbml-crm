@@ -8,6 +8,8 @@ Updated 26 Dec 2026, branch `feature/crm-docs-parity`. The owner gave links to t
 - **Provider:** needs an outside account (WhatsApp, email, SMS, phone, payments or e-signature).
 - **Not planned:** left out on purpose; the reason is at the end.
 
+On 1 Jan 2027 twelve of the articles were checked again, point by point: the result, with the gaps, is at the top of [crm-modules.md](../crm-modules.md).
+
 ## Records
 
 | Document | Status |

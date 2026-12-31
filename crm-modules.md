@@ -1,3 +1,62 @@
+# Check of the CRM against 12 Bitrix24 help articles (1 Jan 2027)
+
+Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Gap** is missing. **Owner** needs a decision. **Left out** is a provider, Market, AI, mobile or a PRD choice. The captured Bitrix24 script reference starts below this section.
+
+Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
+
+## 23477678 CRM implementation steps
+Built: dropdowns and stages, products and sections, units, GST rates on products, email templates, company profile, roles, import, web forms, mode without leads.
+Left out: telephony, mailbox, Market apps (need providers). A tax list of our own is not needed: GST rates are on each product.
+
+## 22879716 CRM item form
+Built: fields beside a timeline, sections, own, standard and named layouts, custom fields, field tooltip (250 characters), required at a stage, visible to chosen people, tabs hidden and reordered, stage from the form, create from another record, documents, activities.
+Left out: calls, SMS, chat apps, meeting room booking. Named layouts for a department: **Gap** (departments arrived with this merge).
+
+## 24207198 CRM mode
+Built: with or without leads, chosen by people with the CRM settings right. Differs: we start with leads, Bitrix24 starts without.
+**Gap:** switching to "without leads" leaves active leads as they are. Bitrix24 turns them into deals, asking: contact, company or both; which pipeline; keep planned activities open.
+
+## 24977144 and 25311354 CRM forms, and their list
+Built: fields, required, hints, consent, show rules, what a form creates, duplicate handling, active deal, after-sending message, redirect or reset, spam check, hidden tags, Google Analytics, queue of responsible people, language, design, ready-made forms, personal links, copy, delete, open and close, embed code, search, limit of forms.
+Differs: one matching phone or email is a duplicate (Bitrix24 needs two of three).
+**Gap (list):** viewers and conversion for 14 days, two-week trend, who opened or closed a form and when, reset of counters, open, close or delete several at once.
+Left out: callback, Facebook lead ads, payments in forms. Choosing and reordering list columns: our list is cards, not a table.
+
+## 24487328 Other CRM settings
+Built: products outside the catalogue (switch), repeat leads, duplicate search and automatic merging, recycle bin, currencies, completed activities stay on the record, tasks stay when a record is deleted, a new record is saved on conversion.
+**Gap:** planned deal cycle (the usual expected close date), close date set when a deal is won or lost.
+**Gap, smaller:** default list or board view, customer name format, relative times, hiding old activity status on cards, choosing which activities close on conversion (open ones move to the new record today).
+**Gap (ADM-10):** viewing and exporting records are not logged; deletions are in the change history.
+Left out: SMS, calendar events for calls, sending to outside email addresses, "Sent by" signature, telephony link format, old dropdown lists, rules for Market apps. Recycle bin per type: we keep every type.
+
+## 24353440 Company details
+Built: name, GSTIN, PAN, state, address, phone, email, bank accounts with a default, logo, stamp, signature, who may change them.
+**Owner:** several own companies, a default seller and a choice per document. It changes GSTIN, tax and invoice numbering (CRM-11).
+Gap: website field.
+
+## 25461591 Document templates
+Built: own templates in text or Word, built-in ones, company, logo, bank, stamp, signature and QR choices, document numbering from the record.
+**Gap:** switching a template off, sort order, binding a template to deal pipelines.
+**Gap, later:** access by employee or department; products only, services only or both (products have no such type).
+Left out: templates of other countries, per-country formats (India formats only).
+
+## 25770635 Detail templates
+Differs: contacts and companies have fixed Indian fields (GSTIN, state, PAN, addresses) and any number of custom fields. **Owner:** templates per kind of client (individual, proprietor, company) only if customers need them.
+
+## 25909195 Create from another record
+Built: all seven results from a lead; quote and invoice from a deal; deal and invoice from a quote; products and custom fields carry over; fields the new record lacks can be created; permissions checked; shown on the timeline.
+
+## 25755219 CRM FAQ
+Built: hide standard fields, limit a custom field to people, delete a custom field with its data, separate responsible person per record, merge needs edit and delete rights, CSV and Excel import and export with rights, inactive products cannot be picked, currencies and rates, editing an activity needs edit rights on its record.
+Differs: an activity belongs to one record, so there is no several-records rule. Rule events always show.
+**Gap, smaller:** switching workflow events off on the timeline.
+
+## Permissions of 25198874 Contacts
+Built: contact types (editable), manual, import and form creation, rights, hide company details through layouts, filters, history, export with "include in export", company and deal links, activities.
+Gap, smaller: a single "Dependencies" tab (linked records show in their own boxes).
+
+---
+
 # Bitrix24 CRM: client-side modules on the Leads list page
 
 **Portal page:** `https://jbmlsolutions.bitrix24.in/crm/lead/category/0/` (title "(81) Leads", list view)
