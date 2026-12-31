@@ -99,8 +99,11 @@ export function CrmSettingsView() {
       setCrmMode(d.crm_mode);
       // The mode is saved first, so no new lead arrives behind the ones being converted.
       if (d.crm_mode === 'simple' && choice.convert && activeLeads.length) {
+        // Read again now: leads may have arrived while the choice was being made.
+        const ids = (await api<{ ids: string[] }>('/leads/active-ids')).ids;
+        setActiveLeads(ids);
         setDone(0);
-        setOutcome(await convertLeads(activeLeads, choice, setDone));
+        setOutcome(await convertLeads(ids, choice, setDone));
         setDone(null);
         setActiveLeads([]);
         setChoice(KEEP_LEADS);

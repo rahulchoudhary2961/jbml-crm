@@ -395,7 +395,7 @@ export class LeadConversionService {
       // Open activities (CRM-31) follow it too; finished ones stay on the lead as its history.
       if (data.complete_activities) {
         await withCompanyWide(client, () =>
-          client.query(`UPDATE crm_activities SET completed_at = now(), completed_by = $2, updated_at = now() WHERE lead_id = $1 AND completed_at IS NULL`, [leadId, ctx.userId ?? null])
+          client.query(`UPDATE crm_activities SET completed_at = now(), completed_by = $2, updated_at = now() WHERE lead_id = $1 AND completed_at IS NULL AND kind <> 'incoming'`, [leadId, ctx.userId ?? null])
         );
       }
       const moveTo = deal ? (['deal_id', deal.id] as const) : contact ? (['contact_id', contact.id] as const) : companyId ? (['company_id', companyId] as const) : null;
@@ -483,10 +483,10 @@ export class LeadConversionService {
     if (ids.length > 200) throw new BadRequestException('Convert at most 200 leads at a time');
     const client = options?.client;
     if (client !== undefined && !['contact', 'company', 'both'].includes(client)) throw new BadRequestException('client must be contact, company or both');
-    const found = (await this.db.query(`SELECT id, name, company_name, gstin FROM leads WHERE id = ANY($1::uuid[])`, [ids], { tenantId: ctx.tenantId })).rows;
+    const found = (await this.db.query(`SELECT id, name, company_name FROM leads WHERE id = ANY($1::uuid[])`, [ids], { tenantId: ctx.tenantId })).rows;
     const names = new Map<string, string>(found.map((r) => [r.id, r.name]));
     // A lead that names no company can only become a contact, whatever was chosen.
-    const hasCompany = new Set(found.filter((r) => r.company_name || r.gstin).map((r) => r.id));
+    const hasCompany = new Set(found.filter((r) => String(r.company_name ?? '').trim()).map((r) => r.id));
     const choice: ConvertInput = {
       create_deal: options?.create_deal,
       create_contact: options?.create_contact,

@@ -76,6 +76,21 @@ describe('Converting active leads on a mode switch', () => {
     expect(await row(closed)).toMatchObject({ lead_id: close, deal_id: null, completed_at: expect.any(Date) });
   });
 
+  it('gives a lead that has a GSTIN but no company name a contact, and leaves unanswered enquiries open', async () => {
+    const id = (await admin.query(`INSERT INTO leads (tenant_id, name, gstin, status, owner_id) VALUES ($1, 'Gst only', '27AAPFU0939F1ZV', 'new', $2) RETURNING id`, [tenant, owner])).rows[0].id;
+    const enquiry = (await admin.query(`INSERT INTO crm_activities (tenant_id, lead_id, kind, incoming_kind, subject, responsible_id) VALUES ($1, $2, 'incoming', 'enquiry', 'Asked for a price', $3) RETURNING id`, [tenant, id, owner])).rows[0].id;
+    await as(owner, () => conversion.convertMany({ tenantId: tenant, userId: owner }, [id], { client: 'company', complete_activities: true }));
+    expect(await made(id)).toMatchObject({ converted_company_id: null, converted_contact_id: expect.any(String) });
+    expect((await admin.query(`SELECT deal_id, completed_at FROM crm_activities WHERE id = $1`, [enquiry])).rows[0]).toMatchObject({ deal_id: expect.any(String), completed_at: null });
+  });
+
+  it('names every lead it could not convert for someone who cannot see it', async () => {
+    const id = await lead('Hidden', null);
+    const r = await as(member, () => conversion.convertMany({ tenantId: tenant, userId: member }, [id], { client: 'both' }));
+    expect(r.converted + r.skipped.length).toBe(1);
+    expect((await made(id)).status).toBe(r.converted ? 'converted' : 'new');
+  });
+
   it('refuses a client choice it does not know', async () => {
     const id = await lead('Dev', null);
     await expect(as(owner, () => conversion.convertMany({ tenantId: tenant, userId: owner }, [id], { client: 'vendor' as never }))).rejects.toThrow('client must be');

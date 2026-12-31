@@ -76,7 +76,7 @@ export class TeamService {
   /** Company profile used on quotes and invoices (SET-01). */
   async companyProfile(ctx: Ctx) {
     const r = await this.db.query(
-      `SELECT id, name, gstin, state, address, phone, email, pan, bank_details, invoice_terms, upi_id, plan, seat_limit
+      `SELECT id, name, gstin, state, address, phone, email, pan, bank_details, invoice_terms, upi_id, website, plan, seat_limit
        FROM tenants WHERE id = $1`,
       [ctx.tenantId],
       ctx
@@ -92,12 +92,16 @@ export class TeamService {
     const email = typeof b.email === 'string' ? b.email.trim() : '';
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Enter a valid email');
     const text = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).trim() : '') || null;
+    const website = text('website');
+    if (website && (website.length > 200 || !/^(https?:\/\/)?[^\s\/.]+(\.[^\s\/.]+)+(\/\S*)?$/i.test(website))) throw new BadRequestException('Enter a website like www.example.in');
     try {
       await this.db.query(
         'SELECT company_update_profile($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
         [text('name'), gstin, state, text('address'), text('phone'), email || null, gstin ? gstin.slice(2, 12) : cleanPan(b.pan), text('bank_details'), text('invoice_terms'), cleanUpi(b.upi_id)],
         ctx
       );
+      // Left out of the request, the website stays as it is.
+      if (b.website !== undefined) await this.db.query('SELECT company_set_website($1)', [website], ctx);
     } catch (err) {
       throw pgToHttp(err);
     }

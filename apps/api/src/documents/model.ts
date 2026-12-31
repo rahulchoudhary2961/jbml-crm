@@ -4,7 +4,7 @@ import { amountInWords } from './words.js';
 /** One line as the document prints it. Money is in paise. */
 export type DocLine = { description: string; hsn: string | null; quantity: number; unit: string | null; rate: number; gstRate: number; amount: number };
 export type DocBank = { label: string; accountName: string | null; bankName: string | null; accountNumber: string | null; ifsc: string | null; branch: string | null; upiId: string | null };
-export type DocParty = { name: string | null; address: string | null; gstin: string | null; phone: string | null; email: string | null; state: string | null };
+export type DocParty = { name: string | null; address: string | null; gstin: string | null; phone: string | null; email: string | null; website?: string | null; state: string | null };
 
 /** Everything a document prints, read once from the record and the company. Images are bytes and never stored in the snapshot. */
 export type DocData = {
@@ -83,6 +83,7 @@ export function documentValues(d: DocData, flags: { stamp: boolean; signature: b
     company_address: d.printCompany ? S(d.seller.address) : '',
     company_phone: d.printCompany ? S(d.seller.phone) : '',
     company_email: d.printCompany ? S(d.seller.email) : '',
+    company_website: d.printCompany ? S(d.seller.website) : '',
     company_state: d.printCompany ? S(d.seller.stateName) : '',
     subtotal: rupeeText(t.subtotal),
     cgst: t.cgst ? rupeeText(t.cgst) : '',
@@ -132,6 +133,7 @@ export const FIELD_LIST: { key: string; label: string; group: string }[] = [
   { key: 'company_address', label: 'Your address', group: 'Your company' },
   { key: 'company_phone', label: 'Your phone', group: 'Your company' },
   { key: 'company_email', label: 'Your email', group: 'Your company' },
+  { key: 'company_website', label: 'Your website', group: 'Your company' },
   { key: 'document_title', label: 'Document title', group: 'Document' },
   { key: 'document_number', label: 'Number', group: 'Document' },
   { key: 'document_date', label: 'Date', group: 'Document' },

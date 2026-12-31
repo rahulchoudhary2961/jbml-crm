@@ -19,6 +19,7 @@ interface Profile {
   bank_details: string | null;
   invoice_terms: string | null;
   upi_id: string | null;
+  website: string | null;
   states: Record<string, string>;
 }
 
@@ -49,6 +50,7 @@ export function CompanyView() {
         bank_details: p.bank_details ?? '',
         invoice_terms: p.invoice_terms ?? '',
         upi_id: p.upi_id ?? '',
+        website: p.website ?? '',
       });
       setError(null);
     } catch (err) {
@@ -119,6 +121,10 @@ export function CompanyView() {
         <label className="flex flex-col gap-1">
           <span className="text-sm font-medium text-ink-700">Email on invoices</span>
           <input type="email" className={field} value={form.email} onChange={set('email')} />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-sm font-medium text-ink-700">Website</span>
+          <input className={field} value={form.website} onChange={set('website')} placeholder="www.example.in" />
         </label>
         <label className="flex flex-col gap-1">
           <span className="text-sm font-medium text-ink-700">PAN {form.gstin ? '(taken from GSTIN)' : ''}</span>

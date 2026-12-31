@@ -112,7 +112,7 @@ export class DocumentsService {
 
   /** Reads the record as the person (row security applies: a record they cannot see is "not found") and the company's details. */
   private async load(client: PoolClient, ctx: Ctx, kind: RecordKind, id: string, tpl: Template) {
-    const seller = (await client.query(`SELECT name, gstin, state, address, phone, email, pan, upi_id FROM tenants WHERE id = $1`, [ctx.tenantId])).rows[0];
+    const seller = (await client.query(`SELECT name, gstin, state, address, phone, email, pan, upi_id, website FROM tenants WHERE id = $1`, [ctx.tenantId])).rows[0];
     const assets = (await client.query(`SELECT logo_file_id, stamp_file_id, signature_file_id, signatory FROM company_document_assets WHERE tenant_id = $1`, [ctx.tenantId])).rows[0];
     const accounts = (await client.query(`SELECT id, label, account_name, bank_name, account_number, ifsc, branch, upi_id, is_default FROM company_bank_accounts ORDER BY is_default DESC, created_at, id`)).rows;
     const people = (await client.query(`SELECT id, full_name, email FROM tenant_members()`)).rows;
@@ -196,7 +196,7 @@ export class DocumentsService {
       number,
       date,
       dueDate: due,
-      seller: { name: seller.name, address: seller.address, gstin: seller.gstin, phone: seller.phone, email: seller.email, state: seller.state, pan: seller.pan, stateName: seller.state ? GST_STATES[seller.state] ?? null : null },
+      seller: { name: seller.name, address: seller.address, gstin: seller.gstin, phone: seller.phone, email: seller.email, website: seller.website, state: seller.state, pan: seller.pan, stateName: seller.state ? GST_STATES[seller.state] ?? null : null },
       printCompany: tpl.printCompany,
       billTo,
       placeOfSupply: place,

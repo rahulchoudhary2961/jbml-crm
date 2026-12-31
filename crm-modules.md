@@ -1,6 +1,8 @@
 # Check of the CRM against 12 Bitrix24 help articles (1 Jan 2027)
 
-Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were clicked through in headless Edge with a throwaway company. **Gap** is missing. **Owner** needs a decision. **Left out** is a provider, Market, AI, mobile or a PRD choice. The captured Bitrix24 script reference starts below this section.
+Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
+
+**Still not built** (each is marked in its article below): record views and exports in an activity log (ADM-10, a P0 requirement that belongs to the whole product and is still to do in [docs/ROADMAP.md](docs/ROADMAP.md)); form layouts per department; template access by employee or department; templates for products or services only; a default list or board view; customer name format; relative times; hiding old activity status on cards; choosing which activities close on conversion (the mode switch has this, single conversion does not); switching workflow events off on the timeline; one "Dependencies" tab on a contact. Several own companies and templates per kind of client wait for a decision. **Gap** is missing. **Owner** needs a decision. **Left out** is a provider, Market, AI, mobile or a PRD choice. The captured Bitrix24 script reference starts below this section.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -24,7 +26,7 @@ Left out: callback, Facebook lead ads, payments in forms. Choosing and reorderin
 
 ## 24487328 Other CRM settings
 Built: products outside the catalogue (switch), repeat leads, duplicate search and automatic merging, recycle bin, currencies, completed activities stay on the record, tasks stay when a record is deleted, a new record is saved on conversion.
-**Added:** usual deal length (a new deal without a close date gets one that many days out), and a switch that dates a deal the day it is won or lost. Both are off until set.
+**Added:** usual deal length (a new deal without a close date gets one that many days out), and a switch that dates a deal the day it is won or lost. Both are off until set. The usual length does not apply to imported deals (a file's blank stays blank) or to deals made by a recurring schedule (which has its own dates).
 **Gap, smaller:** default list or board view, customer name format, relative times, hiding old activity status on cards, choosing which activities close on conversion (open ones move to the new record today).
 **Gap (ADM-10):** viewing and exporting records are not logged; deletions are in the change history.
 Left out: SMS, calendar events for calls, sending to outside email addresses, "Sent by" signature, telephony link format, old dropdown lists, rules for Market apps. Recycle bin per type: we keep every type.
@@ -32,7 +34,7 @@ Left out: SMS, calendar events for calls, sending to outside email addresses, "S
 ## 24353440 Company details
 Built: name, GSTIN, PAN, state, address, phone, email, bank accounts with a default, logo, stamp, signature, who may change them.
 **Owner:** several own companies, a default seller and a choice per document. It changes GSTIN, tax and invoice numbering (CRM-11).
-Gap: website field.
+**Added:** website on the company profile, and as a document merge field.
 
 ## 25461591 Document templates
 Built: own templates in text or Word, built-in ones, company, logo, bank, stamp, signature and QR choices, document numbering from the record.
