@@ -299,8 +299,11 @@ export class InvoicesService {
     if (!contactId) return null;
     const r = await client.query(
       `SELECT p.first_name || COALESCE(' ' || p.last_name, '') AS person, p.email, p.phone_normalized,
-              COALESCE(p.billing_address, c.billing_address) AS address, c.name AS company, c.gstin,
-              COALESCE(c.state_code, p.state_code) AS state
+              COALESCE(p.billing_address, c.billing_address) AS address, c.name AS company,
+              -- Someone billed on their own, like a sole proprietor, can have a GSTIN among their details (CRM-08).
+              CASE WHEN c.id IS NULL THEN p.details->>'gstin' ELSE c.gstin END AS gstin,
+              CASE WHEN c.id IS NULL THEN COALESCE(left(p.details->>'gstin', 2), p.state_code) ELSE COALESCE(c.state_code, p.state_code) END AS state,
+              CASE WHEN c.id IS NULL THEN crm_details_text(p.detail_template_id, p.details, false) ELSE crm_details_text(c.detail_template_id, c.details, false) END AS details
        FROM contacts p LEFT JOIN companies c ON c.id = p.company_id WHERE p.id = $1`,
       [contactId]
     );
@@ -313,15 +316,16 @@ export class InvoicesService {
       phone: b.phone_normalized,
       email: b.email,
       state: b.state as string | null,
+      details: b.details as string | null,
     };
   }
 
   /** Who the document is for when only a company is known: its name, billing address, GSTIN and state. */
   private async billToCompany(client: PoolClient, companyId: string) {
-    const r = await client.query(`SELECT name, gstin, billing_address, state_code FROM companies WHERE id = $1`, [companyId]);
+    const r = await client.query(`SELECT name, gstin, billing_address, state_code, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId]);
     if (r.rows.length === 0) throw new BadRequestException('That company does not exist');
     const c = r.rows[0];
-    return { name: c.name as string, address: c.billing_address as string | null, gstin: c.gstin as string | null, phone: null, email: null, state: c.state_code as string | null };
+    return { name: c.name as string, address: c.billing_address as string | null, gstin: c.gstin as string | null, phone: null, email: null, state: c.state_code as string | null, details: c.details as string | null };
   }
 
   async createInvoice(tenantId: string, data: NewInvoice, userId?: string) {
@@ -369,14 +373,14 @@ export class InvoicesService {
     const r = await withCompanyWide(client, () => client.query(
       `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
                              due_date, place_of_supply, notes, terms_conditions, owner_id, status,
-                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18)
+                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom, bill_to_details)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18, $19)
        RETURNING id`,
       [
         tenantId, data.deal_id || null, contactId, data.invoice_type, number, financialYear, invoiceDate, dueDate, place,
         data.notes?.trim() || null, data.terms_conditions?.trim() || tenant?.invoice_terms || null, data.owner_id || userId || null,
         bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
-        JSON.stringify(customClean.custom),
+        JSON.stringify(customClean.custom), bill?.details ?? null,
       ]
     ));
     const id = r.rows[0].id as string;
@@ -454,6 +458,7 @@ export class InvoicesService {
         set('bill_to_name', bill?.name ?? null);
         set('bill_to_address', bill?.address ?? null);
         set('bill_to_gstin', bill?.gstin ?? null);
+        set('bill_to_details', bill?.details ?? null);
         set('bill_to_phone', bill?.phone ?? null);
         set('bill_to_email', bill?.email ?? null);
         if (body.place_of_supply === undefined && bill?.state) set('place_of_supply', bill.state);
@@ -681,8 +686,8 @@ export class InvoicesService {
       // A quote billed straight to a company has no contact to take the customer from, so the invoice takes what the quote shows.
       if (!quote.contact_id) {
         await client.query(
-          `UPDATE invoices SET bill_to_name = $2, bill_to_address = $3, bill_to_gstin = $4, bill_to_phone = $5, bill_to_email = $6 WHERE id = $1`,
-          [id, quote.bill_to_name, quote.bill_to_address, quote.bill_to_gstin, quote.bill_to_phone, quote.bill_to_email]
+          `UPDATE invoices SET bill_to_name = $2, bill_to_address = $3, bill_to_gstin = $4, bill_to_phone = $5, bill_to_email = $6, bill_to_details = $7 WHERE id = $1`,
+          [id, quote.bill_to_name, quote.bill_to_address, quote.bill_to_gstin, quote.bill_to_phone, quote.bill_to_email, quote.bill_to_details]
         );
       }
       await client.query(`UPDATE invoices SET source_quote_id = $1 WHERE id = $2`, [quoteId, id]);

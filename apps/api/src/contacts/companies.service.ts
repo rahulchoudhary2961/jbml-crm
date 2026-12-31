@@ -8,10 +8,11 @@ import { bulkRecords } from '../common/bulk.js';
 import { cleanPoints, type Point } from '../common/contact-points.js';
 import { canSee } from '../custom-fields/custom-fields.service.js';
 import { cleanCompanyQuery, companyOrder, companyWhere } from './contact-query.js';
+import { cleanDetails } from '../crm-lists/detail-templates.service.js';
 import { companyMatches, serviceReach } from './duplicates.js';
 
 const COLUMNS = `id, name, gstin, pan, state_code, website, industry, employee_count, phone, email, phones, emails,
-                 billing_address, shipping_address, company_type, company_size, custom, owner_id, visible_to_all, include_in_export, created_at`;
+                 billing_address, shipping_address, company_type, company_size, custom, owner_id, visible_to_all, include_in_export, detail_template_id, details, created_at`;
 const EDITABLE = ['include_in_export', 'name', 'gstin', 'pan', 'state_code', 'website', 'industry', 'employee_count', 'phone', 'email', 'phones', 'emails', 'billing_address', 'shipping_address', 'company_type', 'company_size'];
 
 type CompanyInput = Partial<{
@@ -37,6 +38,9 @@ type CompanyInput = Partial<{
   include_in_export: boolean;
   /** Custom field values by field code (ADM-13). */
   custom: Record<string, unknown>;
+  /** Which legal details this client has, and their values (CRM-08). */
+  detail_template_id: string | null;
+  details: Record<string, string> | null;
 }>;
 
 /** A company's numbers can be landlines, toll-free numbers or abroad, so any number goes; words without one are a mistake. */
@@ -144,8 +148,10 @@ export class CompaniesService {
 
   async createCompany(tenantId: string, data: CompanyInput, userId?: string) {
     await requireCan(this.db, { tenantId, userId }, 'company', 'add');
-    const { custom, ...rest } = data ?? {};
+    const { custom, detail_template_id, details, ...rest } = data ?? {};
     const fields = cleanCompany(rest, false);
+    const legal = await cleanDetails(this.db, tenantId, 'company', { detail_template_id, details });
+    if (legal) Object.assign(fields, { detail_template_id: legal.detail_template_id, details: JSON.stringify(legal.details) });
     fields.custom = JSON.stringify((await this.cf.clean({ tenantId, userId }, 'company', custom, { enforce: true })).custom);
     const keys = Object.keys(fields);
     const result = await this.db.query(
@@ -210,8 +216,14 @@ export class CompaniesService {
   }
 
   async updateCompany(tenantId: string, companyId: string, data: CompanyInput, userId?: string) {
-    const { custom, ...rest } = data ?? {};
+    const { custom, detail_template_id, details, ...rest } = data ?? {};
     const fields = cleanCompany(rest, true);
+    if (detail_template_id !== undefined || details !== undefined) {
+      const cur = (await this.db.query(`SELECT detail_template_id, details FROM companies WHERE id = $1`, [companyId], { tenantId })).rows[0];
+      if (!cur) return null;
+      const legal = (await cleanDetails(this.db, tenantId, 'company', { detail_template_id, details }, cur))!;
+      Object.assign(fields, { detail_template_id: legal.detail_template_id, details: JSON.stringify(legal.details) });
+    }
     if (custom !== undefined) {
       const cur = (await this.db.query(`SELECT custom FROM companies WHERE id = $1`, [companyId], { tenantId })).rows[0];
       if (!cur) return null;

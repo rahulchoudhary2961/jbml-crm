@@ -31,6 +31,7 @@ const PARTY = `Bill to:
 {{client_name}}
 {{client_address}}
 GSTIN: {{client_gstin}}
+{{client_details}}
 Place of supply: {{place_of_supply}}`;
 
 const FOOT = `{{notes_block}}

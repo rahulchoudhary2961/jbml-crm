@@ -57,6 +57,8 @@ Detail, sizes and the Bitrix24 sources are in [CRM-PLAN.md](CRM-PLAN.md). Update
 
 **Document check, 26 Dec 2026 (branch `feature/crm-docs-parity`):** all Bitrix24 CRM documents were compared with the CRM and the missing parts built: a form before a new quote or invoice (CRM-39), named final stages (CRM-36), deals and companies, quotes and invoices from a sheet (CRM-34), a deal from a quote (CRM-06), catalogue rights, sections, photos and own product fields (CRM-09, ADM-05, ADM-13), merging and duplicates (CRM-22), observers and record chats (CRM-25), variables, tunnels, test logs and helper rules (CRM-44), layouts for chosen people (ADM-13), sales plan periods (CRM-43) and more form options (CRM-01). See [CRM-COVERAGE.md](CRM-COVERAGE.md).
 
+**Second check, 1 Jan 2027 (same branch):** twelve more Bitrix24 CRM articles, with the result per article in [crm-modules.md](../crm-modules.md). Added last: layouts for departments (ADM-13), relative times and overdue marks that go away (CRM-21), name format on screen (CRM-28), goods or services on products and templates that print one of them (CRM-09, CRM-40), and detail templates for each kind of client (CRM-08). Still to build: several own companies with a default seller (CRM-11).
+
 | Phase | Requirement IDs | Weeks | Status |
 |---|---|---|---|
 | 0 Paperwork: PRD rows, launch scope | CRM-27 to CRM-47 | 0.5 | Done 16 Dec 2026 |

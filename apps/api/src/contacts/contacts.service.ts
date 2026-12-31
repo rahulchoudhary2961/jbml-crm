@@ -10,12 +10,13 @@ import { bulkRecords } from '../common/bulk.js';
 import { requestWho } from '../common/request-context.js';
 import { canSee, type FieldDef } from '../custom-fields/custom-fields.service.js';
 import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
+import { cleanDetails } from '../crm-lists/detail-templates.service.js';
 import { contactMatches, serviceReach } from './duplicates.js';
 
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
                  p.phone_normalized, p.title, p.department, p.billing_address, p.shipping_address, p.is_primary,
                  p.state_code, p.created_at, p.contact_type, p.salutation, p.source, p.source_description, p.visible_to_all,
-                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, c.name AS company_name, crm_person_name(p.first_name, p.last_name, p.salutation) AS display_name`;
+                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, p.detail_template_id, p.details, c.name AS company_name, crm_person_name(p.first_name, p.last_name, p.salutation) AS display_name`;
 
 type ContactInput = {
   company_id?: string | null;
@@ -41,6 +42,9 @@ type ContactInput = {
   include_in_export?: boolean;
   /** Custom field values by field code (ADM-13). */
   custom?: Record<string, unknown> | null;
+  /** Which legal details this client has, and their values (CRM-08). */
+  detail_template_id?: string | null;
+  details?: Record<string, string> | null;
 };
 
 /** One row of an import sheet (CRM-08). Only a name is needed. */
@@ -155,17 +159,18 @@ export class ContactsService {
     if (data.include_in_export !== undefined && typeof data.include_in_export !== 'boolean') throw new BadRequestException('Include in export must be yes or no');
     const customClean = await this.cf.clean({ tenantId, userId }, 'contact', data.custom ?? undefined, { enforce: true });
     await assertLinked(this.db, tenantId, 'companies', data.company_id, 'company');
+    const legal = await cleanDetails(this.db, tenantId, 'contact', data);
     // A person's state defaults to their company's (it decides CGST/SGST vs IGST on their invoices).
     const state = data.state_code
       ? cleanStateCode(data.state_code)
       : data.company_id
         ? ((await this.db.query(`SELECT state_code FROM companies WHERE id = $1`, [data.company_id], { tenantId })).rows[0]?.state_code ?? null)
-        : null;
+        : (legal?.details.gstin?.slice(0, 2) ?? null);
     const result = await this.db.query(
       `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email, phone_normalized,
                              email_lower, title, department, billing_address, shipping_address, phone, state_code, contact_type, salutation,
-                             phones, emails, source, source_description, visible_to_all, custom, include_in_export)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                             phones, emails, source, source_description, visible_to_all, custom, include_in_export, detail_template_id, details)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
        RETURNING id`,
       [
         tenantId,
@@ -190,6 +195,8 @@ export class ContactsService {
         data.visible_to_all ?? true,
         JSON.stringify(customClean.custom),
         data.include_in_export ?? true,
+        legal?.detail_template_id ?? null,
+        JSON.stringify(legal?.details ?? {}),
       ],
       { tenantId }
     );
@@ -240,7 +247,7 @@ export class ContactsService {
   }
 
   async updateContact(tenantId: string, contactId: string, data: ContactInput, userId?: string) {
-    const { phone, email, state_code, contact_type, salutation, phones, emails, source, source_description, visible_to_all, include_in_export, custom, ...rest } = data ?? {};
+    const { phone, email, state_code, contact_type, salutation, phones, emails, source, source_description, visible_to_all, include_in_export, custom, detail_template_id, details, ...rest } = data ?? {};
     const update = buildUpdate(rest, [
       'company_id', 'first_name', 'last_name', 'title', 'department', 'billing_address', 'shipping_address',
     ]);
@@ -281,6 +288,12 @@ export class ContactsService {
       if (!cur) return null;
       const r = await this.cf.clean({ tenantId, userId }, 'contact', custom, { existing: cur.custom, enforce: true });
       fields.push(`custom = $${values.push(JSON.stringify(r.custom))}`);
+    }
+    if (detail_template_id !== undefined || details !== undefined) {
+      const cur = (await this.db.query(`SELECT detail_template_id, details FROM contacts WHERE id = $1`, [contactId], { tenantId })).rows[0];
+      if (!cur) return null;
+      const legal = (await cleanDetails(this.db, tenantId, 'contact', { detail_template_id, details }, cur))!;
+      fields.push(`detail_template_id = $${values.push(legal.detail_template_id)}`, `details = $${values.push(JSON.stringify(legal.details))}`);
     }
     if (contact_type !== undefined) fields.push(`contact_type = $${values.push(listValue(contact_type, 'Contact type'))}`);
     if (salutation !== undefined) fields.push(`salutation = $${values.push(listValue(salutation, 'Salutation'))}`);

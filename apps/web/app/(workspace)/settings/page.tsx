@@ -15,6 +15,7 @@ const sections = [
   { href: '/settings/custom-fields', title: 'Custom fields', text: 'Add your own fields to leads, deals, contacts, companies, quotes, invoices and tasks. Make them required or private.' },
   { href: '/settings/form-layouts', title: 'Form layouts', text: 'Arrange the fields of each form into sections, hide what you do not need, and set the order. Per pipeline for deals.' },
   { href: '/settings/lists', title: 'Dropdown lists', text: 'Lead sources, contact and company types, industries, deal types and salutations. Rename a value and every record follows.' },
+  { href: '/settings/detail-templates', title: 'Detail templates', text: 'Which legal details each kind of client has: an individual’s PAN, a proprietor’s trade name, a company’s CIN.' },
   { href: '/settings/forms', title: 'Web forms', text: 'Forms for your website that make leads, deals or quotes. Choose the fields, consent, duplicates, owners and look.' },
   { href: '/settings/crm', title: 'CRM settings', text: 'Repeat sales: what happens when a client you already know sends a new enquiry.' },
   { href: '/settings/exceptions', title: 'Exceptions', text: 'Phone numbers and emails that never create a lead or deal on their own from an incoming email or call.' },

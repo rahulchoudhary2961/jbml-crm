@@ -15,7 +15,8 @@ export type DocData = {
   dueDate: string | null;
   seller: DocParty & { pan: string | null; stateName: string | null };
   printCompany: boolean;
-  billTo: DocParty;
+  /** The client, with their other legal details (CIN, Udyam number…) as lines of text. */
+  billTo: DocParty & { details?: string | null };
   placeOfSupply: string | null;
   lines: DocLine[];
   /** The record's own stored totals, never recomputed. */
@@ -74,6 +75,7 @@ export function documentValues(d: DocData, flags: { stamp: boolean; signature: b
     client_company: S(d.billTo.name),
     client_address: S(d.billTo.address),
     client_gstin: S(d.billTo.gstin),
+    client_details: S(d.billTo.details),
     client_email: S(d.billTo.email),
     client_phone: S(d.billTo.phone),
     place_of_supply: S(d.placeOfSupply),
@@ -124,6 +126,7 @@ export const FIELD_LIST: { key: string; label: string; group: string }[] = [
   { key: 'client_name', label: 'Client name', group: 'Client' },
   { key: 'client_address', label: 'Client address', group: 'Client' },
   { key: 'client_gstin', label: 'Client GSTIN', group: 'Client' },
+  { key: 'client_details', label: 'Client details (CIN, PAN, Udyam number…)', group: 'Client' },
   { key: 'client_email', label: 'Client email', group: 'Client' },
   { key: 'client_phone', label: 'Client phone', group: 'Client' },
   { key: 'place_of_supply', label: 'Place of supply', group: 'Client' },

@@ -66,8 +66,11 @@ export class MergeService {
       const companies = kind === 'company' ? new Map<string, string>() : await list(`SELECT id, name FROM companies WHERE id = ANY($1::uuid[])`, 'company_id');
       const contacts = kind === 'deal' ? await list(`SELECT id, trim(first_name || COALESCE(' ' || last_name, '')) AS name FROM contacts WHERE id = ANY($1::uuid[])`, 'contact_id') : new Map<string, string>();
       const decimals = new Map<string, number>((await client.query(`SELECT code, decimals FROM crm_currencies`)).rows.map((r) => [r.code as string, Number(r.decimals)]));
+      const legal = kind === 'deal' ? new Map<string, string>() : await list(`SELECT id, crm_details_text(detail_template_id, details, true) AS name FROM ${TABLES[kind]} WHERE id = ANY($1::uuid[])`, 'id');
+      const templates = kind === 'deal' ? new Map<string, string>() : await list(`SELECT id, name FROM detail_templates WHERE id = ANY($1::uuid[])`, 'detail_template_id');
       const text = (key: string, r: Row): string => {
         if (key === 'name') return nameOf(kind, r);
+        if (key === 'details') return [templates.get(r.detail_template_id as string), legal.get(r.id as string)?.replaceAll('\n', ', ')].filter(Boolean).join(' · ');
         if (key === 'owner_id') return owners.get(r.owner_id as string) ?? 'Somebody who left';
         if (key === 'company_id') return companies.get(r.company_id as string) ?? 'A company you cannot see';
         if (key === 'contact_id') return contacts.get(r.contact_id as string) ?? 'A contact you cannot see';

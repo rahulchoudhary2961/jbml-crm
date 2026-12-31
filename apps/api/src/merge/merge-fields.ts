@@ -23,6 +23,7 @@ export const MERGE_FIELDS: Record<MergeKind, MergeField[]> = {
     { key: 'state_code', label: 'State', columns: ['state_code'] },
     { key: 'billing_address', label: 'Billing address', columns: ['billing_address'] },
     { key: 'shipping_address', label: 'Shipping address', columns: ['shipping_address'] },
+    { key: 'details', label: 'Client details', columns: ['details', 'detail_template_id'] },
   ],
   company: [
     { key: 'name', label: 'Name', columns: ['name'] },
@@ -49,10 +50,11 @@ export const MERGE_FIELDS: Record<MergeKind, MergeField[]> = {
     { key: 'source', label: 'Source', columns: ['source'] },
     { key: 'deal_type', label: 'Type', columns: ['deal_type'] },
     { key: 'description', label: 'Description', columns: ['description'] },
+    { key: 'details', label: 'Client details', columns: ['details', 'detail_template_id'] },
   ],
 };
 
-const blank = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
+const blank = (v: unknown) => v === null || v === undefined || v === '' || (typeof v === 'object' && !(v instanceof Date) && Object.keys(v).length === 0);
 /** Whether two records both have phones, or both emails, and not the same ones: then they are not exactly the same person. */
 export function pointsDiffer(rows: Row[]): boolean {
   return ([['phones', 'phone'], ['emails', 'email']] as const).some(([k, point]) => {

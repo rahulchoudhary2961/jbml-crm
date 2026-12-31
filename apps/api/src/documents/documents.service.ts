@@ -162,16 +162,17 @@ export class DocumentsService {
       if (!d) throw new NotFoundException('Deal not found');
       record = d;
       const contact = d.contact_id
-        ? (await client.query(`SELECT first_name, last_name, email, phone_normalized, billing_address, state_code, company_id FROM contacts WHERE id = $1`, [d.contact_id])).rows[0]
+        ? (await client.query(`SELECT first_name, last_name, email, phone_normalized, billing_address, state_code, company_id, details->>'gstin' AS gstin, crm_details_text(detail_template_id, details, false) AS details FROM contacts WHERE id = $1`, [d.contact_id])).rows[0]
         : null;
       const companyId = d.company_id ?? contact?.company_id ?? null;
-      const company = companyId ? (await client.query(`SELECT name, gstin, billing_address, state_code FROM companies WHERE id = $1`, [companyId])).rows[0] : null;
+      const company = companyId ? (await client.query(`SELECT name, gstin, billing_address, state_code, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId])).rows[0] : null;
       const personName = contact ? [contact.first_name, contact.last_name].filter(Boolean).join(' ') : null;
-      const state = company?.state_code ?? contact?.state_code ?? null;
+      const state = company?.state_code ?? (company ? null : contact?.gstin?.slice(0, 2)) ?? contact?.state_code ?? null;
       billTo = {
         name: company ? (personName ? `${company.name} (${personName})` : company.name) : personName,
         address: contact?.billing_address ?? company?.billing_address ?? null,
-        gstin: company?.gstin ?? null,
+        gstin: (company ? company.gstin : contact?.gstin) ?? null,
+        details: (company ? company.details : contact?.details) ?? null,
         phone: contact?.phone_normalized ?? null,
         email: contact?.email ?? null,
         state,
@@ -187,7 +188,7 @@ export class DocumentsService {
       const i = (await client.query(`SELECT * FROM invoices WHERE id = $1 AND invoice_type = $2`, [id, kind])).rows[0];
       if (!i) throw new NotFoundException(`${kind === 'quote' ? 'Quote' : 'Invoice'} not found`);
       record = i;
-      billTo = { name: i.bill_to_name, address: i.bill_to_address, gstin: i.bill_to_gstin, phone: i.bill_to_phone, email: i.bill_to_email, state: i.place_of_supply };
+      billTo = { name: i.bill_to_name, address: i.bill_to_address, gstin: i.bill_to_gstin, details: i.bill_to_details, phone: i.bill_to_phone, email: i.bill_to_email, state: i.place_of_supply };
       place = i.place_of_supply ? GST_STATES[i.place_of_supply] ?? null : null;
       const items = (await client.query(`SELECT description, quantity, unit_price_in_paise, gst_rate, line_total_in_paise, hsn_sac_code, unit FROM invoice_line_items WHERE invoice_id = $1 AND ($2 = 'all' OR crm_line_kind(product_id, hsn_sac_code) = $2) ORDER BY position, created_at`, [id, only])).rows;
       lines = items.map((l) => ({ description: l.description, hsn: l.hsn_sac_code, quantity: Number(l.quantity), unit: l.unit, rate: Number(l.unit_price_in_paise), gstRate: Number(l.gst_rate), amount: Number(l.line_total_in_paise) }));
