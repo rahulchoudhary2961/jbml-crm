@@ -78,6 +78,34 @@ describe('departments from a sheet, and moving them (ADM-07)', () => {
     await expect(run(Array.from({ length: 501 }, (_, i) => ({ name: `D${i}` })))).rejects.toThrow(/at most 500/);
   });
 
+  it('lets a role with the right change departments, and nothing more, until it is taken away', async () => {
+    const write = (sql: string, params: unknown[] = []) => k.db.query(sql, params, k.as('carol'));
+    await run([{ name: 'Sales' }]);
+    const sales = await named('Sales');
+    // The database refuses on its own, whatever the service checks.
+    await expect(write(`INSERT INTO departments (tenant_id, name) VALUES ($1, 'Sneaky')`, [k.tenant])).rejects.toThrow(/row-level security/);
+    expect((await write(`UPDATE departments SET name = 'Sneaky'`)).rowCount).toBe(0);
+    expect((await write('DELETE FROM departments')).rowCount).toBe(0);
+
+    const take = await k.role({ departments_edit: true }, 'carol');
+    try {
+      expect(await run([{ name: 'North', under: 'Sales', people: 'Dev Test' }], 'carol')).toMatchObject({ created: 1, errors: [] });
+      const made = (await k.departments.save(k.as('carol'), null, { name: 'South' })).departments.find((d: any) => d.name === 'South');
+      await k.departments.save(k.as('carol'), made.id, { parent_id: sales.id, member_ids: [k.id.hina] });
+      await k.departments.remove(k.as('carol'), made.id);
+      expect(await named('South')).toBeUndefined();
+      await expect(k.departments.saveSettings(k.as('carol'), { escalate_after_hours: 2 })).rejects.toMatchObject({ status: 403 });
+      const theirs = (await k.admin.query(`INSERT INTO departments (tenant_id, name) VALUES ($1, 'Theirs') RETURNING id`, [k.other])).rows[0].id as string;
+      await expect(k.departments.save(k.as('carol'), theirs, { name: 'Mine' })).rejects.toMatchObject({ status: 404 });
+      await expect(k.departments.remove(k.as('carol'), theirs)).rejects.toMatchObject({ status: 404 });
+    } finally {
+      await take();
+    }
+    await expect(k.departments.save(k.as('carol'), sales.id, { name: 'Again' })).rejects.toMatchObject({ status: 403 });
+    await expect(k.departments.remove(k.as('carol'), sales.id)).rejects.toMatchObject({ status: 403 });
+    await expect(run([{ name: 'Again' }], 'carol')).rejects.toMatchObject({ status: 403 });
+  });
+
   it('a move by the parent alone keeps the head and people, and escalation follows the tree that was imported', async () => {
     await run([{ name: 'All', head: 'Omar Test' }, { name: 'Field', head: 'Dev Test', people: 'Dev Test' }]);
     const [all, field] = [await named('All'), await named('Field')];

@@ -3,7 +3,7 @@ import { requireAdmin } from '../common/admin.js';
 import { DatabaseService } from '../database/database.service.js';
 import { PeopleService } from './people.service.js';
 import { cleanId, cleanIds, cleanInt, cleanText } from './task-fields.js';
-import type { Ctx, Q } from './task-access.js';
+import { requireTaskRight, type Ctx, type Q } from './task-access.js';
 
 export const MAX_DEPARTMENT_ROWS = 500;
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -25,8 +25,8 @@ export class DepartmentsService {
   }
 
   async save(ctx: Ctx, id: string | null, body: { name?: unknown; parent_id?: unknown; head_id?: unknown; member_ids?: unknown }) {
-    await requireAdmin(this.db, ctx, 'change departments');
     return this.db.transaction(async (client) => {
+      await requireTaskRight(client, 'departments_edit', 'change departments');
       const cur = id ? (await client.query(`SELECT * FROM departments WHERE id = $1 FOR UPDATE`, [cleanId(id, 'Department')])).rows[0] : null;
       if (id && !cur) throw new NotFoundException('Department not found');
       const name = body?.name !== undefined || !cur ? cleanText(body?.name, 'The name', 100) : cur.name;
@@ -63,11 +63,11 @@ export class DepartmentsService {
    * and nobody is taken out. All of the sheet goes in or none of it: half a tree would leave departments in the wrong place.
    */
   async importRows(ctx: Ctx, body: { rows?: unknown }) {
-    await requireAdmin(this.db, ctx, 'change departments');
     const rows = body?.rows;
     if (!Array.isArray(rows) || !rows.length) throw new BadRequestException('There are no rows to import');
     if (rows.length > MAX_DEPARTMENT_ROWS) throw new BadRequestException(`Import at most ${MAX_DEPARTMENT_ROWS} rows at a time`);
     return this.db.transaction(async (client) => {
+      await requireTaskRight(client, 'departments_edit', 'change departments');
       await client.query(`SELECT id FROM departments FOR UPDATE`);
       const before = (await this.read(client)).departments as { id: string; name: string; parent_id: string | null; head_id: string | null; member_ids: string[] }[];
       const existing = new Map(before.map((d) => [key(d.name), d]));
@@ -157,8 +157,8 @@ export class DepartmentsService {
 
   /** The departments under it move up to its parent; its people are left without one. */
   async remove(ctx: Ctx, id: string) {
-    await requireAdmin(this.db, ctx, 'change departments');
     return this.db.transaction(async (client) => {
+      await requireTaskRight(client, 'departments_edit', 'change departments');
       const cur = (await client.query(`SELECT parent_id FROM departments WHERE id = $1 FOR UPDATE`, [cleanId(id, 'Department')])).rows[0];
       if (!cur) throw new NotFoundException('Department not found');
       await client.query(`UPDATE departments SET parent_id = $2 WHERE parent_id = $1`, [id, cur.parent_id]);

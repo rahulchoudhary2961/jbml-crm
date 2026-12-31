@@ -51,6 +51,6 @@ Second pass on 26 Dec 2026: a repeating deal and the "Copy deal" rule with produ
 
 ## 7. Departments (31 Dec 2026)
 
-- The setting for who may edit departments (ADM-07, P0) is not built: only owners and admins can.
+- Who may edit departments is a role switch (ADM-07), off by default. Apply migration 144 to any other database, including the `deploy/` stack, with the new build.
 - The chart view in the design (screen 18) is not built; the screen shows a list.
 - PDFs that keep the design of an uploaded Word template: they use the standard layout.

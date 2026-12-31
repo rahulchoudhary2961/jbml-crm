@@ -44,6 +44,7 @@ export const TASK_SWITCHES = {
   tasks_import: { label: 'Import tasks', default: true },
   task_templates: { label: "Change other people's task templates", default: false },
   task_flows: { label: 'Create and change flows', default: false },
+  departments_edit: { label: "Change departments, their heads and people (a head can change their people's tasks)", default: false },
 } as const;
 export type TaskSwitch = keyof typeof TASK_SWITCHES;
 
