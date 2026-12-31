@@ -400,4 +400,33 @@ describe('Web forms: client, items, personal links, rules and look', () => {
       await expect(forms.create({ tenantId: tenant, userId: raj }, { name: 'x', template: 'contact' })).rejects.toThrow(/permission/);
     });
   });
+
+  describe('the list of forms', () => {
+    const list = async (id: string) => ((await forms.list(A())).forms as any[]).find((f) => f.id === id);
+    it('counts viewers and submissions for 14 days, compares with the 14 before, and can start again', async () => {
+      const { key, id } = await mk('client', [f('contact.name', 'Name', { required: true }), f('contact.phones', 'Phone')]);
+      expect(await list(id)).toMatchObject({ views_14: 0, sent_14: 0, conversion: null, trend: 'collecting' });
+      for (let i = 0; i < 4; i++) await pub.info(key, undefined, ip());
+      const made = await send(key, { 'contact.name': 'Meera Iyer', 'contact.phones': phone() });
+      expect(await list(id)).toMatchObject({ views_14: 4, sent_14: 1, conversion: 25, submissions: 1 });
+      await admin.query(`UPDATE lead_forms SET created_at = now() - interval '60 days' WHERE id = $1`, [id]);
+      await admin.query(`INSERT INTO form_days (tenant_id, form_id, day, views, submissions) VALUES ($1, $2, current_date - 20, 10, 3), ($1, $2, current_date - 40, 9, 9)`, [tenant, id]);
+      expect(await list(id)).toMatchObject({ sent_14: 1, sent_before: 3, trend: 'down' });
+      await expect(forms.resetCounters({ tenantId: tenant, userId: raj }, id)).rejects.toThrow(/permission/);
+      await forms.resetCounters(A(), id);
+      expect(await list(id)).toMatchObject({ views_14: 0, sent_14: 0, sent_before: 0, submissions: 0 });
+      expect((await rows(`SELECT 1 FROM form_submissions WHERE record_id = $1`, [made.record_id])).length).toBe(1);
+    });
+
+    it('opens, closes and deletes several at once, noting who did it, and never another company’s', async () => {
+      const a = await mk('client', [f('contact.name', 'Name', { required: true })]);
+      const b = await mk('client', [f('contact.name', 'Name', { required: true })]);
+      expect(await forms.bulk(A(), { ids: [a.id, b.id], action: 'close' })).toEqual({ changed: 2 });
+      expect(await list(a.id)).toMatchObject({ is_active: false, active_changed_by_name: expect.stringContaining('ann.') });
+      expect(await forms.bulk({ tenantId: other, userId: zed }, { ids: [a.id], action: 'delete' })).toEqual({ changed: 0 });
+      await expect(forms.bulk({ tenantId: tenant, userId: raj }, { ids: [a.id], action: 'open' })).rejects.toThrow(/permission/);
+      await expect(forms.bulk(A(), { ids: [a.id], action: 'burn' })).rejects.toThrow(/open, close or delete/);
+      expect(await forms.bulk(A(), { ids: [a.id, b.id], action: 'delete' })).toEqual({ changed: 2 });
+    });
+  });
 });

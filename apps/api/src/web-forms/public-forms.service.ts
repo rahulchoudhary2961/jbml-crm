@@ -111,6 +111,7 @@ export class PublicFormsService {
       if (!form.legacy) personal = await this.links.find(tenantId, form.id, token);
     }
     const names: Record<string, string> = personal?.names ?? {};
+    await this.count(tenantId, form.id, 'views');
     return {
       company,
       form_name: form.name,
@@ -155,11 +156,22 @@ export class PublicFormsService {
       if (!(await this.captcha.verify(String(body?.captcha ?? ''), ip))) throw new BadRequestException('Please tick “I am not a robot” and try again.');
     }
     try {
-      if (form.legacy) return await this.legacy(tenantId, form, body, ip);
-      return await this.run(tenantId, form, body);
+      const done = form.legacy ? await this.legacy(tenantId, form, body, ip) : await this.run(tenantId, form, body);
+      await this.count(tenantId, form.id, 'submissions');
+      return done;
     } catch (err) {
       throw pgToHttp(err);
     }
+  }
+
+  /** One more viewer or submission today, for the list of forms. A number that cannot be written never stops a visitor. */
+  private async count(tenantId: string, formId: string, what: 'views' | 'submissions') {
+    await this.db
+      .query(
+        `INSERT INTO form_days (tenant_id, form_id, day, ${what}) VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Kolkata')::date, 1)
+         ON CONFLICT (form_id, day) DO UPDATE SET ${what} = form_days.${what} + 1`,
+        [tenantId, formId], Q(tenantId))
+      .catch((err) => console.error('Web form count failed:', err instanceof Error ? err.message : err));
   }
 
   // ---- Old forms: the four classic fields, through the original handler and public_form_submit exactly as before ----

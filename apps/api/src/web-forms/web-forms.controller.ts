@@ -34,6 +34,14 @@ export class WebFormsController {
   link(@NestRequest() req: any, @Body() body: any) {
     return this.links.create(ctx(req), body);
   }
+  @Post('bulk')
+  bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.forms.bulk(ctx(req), body ?? {});
+  }
+  @Post(':id/reset-counters')
+  reset(@NestRequest() req: any, @Param('id') id: string) {
+    return this.forms.resetCounters(ctx(req), id);
+  }
   @Put('away/:userId')
   away(@NestRequest() req: any, @Param('userId') userId: string, @Body() body: { until?: unknown }) {
     return this.forms.setAway(ctx(req), userId, body?.until);

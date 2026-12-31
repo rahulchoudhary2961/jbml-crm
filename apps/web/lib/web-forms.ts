@@ -32,6 +32,14 @@ export type WebForm = FormLook & {
   thank_you: string | null;
   is_active: boolean;
   submissions: number;
+  /** The list only: viewers and submissions of the last 14 days, the trend against the 14 before, and who last opened or closed it. */
+  views_14?: number;
+  sent_14?: number;
+  sent_before?: number;
+  conversion?: number | null;
+  trend?: 'up' | 'down' | 'same' | 'collecting';
+  active_changed_at?: string | null;
+  active_changed_by_name?: string | null;
   duplicate_mode: DuplicateMode;
   fields: FormField[];
   consent_required: boolean;

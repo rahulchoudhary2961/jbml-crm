@@ -20,6 +20,15 @@ const COLUMNS = `id, key, name, target, legacy, thank_you, is_active, submission
   hidden_names, queue, after_action, redirect_url, recaptcha_site_key, language, show_powered_by, theme, accent, intro, button_text, ${MORE}, created_at, updated_at`;
 
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** The list's two numbers: the share of viewers who sent the form in 14 days, and how those 14 days compare with the 14 before. */
+export function formStats(f: { views_14: number; sent_14: number; sent_before: number; created_at: Date | string }) {
+  const old = Date.now() - new Date(f.created_at).getTime() >= 28 * 86_400_000;
+  return {
+    conversion: f.views_14 ? Math.min(100, Math.round((f.sent_14 / f.views_14) * 100)) : null,
+    trend: !old || f.sent_14 + f.sent_before === 0 ? 'collecting' : f.sent_14 > f.sent_before ? 'up' : f.sent_14 < f.sent_before ? 'down' : 'same',
+  };
+}
 export const UTM_NAMES = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
 /** The name in the address that holds a personal link's secret (personal-links.service.ts). It is never kept as a tag. */
 export const PERSONAL_PARAM = 'personal';
@@ -109,8 +118,14 @@ export class WebFormsService {
 
   async list(ctx: Ctx) {
     await this.right(ctx);
-    const r = await this.db.query(`SELECT ${COLUMNS} FROM lead_forms ORDER BY created_at DESC`, [], ctx);
-    return { forms: r.rows, max_forms: MAX_FORMS, recaptcha_configured: this.captcha.configured() };
+    const r = await this.db.query(`SELECT ${COLUMNS}, active_changed_at,
+        (SELECT COALESCE(full_name, email) FROM tenant_members() m WHERE m.id = lead_forms.active_changed_by) AS active_changed_by_name, s.*
+      FROM lead_forms LEFT JOIN LATERAL (
+        SELECT COALESCE(sum(views) FILTER (WHERE age < 14), 0)::int AS views_14, COALESCE(sum(submissions) FILTER (WHERE age < 14), 0)::int AS sent_14,
+               COALESCE(sum(submissions) FILTER (WHERE age >= 14), 0)::int AS sent_before
+          FROM (SELECT views, submissions, (now() AT TIME ZONE 'Asia/Kolkata')::date - day AS age FROM form_days WHERE form_id = lead_forms.id) d WHERE age < 28
+      ) s ON true ORDER BY created_at DESC`, [], ctx);
+    return { forms: r.rows.map((f) => ({ ...f, ...formStats(f) })), max_forms: MAX_FORMS, recaptcha_configured: this.captcha.configured() };
   }
 
   async get(ctx: Ctx, id: string) {
@@ -180,6 +195,29 @@ export class WebFormsService {
       ctx
     );
     return r.rows[0];
+  }
+
+  /** Viewers and counts start again. What people sent, and the records it made, stay (CRM-01). */
+  async resetCounters(ctx: Ctx, id: string) {
+    await this.get(ctx, id);
+    await this.db.transaction(async (client) => {
+      await client.query(`DELETE FROM form_days WHERE form_id = $1`, [id]);
+      await client.query(`UPDATE lead_forms SET submissions = 0 WHERE id = $1`, [id]);
+    }, ctx);
+    return { reset: true };
+  }
+
+  /** Open, close or delete several forms at once. */
+  async bulk(ctx: Ctx, body: { ids?: unknown; action?: unknown }) {
+    await this.right(ctx);
+    const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === 'string' && UUID.test(x)))] : [];
+    if (!ids.length || ids.length > MAX_FORMS) throw new BadRequestException('Choose the forms');
+    const action = body?.action;
+    if (action !== 'open' && action !== 'close' && action !== 'delete') throw new BadRequestException('action must be open, close or delete');
+    const r = action === 'delete'
+      ? await this.db.query(`DELETE FROM lead_forms WHERE id = ANY($1::uuid[]) RETURNING id`, [ids], ctx)
+      : await this.db.query(`UPDATE lead_forms SET is_active = $2, active_changed_at = now(), active_changed_by = $3, updated_at = now() WHERE id = ANY($1::uuid[]) AND is_active <> $2 RETURNING id`, [ids, action === 'open', ctx.userId], ctx);
+    return { changed: r.rows.length };
   }
 
   async remove(ctx: Ctx, id: string) {
@@ -303,6 +341,10 @@ export class WebFormsService {
     if (body.page_color !== undefined) {
       if (body.page_color && !/^#[0-9A-Fa-f]{6}$/.test(body.page_color)) throw new BadRequestException('Enter the page colour as a code like #F5F5F5');
       set.page_color = body.page_color || null;
+    }
+    if (set.is_active !== undefined && set.is_active !== form.is_active) {
+      set.active_changed_at = new Date().toISOString();
+      set.active_changed_by = ctx.userId;
     }
     const keys = Object.keys(set);
     if (keys.length === 0) throw new BadRequestException('Nothing to change');
