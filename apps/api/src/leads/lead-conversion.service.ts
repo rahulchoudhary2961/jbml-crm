@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { requireRight } from '../common/access.js';
 import { closeDateRules } from '../deals/close-date.js';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
@@ -26,6 +27,8 @@ export type ConvertInput = {
   /** Make a company from the lead's company name (default true when it has one). */
   create_company?: boolean;
   create_deal?: boolean;
+  /** Close the lead's open activities instead of moving them to the new record. */
+  complete_activities?: boolean;
   deal_name?: string;
   deal_value_in_paise?: number;
   /** YYYY-MM-DD; needed when the pipeline's first stage requires it (CRM-06). */
@@ -390,6 +393,11 @@ export class LeadConversionService {
         [leadId, deal ? 'deal' : contact ? 'contact' : 'company', deal ? deal.id : contact ? contact.id : companyId]
       );
       // Open activities (CRM-31) follow it too; finished ones stay on the lead as its history.
+      if (data.complete_activities) {
+        await withCompanyWide(client, () =>
+          client.query(`UPDATE crm_activities SET completed_at = now(), completed_by = $2, updated_at = now() WHERE lead_id = $1 AND completed_at IS NULL`, [leadId, ctx.userId ?? null])
+        );
+      }
       const moveTo = deal ? (['deal_id', deal.id] as const) : contact ? (['contact_id', contact.id] as const) : companyId ? (['company_id', companyId] as const) : null;
       if (moveTo) {
         const moved = await withCompanyWide(client, () =>
@@ -470,23 +478,31 @@ export class LeadConversionService {
    * transaction, so one that cannot convert (already converted, may be a duplicate, stage needs a value) is skipped
    * and named while the rest go through.
    */
-  async convertMany(ctx: Ctx, ids: string[], options: ConvertInput = {}) {
+  async convertMany(ctx: Ctx, ids: string[], options: ConvertInput & { client?: 'contact' | 'company' | 'both' } = {}) {
     if (ids.length === 0) throw new BadRequestException('Select at least one lead');
     if (ids.length > 200) throw new BadRequestException('Convert at most 200 leads at a time');
-    const names = new Map<string, string>(
-      (await this.db.query(`SELECT id, name FROM leads WHERE id = ANY($1::uuid[])`, [ids], { tenantId: ctx.tenantId })).rows.map((r) => [r.id, r.name])
-    );
+    const client = options?.client;
+    if (client !== undefined && !['contact', 'company', 'both'].includes(client)) throw new BadRequestException('client must be contact, company or both');
+    const found = (await this.db.query(`SELECT id, name, company_name, gstin FROM leads WHERE id = ANY($1::uuid[])`, [ids], { tenantId: ctx.tenantId })).rows;
+    const names = new Map<string, string>(found.map((r) => [r.id, r.name]));
+    // A lead that names no company can only become a contact, whatever was chosen.
+    const hasCompany = new Set(found.filter((r) => r.company_name || r.gstin).map((r) => r.id));
     const choice: ConvertInput = {
       create_deal: options?.create_deal,
       create_contact: options?.create_contact,
       create_company: options?.create_company,
       pipeline_id: options?.pipeline_id,
+      complete_activities: options?.complete_activities === true,
     };
     const converted: string[] = [];
     const skipped: { id: string; name: string; reason: string }[] = [];
     for (const id of ids) {
       try {
-        await this.convertLead(ctx, id, choice);
+        const who = client === undefined ? {} : {
+          create_company: client !== 'contact',
+          create_contact: client !== 'company' || !hasCompany.has(id),
+        };
+        await this.convertLead(ctx, id, { ...choice, ...who });
         converted.push(id);
       } catch (err) {
         const reason = err instanceof ConflictException ? 'May already be in your CRM. Convert it on its own to choose.' : err instanceof Error ? err.message : 'Could not convert';
@@ -494,6 +510,21 @@ export class LeadConversionService {
       }
     }
     return { converted: converted.length, skipped };
+  }
+
+  /**
+   * Every lead still being worked on, for switching the company to work without leads (CRM-38). Counted company-wide, so the
+   * number is the true one; converting each still checks what the person may do with it.
+   */
+  async activeLeadIds(req: { tenantId: string; userId: string; role?: string }) {
+    await requireRight(this.db, req, 'crm_settings', 'change CRM settings');
+    const r = await this.db.query(
+      `SELECT l.id FROM leads l JOIN lead_stages s ON s.tenant_id = l.tenant_id AND s.code = l.status
+        WHERE l.tenant_id = $1 AND s.semantic = 'open' ORDER BY l.created_at, l.id`,
+      [req.tenantId],
+      { tenantId: req.tenantId, system: true }
+    );
+    return { ids: r.rows.map((x) => x.id as string), total: r.rows.length };
   }
 
   /** What a converted lead became, read from the links stored at conversion. */

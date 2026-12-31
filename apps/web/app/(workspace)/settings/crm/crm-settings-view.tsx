@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { ActiveLeadsChoice, ConvertResult, KEEP_LEADS, convertLeads, type ConvertChoice, type ConvertOutcome } from './convert-active-leads';
 import { Button, Skeleton } from '@/components/ui';
 import { api } from '@/lib/api';
 import { hasRight, useAccess } from '@/lib/access';
@@ -39,6 +40,11 @@ export function CrmSettingsView() {
   const [mode, setMode] = useState<CrmMode>('classic');
   const [modeSaved, setModeSaved] = useState(false);
   const [modeError, setModeError] = useState('');
+  // Leads still in progress, asked about when switching to work without leads (CRM-38).
+  const [activeLeads, setActiveLeads] = useState<string[]>([]);
+  const [choice, setChoice] = useState<ConvertChoice>(KEEP_LEADS);
+  const [done, setDone] = useState<number | null>(null);
+  const [outcome, setOutcome] = useState<ConvertOutcome | null>(null);
   const [windowSaved, setWindowSaved] = useState(false);
   const [windowError, setWindowError] = useState('');
   const [validText, setValidText] = useState('');
@@ -91,9 +97,28 @@ export function CrmSettingsView() {
       const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { crm_mode: mode } });
       setData(d);
       setCrmMode(d.crm_mode);
+      // The mode is saved first, so no new lead arrives behind the ones being converted.
+      if (d.crm_mode === 'simple' && choice.convert && activeLeads.length) {
+        setDone(0);
+        setOutcome(await convertLeads(activeLeads, choice, setDone));
+        setDone(null);
+        setActiveLeads([]);
+        setChoice(KEEP_LEADS);
+      }
       setModeSaved(true);
     } catch (err) {
       setModeError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
+  const askAboutLeads = async () => {
+    setChoice(KEEP_LEADS);
+    if (data?.crm_mode === 'simple') return;
+    try {
+      setActiveLeads((await api<{ ids: string[] }>('/leads/active-ids')).ids);
+    } catch (err) {
+      setActiveLeads([]);
+      setModeError(err instanceof Error ? err.message : 'Could not count the leads in progress');
     }
   };
 
@@ -164,14 +189,14 @@ export function CrmSettingsView() {
           <fieldset className="flex flex-col gap-2" disabled={!canEdit}>
             <legend className="sr-only">CRM mode</legend>
             <label className="flex items-start gap-2 text-base">
-              <input type="radio" name="crm-mode" className="mt-1" checked={mode === 'classic'} onChange={() => { setMode('classic'); setModeSaved(false); }} />
+              <input type="radio" name="crm-mode" className="mt-1" checked={mode === 'classic'} onChange={() => { setMode('classic'); setModeSaved(false); setOutcome(null); }} />
               <span>
                 <span className="font-medium">With leads</span> (classic)
                 <span className="block text-sm text-ink-500">An enquiry first becomes a lead. You qualify it, then convert it into a contact, a company and a deal.</span>
               </span>
             </label>
             <label className="flex items-start gap-2 text-base">
-              <input type="radio" name="crm-mode" className="mt-1" checked={mode === 'simple'} onChange={() => { setMode('simple'); setModeSaved(false); }} />
+              <input type="radio" name="crm-mode" className="mt-1" checked={mode === 'simple'} onChange={() => { setMode('simple'); setModeSaved(false); setOutcome(null); void askAboutLeads(); }} />
               <span>
                 <span className="font-medium">Without leads</span> (simple)
                 <span className="block text-sm text-ink-500">
@@ -181,6 +206,13 @@ export function CrmSettingsView() {
             </label>
           </fieldset>
           {!canEdit && <p className="text-sm text-ink-500">Only people whose role can change CRM settings can change this. Ask the owner or an admin.</p>}
+          {canEdit && mode === 'simple' && data.crm_mode !== 'simple' && activeLeads.length > 0 && <ActiveLeadsChoice count={activeLeads.length} choice={choice} onChange={setChoice} />}
+          {done !== null && (
+            <p role="status" className="text-sm text-ink-700">
+              Converting leads… {done} of {activeLeads.length}. Keep this page open.
+            </p>
+          )}
+          {outcome && <ConvertResult outcome={outcome} />}
           {modeError && (
             <p role="alert" className="text-sm text-danger-text">
               {modeError}

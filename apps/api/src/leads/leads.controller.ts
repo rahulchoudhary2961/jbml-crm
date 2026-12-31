@@ -92,6 +92,12 @@ export class LeadsController {
     return { ids, total: ids.length };
   }
 
+  /** The leads still being worked on: what switching to work without leads would convert (CRM-38). */
+  @Get('active-ids')
+  async activeIds(@NestRequest() req: any) {
+    return this.conversion.activeLeadIds(req);
+  }
+
   /** Convert many leads with the same choices; leads that cannot convert are skipped and named. */
   @Post('bulk-convert')
   async bulkConvert(@NestRequest() req: any, @Body() body: any) {
