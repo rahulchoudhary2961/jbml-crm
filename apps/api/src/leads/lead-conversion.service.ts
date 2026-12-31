@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { closeDateRules } from '../deals/close-date.js';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../collab/notifications.service.js';
@@ -291,9 +292,10 @@ export class LeadConversionService {
       if (newCompany) custom.company = await customOf('company');
       if (newContact) custom.contact = await customOf('contact');
       if (plan) custom.deal = await customOf('deal');
+      const expectedClose = closeDate ?? (plan ? (await closeDateRules(client)).planned : null);
       await this.checkRequired(client, ctx, custom, plan && {
         stage: plan.stage,
-        values: { value: plan.value, expected_close_date: closeDate, contact_id: existing || newContact || (repeat && lead.contact_id) ? 'yes' : null, owner_id: plan.owner },
+        values: { value: plan.value, expected_close_date: expectedClose, contact_id: existing || newContact || (repeat && lead.contact_id) ? 'yes' : null, owner_id: plan.owner },
       });
 
       if (newCompany) {
@@ -363,7 +365,7 @@ export class LeadConversionService {
             [
               ctx.tenantId, pipelineId, stage?.id ?? null, name.slice(0, 200),
               value, stage?.win_probability ?? 0,
-              contact?.id ?? null, companyId, owner, lead.source, leadId, closeDate, JSON.stringify(custom.deal),
+              contact?.id ?? null, companyId, owner, lead.source, leadId, expectedClose, JSON.stringify(custom.deal),
               // The deal keeps the lead's currency (CRM-42), so its amount and moved product lines mean the same.
               lead.currency ?? 'INR',
             ]

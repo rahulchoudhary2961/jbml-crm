@@ -1,4 +1,5 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
+import { closeDateRules } from './close-date.js';
 import { lineAmounts } from '../common/gst.js';
 import { lockDocument } from '../invoices/status-rules.js';
 import { focusSql } from '../common/focus.js';
@@ -690,9 +691,11 @@ export class DealsService {
         // The deal's amount is in this currency's minor units (CRM-42); INR unless another of the company's currencies is chosen. A copy
         // keeps its original's currency, also one that is switched off for new deals by now.
         const currency = source ? source.currency : data.currency ? await CurrenciesService.assertUsable(client, data.currency) : 'INR';
+        // No date given: the company's usual deal length gives one, before the stage's required fields are checked.
+        const expected = close ?? (await closeDateRules(client)).planned;
         // Custom fields: checked, and those required on every save or at this stage must be filled (ADM-13).
         const customClean = await this.cf.clean(ctx, 'deal', data.custom ?? undefined, { enforce: true, stageKey: stage.id, q: client });
-        await this.checkRequired(client, stage.id, { value, expected_close_date: close, contact_id: data.contact_id ?? null, owner_id: owner, custom: customClean.custom }, ctx);
+        await this.checkRequired(client, stage.id, { value, expected_close_date: expected, contact_id: data.contact_id ?? null, owner_id: owner, custom: customClean.custom }, ctx);
         // The person may give the deal to someone else, so the new row is written company-wide (the add right was checked above).
         const id = await withCompanyWide(client, async () => {
           // A copy says itself whether its amount was set by hand; the setting keeps the database from deciding that by the amount.
@@ -705,7 +708,7 @@ export class DealsService {
             [
               ctx.tenantId, name, data.description?.trim() || null, data.pipeline_id, stage.id, value,
               data.win_probability !== undefined ? cleanProbability(data.win_probability) : stage.win_probability ?? 0,
-              owner, close, data.contact_id || null, companyId, data.source?.trim().slice(0, 200) || null,
+              owner, expected, data.contact_id || null, companyId, data.source?.trim().slice(0, 200) || null,
               data.deal_type?.trim().slice(0, 50) || null,
               JSON.stringify(customClean.custom),
               currency,
@@ -869,6 +872,12 @@ export class DealsService {
           }
         } else if (data.lost_reason !== undefined) {
           next.lost_reason = data.lost_reason?.trim() || null;
+        }
+        // Won or lost just now: dated today if the company asks for it, unless this same save chose another date.
+        if ((next.status === 'won' || next.status === 'lost') && next.status !== cur.status &&
+            (data.expected_close_date === undefined || (next.expected_close_date ?? null) === (cur.expected_close_date ?? null))) {
+          const today = (await closeDateRules(client)).onFinish;
+          if (today) next.expected_close_date = today;
         }
 
         const merged = { ...cur, ...next };
@@ -1060,6 +1069,12 @@ export class DealsService {
         [change.map((d) => d.id), status, reason, lostStage?.id ?? null]
       );
       await logMany('status_change', change.map((d) => ({ id: d.id, old: d.status })), status, reason);
+      const today = status === 'open' ? null : (await closeDateRules(client)).onFinish;
+      const redated = today ? change.filter((d) => d.expected_close_date !== today) : [];
+      if (redated.length) {
+        await client.query(`UPDATE deals SET expected_close_date = $2 WHERE id = ANY($1::uuid[])`, [redated.map((d) => d.id), today]);
+        await logMany('close_date_change', redated.map((d) => ({ id: d.id, old: d.expected_close_date })), today);
+      }
       if (lostStage) await logMany('lost_stage', [...change, ...restaged].map((d) => ({ id: d.id, old: d.lost_stage_id })), lostStage.id, lostStage.name);
       return { updated: change.length + restaged.length, skipped };
     }, ctx);

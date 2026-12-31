@@ -54,6 +54,13 @@ export function NewDealDialog({ pipelines, first, people, quote, onClose, onCrea
   const [busy, once] = useOnce();
   const wanted = useRef(first.id);
 
+  // With a usual deal length set, a date left empty is filled by the server, so the browser must not insist on one.
+  const [cycleDays, setCycleDays] = useState<number | null>(null);
+  useEffect(() => {
+    api<{ deal_cycle_days: number | null }>('/crm-settings')
+      .then((s) => setCycleDays(s.deal_cycle_days))
+      .catch(() => {});
+  }, []);
   const currencies = useCurrencies();
   const currency = currencyOf(currencies, f.currency);
   // A choice only when the company has more than rupees (CRM-42).
@@ -195,7 +202,7 @@ export function NewDealDialog({ pipelines, first, people, quote, onClose, onCrea
             },
             win_probability: { node: <Labeled label="Win probability (%)"><input type="number" min={0} max={100} className={fieldClass} value={f.win_probability} onChange={set('win_probability')} placeholder={`${stage?.win_probability ?? 0}, from the stage`} /></Labeled> },
             start_date: { node: <Labeled label="Start date"><input type="date" className={fieldClass} value={f.start_date} onChange={set('start_date')} /></Labeled> },
-            expected_close_date: { node: <Labeled label={star('expected_close_date', 'Expected close date')}><input type="date" required={required.has('expected_close_date')} className={fieldClass} value={f.expected_close_date} onChange={set('expected_close_date')} /></Labeled> },
+            expected_close_date: { node: <Labeled label={cycleDays ? 'Expected close date' : star('expected_close_date', 'Expected close date')}><input type="date" required={!cycleDays && required.has('expected_close_date')} className={fieldClass} value={f.expected_close_date} onChange={set('expected_close_date')} />{cycleDays ? <span className="text-sm text-ink-500">Left empty, it is {cycleDays} {cycleDays === 1 ? 'day' : 'days'} from today.</span> : null}</Labeled> },
             // The two pickers are not inside a label: a click in a label is passed on to its first button, which removes the choice.
             contact_id: {
               node: (

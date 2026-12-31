@@ -5,8 +5,8 @@ import { REPEAT_SCENARIOS } from '../leads/repeat-scenario.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The company's CRM settings. Everyone reads them; people with the "CRM settings" right change them. */
-export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false };
-const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates';
+export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false, deal_cycle_days: null as number | null, close_date_on_finish: false };
+const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates, deal_cycle_days, close_date_on_finish';
 
 @Controller('crm-settings')
 @UseGuards(AuthGuard)
@@ -39,7 +39,15 @@ export class CrmSettingsController {
     // auto_merge_duplicates (CRM-22): the search for duplicates merges contacts and companies that are the same in everything.
     const auto = body?.auto_merge_duplicates;
     if (auto !== undefined && typeof auto !== 'boolean') throw new BadRequestException('auto_merge_duplicates must be true or false');
-    if (repeat === undefined && scenario === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined && auto === undefined) throw new BadRequestException('Nothing to change');
+    // deal_cycle_days: a new deal without an expected close date gets today plus this many days. Null means none.
+    const cycle = body?.deal_cycle_days;
+    // close_date_on_finish: winning or losing a deal sets its close date to that day.
+    const finish = body?.close_date_on_finish;
+    if (finish !== undefined && typeof finish !== 'boolean') throw new BadRequestException('close_date_on_finish must be true or false');
+    if (cycle !== undefined && cycle !== null && (!Number.isInteger(cycle) || cycle < 1 || cycle > 730)) {
+      throw new BadRequestException('deal_cycle_days must be a whole number of days from 1 to 730, or null for no date');
+    }
+    if (cycle === undefined && finish === undefined && repeat === undefined && scenario === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined && auto === undefined) throw new BadRequestException('Nothing to change');
     if (valid !== undefined && valid !== null && (!Number.isInteger(valid) || valid < 1 || valid > 365)) {
       throw new BadRequestException('quote_valid_days must be a whole number of days from 1 to 365, or null for no date');
     }
@@ -49,15 +57,16 @@ export class CrmSettingsController {
       throw new BadRequestException('planned_window_minutes must be a whole number of minutes from 1 to 1440');
     }
     const r = await this.db.query(
-      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, repeat_scenario, auto_merge_duplicates)
-       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int, COALESCE($8, 'open'), COALESCE($9, false))
+      `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, repeat_scenario, auto_merge_duplicates, deal_cycle_days, close_date_on_finish)
+       VALUES ($1, COALESCE($2, true), COALESCE($3, 15), COALESCE($4, 'classic'), COALESCE($5, true), $6::int, COALESCE($8, 'open'), COALESCE($9, false), $10::int, COALESCE($12, false))
        ON CONFLICT (tenant_id) DO UPDATE SET repeat_sales = COALESCE($2, crm_settings.repeat_sales), repeat_scenario = COALESCE($8, crm_settings.repeat_scenario),
          planned_window_minutes = COALESCE($3, crm_settings.planned_window_minutes), crm_mode = COALESCE($4, crm_settings.crm_mode),
          allow_free_product_lines = COALESCE($5, crm_settings.allow_free_product_lines),
-         quote_valid_days = CASE WHEN $7::boolean THEN $6::int ELSE crm_settings.quote_valid_days END, auto_merge_duplicates = COALESCE($9, crm_settings.auto_merge_duplicates), updated_at = now()
+         quote_valid_days = CASE WHEN $7::boolean THEN $6::int ELSE crm_settings.quote_valid_days END, auto_merge_duplicates = COALESCE($9, crm_settings.auto_merge_duplicates),
+         deal_cycle_days = CASE WHEN $11::boolean THEN $10::int ELSE crm_settings.deal_cycle_days END, close_date_on_finish = COALESCE($12, crm_settings.close_date_on_finish), updated_at = now()
        RETURNING ${COLUMNS}`,
       // The value after the validity says whether the validity was sent at all: sent as null, it is cleared.
-      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined, scenario ?? null, auto ?? null],
+      [req.tenantId, repeat ?? null, window ?? null, mode ?? null, free ?? null, valid ?? null, valid !== undefined, scenario ?? null, auto ?? null, cycle ?? null, cycle !== undefined, finish ?? null],
       { tenantId: req.tenantId, userId: req.userId }
     );
     return { ...CRM_SETTING_DEFAULTS, ...r.rows[0] };

@@ -155,6 +155,15 @@ export class PublicFormsController {
       }
       // Without leads (CRM-38) the enquiry is a deal with a contact: it gets an owner from the rules, as a lead would.
       if (kind === 'deal' || kind === 'repeat_deal') {
+        // The database function made this deal: it gets the company's usual close date like any other new one.
+        await this.db
+          .query(
+            `UPDATE deals d SET expected_close_date = (now() AT TIME ZONE 'Asia/Kolkata')::date + s.deal_cycle_days
+               FROM crm_settings s WHERE d.id = $1 AND s.tenant_id = d.tenant_id AND s.deal_cycle_days IS NOT NULL AND d.expected_close_date IS NULL`,
+            [dealId],
+            { tenantId, system: true }
+          )
+          .catch((err) => this.log.error(`Could not date the new deal: ${err instanceof Error ? err.message : err}`));
         await this.rules.assignDeal(tenantId, dealId, 'Web form').catch((err) => this.log.error(`Could not assign the new deal: ${err instanceof Error ? err.message : err}`));
         return { received: true };
       }

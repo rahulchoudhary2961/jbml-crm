@@ -20,6 +20,8 @@ interface CrmSettings {
   crm_mode: CrmMode;
   /** CRM-39: how many days a new quote is valid; null gives it no date. */
   quote_valid_days: number | null;
+  deal_cycle_days: number | null;
+  close_date_on_finish: boolean;
 }
 
 /**
@@ -42,6 +44,10 @@ export function CrmSettingsView() {
   const [validText, setValidText] = useState('');
   const [validSaved, setValidSaved] = useState(false);
   const [validError, setValidError] = useState('');
+  const [cycleText, setCycleText] = useState('');
+  const [finish, setFinish] = useState(false);
+  const [cycleSaved, setCycleSaved] = useState(false);
+  const [cycleError, setCycleError] = useState('');
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [busy, once] = useOnce();
@@ -55,6 +61,8 @@ export function CrmSettingsView() {
         setWindowText(String(d.planned_window_minutes));
         setValidText(d.quote_valid_days ? String(d.quote_valid_days) : '');
         setMode(d.crm_mode === 'simple' ? 'simple' : 'classic');
+        setCycleText(d.deal_cycle_days ? String(d.deal_cycle_days) : '');
+        setFinish(Boolean(d.close_date_on_finish));
         setError(null);
       })
       .catch(setError);
@@ -116,6 +124,22 @@ export function CrmSettingsView() {
       setValidSaved(true);
     } catch (err) {
       setValidError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
+  const saveCycle = async () => {
+    setCycleError('');
+    setCycleSaved(false);
+    const days = cycleText === '' ? null : Number(cycleText);
+    if (days !== null && (!Number.isInteger(days) || days < 1 || days > 730)) return setCycleError('Enter a whole number of days from 1 to 730, or leave it empty.');
+    try {
+      const d = await api<CrmSettings>('/crm-settings', { method: 'PUT', body: { deal_cycle_days: days, close_date_on_finish: finish } });
+      setData(d);
+      setCycleText(d.deal_cycle_days ? String(d.deal_cycle_days) : '');
+      setFinish(d.close_date_on_finish);
+      setCycleSaved(true);
+    } catch (err) {
+      setCycleError(err instanceof Error ? err.message : 'Could not save');
     }
   };
 
@@ -285,6 +309,61 @@ export function CrmSettingsView() {
           {canEdit && (
             <div>
               <Button variant="primary" disabled={busy || Number(windowText) === data.planned_window_minutes} onClick={() => void once(saveWindow)}>
+                {busy ? 'Saving…' : 'Save'}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+      {data && !error && (
+        <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="cycle-title">
+          <h2 id="cycle-title" className="text-lg font-semibold">
+            Deal close dates
+          </h2>
+          <p className="text-base text-ink-500">
+            A new deal with no expected close date gets one this many days from today. Leave it empty for no date.
+          </p>
+          <label className="flex max-w-xs flex-col gap-1">
+            <span className="text-sm font-medium text-ink-700">A deal usually closes in (days)</span>
+            <input
+              inputMode="numeric"
+              className="h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle"
+              placeholder="No date"
+              value={cycleText}
+              disabled={!canEdit}
+              onChange={(e) => {
+                setCycleText(e.target.value.replace(/[^0-9]/g, ''));
+                setCycleSaved(false);
+              }}
+            />
+          </label>
+          <label className="flex items-start gap-2 text-base">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={finish}
+              disabled={!canEdit}
+              onChange={(e) => {
+                setFinish(e.target.checked);
+                setCycleSaved(false);
+              }}
+            />
+            When a deal is won or lost, set its close date to that day
+          </label>
+          {!canEdit && <p className="text-sm text-ink-500">Only people whose role can change CRM settings can change this. Ask the owner or an admin.</p>}
+          {cycleError && (
+            <p role="alert" className="text-sm text-danger-text">
+              {cycleError}
+            </p>
+          )}
+          {cycleSaved && (
+            <p role="status" className="text-sm text-success-strong">
+              Saved. Deals you already have keep their date.
+            </p>
+          )}
+          {canEdit && (
+            <div>
+              <Button variant="primary" disabled={busy || (cycleText === (data.deal_cycle_days ? String(data.deal_cycle_days) : '') && finish === data.close_date_on_finish)} onClick={() => void once(saveCycle)}>
                 {busy ? 'Saving…' : 'Save'}
               </Button>
             </div>
