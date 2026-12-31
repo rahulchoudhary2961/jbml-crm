@@ -173,13 +173,13 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
   const seq = useRef(0);
 
   useEffect(() => {
-    api<{ templates: DocTemplateSummary[] }>(`/documents/templates?record_type=${type}`)
+    api<{ templates: DocTemplateSummary[] }>(`/documents/templates?record_type=${type}&record_id=${id}`)
       .then((d) => {
         setTemplates(d.templates);
         if (d.templates[0]) setKey(d.templates[0].key);
       })
       .catch(setError);
-  }, [type]);
+  }, [type, id]);
 
   // Fill the chosen template from the record.
   useEffect(() => {

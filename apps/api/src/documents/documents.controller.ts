@@ -16,8 +16,8 @@ export class DocumentsController {
   constructor(private docs: DocumentsService, private settings: DocumentSettingsService) {}
 
   @Get('templates')
-  templates(@NestRequest() req: any, @Query('record_type') type?: string) {
-    return this.docs.templates(ctx(req), type);
+  templates(@NestRequest() req: any, @Query('record_type') type?: string, @Query('record_id') id?: string) {
+    return this.docs.templates(ctx(req), type, id);
   }
 
   /** Fills a template from a record. With `content`, only draws the person's edited text again. */

@@ -165,6 +165,26 @@ describe('Documents from templates', () => {
     expect(p.html).not.toContain('CGST');
   });
 
+  it('offers templates in their order, not those switched off, and on a deal only those of its pipeline', async () => {
+    const service = (await admin.query(`INSERT INTO pipelines (tenant_id, name, is_default) VALUES ($1, 'Service', false) RETURNING id`, [tenant])).rows[0].id as string;
+    const deal = (await admin.query(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id) VALUES ($1, 'For templates', $2, $3, $4) RETURNING id`, [tenant, pipeline, stageId, ann])).rows[0].id as string;
+    const make = async (name: string, extra: Record<string, unknown>) => (await make_tpl({ name, record_type: 'deal', bank_mode: 'none', ...extra })).id;
+    const last = await make('Zz last', { sort: 900 });
+    const first = await make('Zz first', { sort: 1, pipeline_ids: [pipeline] });
+    const off = await make('Zz off', { is_active: false });
+    const elsewhere = await make('Zz service', { pipeline_ids: [service] });
+    const offered = (await as(ann, () => docs.templates(ctx(ann), 'deal', deal))).templates.filter((t) => !t.builtin).map((t) => t.key);
+    expect(offered).toEqual([first, last]);
+    await expect(preview(ann, 'deal', deal, off)).rejects.toThrow(/switched off/);
+    await expect(preview(ann, 'deal', deal, elsewhere)).rejects.toThrow(/pipeline/);
+    await expect(as(ann, () => docs.save(ctx(ann), { record_type: 'deal', record_id: deal, template_key: elsewhere }))).rejects.toThrow(/pipeline/);
+    await expect(make('Zz bad', { sort: -1 })).rejects.toThrow(/sort order/);
+    await expect(make('Zz ghost', { pipeline_ids: [deal] })).rejects.toThrow(/does not exist/);
+    await as(ann, () => settings.updateTemplate(ctx(ann), off, { is_active: true }));
+    expect((await preview(ann, 'deal', deal, off)).template.key).toBe(off);
+    for (const id of [last, first, off, elsewhere]) await as(ann, () => settings.deleteTemplate(ctx(ann), id));
+  });
+
   it('prints only the bank accounts and QR code the template chooses', async () => {
     const a = await as(ann, () => settings.addAccount(ctx(ann), { label: 'Main', account_name: 'Docs A', bank_name: 'First Bank', account_number: '111122223333', ifsc: 'HDFC0001234', upi_id: 'main@okbank' }));
     const b = await as(ann, () => settings.addAccount(ctx(ann), { label: 'Second', account_name: 'Docs A', bank_name: 'Other Bank', account_number: '999988887777', ifsc: 'ICIC0004321' }));

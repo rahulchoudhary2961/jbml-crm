@@ -37,7 +37,7 @@ export class DocumentSettingsService {
   async listTemplates(ctx: Ctx) {
     await requireRight(this.db, ctx, 'crm_settings', WHAT);
     const r = await this.db.query(
-      `SELECT t.*, COALESCE(u.full_name, u.email) AS author_name FROM document_templates t LEFT JOIN tenant_members() u ON u.id = t.created_by ORDER BY lower(t.name)`,
+      `SELECT t.*, COALESCE(u.full_name, u.email) AS author_name FROM document_templates t LEFT JOIN tenant_members() u ON u.id = t.created_by ORDER BY t.sort, lower(t.name)`,
       [],
       ctx
     );
@@ -68,7 +68,18 @@ export class DocumentSettingsService {
       const have = (await this.db.query(`SELECT id FROM company_bank_accounts WHERE id = ANY($1::uuid[])`, [ids], ctx)).rows.length;
       if (have !== ids.length) throw new BadRequestException('One of those bank accounts does not exist');
     }
+    const sort = b.sort === undefined ? (existing?.sort ?? 500) : b.sort;
+    if (!Number.isInteger(sort) || (sort as number) < 0 || (sort as number) > 100000) throw new BadRequestException('The sort order is a whole number from 0 to 100000');
+    let pipelines: string[] = existing?.pipeline_ids ?? [];
+    if (b.pipeline_ids !== undefined) {
+      if (!Array.isArray(b.pipeline_ids) || b.pipeline_ids.some((x) => typeof x !== 'string' || !UUID.test(x))) throw new BadRequestException('Pipelines must be ids');
+      pipelines = [...new Set(b.pipeline_ids as string[])];
+      if ((await this.db.query(`SELECT id FROM pipelines WHERE id = ANY($1::uuid[])`, [pipelines], ctx)).rows.length !== pipelines.length) throw new BadRequestException('One of those pipelines does not exist');
+    }
     return {
+      active: flag(b.is_active, existing?.is_active ?? true),
+      sort: sort as number,
+      pipelines: recordType === 'deal' ? pipelines : [],
       name,
       recordType,
       format,
@@ -89,9 +100,9 @@ export class DocumentSettingsService {
     if ((await this.db.query(`SELECT count(*)::int AS n FROM document_templates`, [], ctx)).rows[0].n >= MAX_TEMPLATES) throw new BadRequestException(`You can have up to ${MAX_TEMPLATES} templates`);
     try {
       const r = await this.db.query(
-        `INSERT INTO document_templates (tenant_id, name, record_type, format, body, print_company, print_logo, bank_mode, bank_account_ids, print_stamp, print_signature, print_qr, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
-        [ctx.tenantId, c.name, c.recordType, c.format, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, ctx.userId],
+        `INSERT INTO document_templates (tenant_id, name, record_type, format, body, print_company, print_logo, bank_mode, bank_account_ids, print_stamp, print_signature, print_qr, created_by, is_active, sort, pipeline_ids)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id`,
+        [ctx.tenantId, c.name, c.recordType, c.format, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, ctx.userId, c.active, c.sort, c.pipelines],
         ctx
       );
       return { id: r.rows[0].id as string };
@@ -108,8 +119,8 @@ export class DocumentSettingsService {
     const c = await this.clean(ctx, b ?? {}, cur);
     try {
       await this.db.query(
-        `UPDATE document_templates SET name = $2, body = $3, print_company = $4, print_logo = $5, bank_mode = $6, bank_account_ids = $7, print_stamp = $8, print_signature = $9, print_qr = $10, updated_at = now() WHERE id = $1`,
-        [idv, c.name, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr],
+        `UPDATE document_templates SET name = $2, body = $3, print_company = $4, print_logo = $5, bank_mode = $6, bank_account_ids = $7, print_stamp = $8, print_signature = $9, print_qr = $10, is_active = $11, sort = $12, pipeline_ids = $13, updated_at = now() WHERE id = $1`,
+        [idv, c.name, c.body, c.printCompany, c.printLogo, c.bankMode, c.ids, c.printStamp, c.printSignature, c.printQr, c.active, c.sort, c.pipelines],
         ctx
       );
     } catch (err) {

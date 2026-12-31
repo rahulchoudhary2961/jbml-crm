@@ -54,6 +54,8 @@ export function rowToTemplate(r: Record<string, any>): Template {
     printStamp: r.print_stamp,
     printSignature: r.print_signature,
     printQr: r.print_qr,
+    active: r.is_active,
+    pipelineIds: r.pipeline_ids ?? [],
   };
 }
 
@@ -64,10 +66,13 @@ export class DocumentsService {
 
   // ---------- templates ----------
 
-  async templates(ctx: Ctx, recordType?: unknown) {
+  async templates(ctx: Ctx, recordType?: unknown, recordId?: unknown) {
     const kind = recordType === undefined || recordType === '' ? null : recordKind(recordType);
-    const rows = await this.db.query(`SELECT * FROM document_templates WHERE ($1::text IS NULL OR record_type = $1) ORDER BY lower(name)`, [kind], ctx);
-    const all = [...(kind ? builtinFor(kind) : BUILTIN), ...rows.rows.map(rowToTemplate)];
+    const rows = await this.db.query(`SELECT * FROM document_templates WHERE ($1::text IS NULL OR record_type = $1) ORDER BY sort, lower(name)`, [kind], ctx);
+    // Switched-off templates are not offered, nor, on a deal, those kept to other pipelines.
+    const pipeline = kind === 'deal' && typeof recordId === 'string' && UUID.test(recordId) ? await this.pipelineOf(ctx, recordId) : null;
+    const offered = rows.rows.filter((r) => r.is_active && (!pipeline || !r.pipeline_ids.length || r.pipeline_ids.includes(pipeline)));
+    const all = [...(kind ? builtinFor(kind) : BUILTIN), ...offered.map(rowToTemplate)];
     return { templates: all.map((t) => ({ key: t.key, name: t.name, record_type: t.recordType, format: t.format, builtin: t.builtin })), fields: FIELD_LIST };
   }
 
@@ -78,7 +83,19 @@ export class DocumentsService {
     if (!UUID.test(key)) throw new NotFoundException('Template not found');
     const r = await this.db.query(`SELECT * FROM document_templates WHERE id = $1`, [key], ctx);
     if (!r.rows[0]) throw new NotFoundException('Template not found');
+    if (!r.rows[0].is_active) throw new BadRequestException('This template is switched off');
     return rowToTemplate(r.rows[0]);
+  }
+
+  private async pipelineOf(ctx: Ctx, dealId: string): Promise<string | null> {
+    return (await this.db.query(`SELECT pipeline_id FROM deals WHERE id = $1`, [dealId], ctx)).rows[0]?.pipeline_id ?? null;
+  }
+
+  /** A template kept to some pipelines makes documents only on their deals. */
+  private async assertPipeline(ctx: Ctx, tpl: Template, kind: RecordKind, id: string) {
+    if (kind !== 'deal' || !tpl.pipelineIds?.length) return;
+    const pipeline = await this.pipelineOf(ctx, id);
+    if (pipeline && !tpl.pipelineIds.includes(pipeline)) throw new BadRequestException('This template is not for deals of this pipeline');
   }
 
   // ---------- reading the record ----------
@@ -226,6 +243,7 @@ export class DocumentsService {
     await requireCan(this.db, ctx, ENTITY[kind], 'read');
     const tpl = await this.template(ctx, body.template_key);
     if (tpl.recordType !== kind) throw new BadRequestException(`That template is for ${tpl.recordType === 'quote' ? 'quotes' : `${tpl.recordType}s`}`);
+    await this.assertPipeline(ctx, tpl, kind, id);
     return this.db.transaction(async (client) => {
       const { data, assets, upiLink } = await this.load(client, ctx, kind, id, tpl);
       const images = await this.images(ctx, tpl, assets, upiLink);
@@ -261,6 +279,7 @@ export class DocumentsService {
     await requireCan(this.db, ctx, ENTITY[kind], 'read');
     const tpl = await this.template(ctx, body.template_key);
     if (tpl.recordType !== kind) throw new BadRequestException('That template is not for this kind of record');
+    await this.assertPipeline(ctx, tpl, kind, id);
     const created: string[] = [];
     try {
       const doc = await this.db.transaction(async (client) => {

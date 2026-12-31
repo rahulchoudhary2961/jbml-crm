@@ -23,6 +23,9 @@ interface Template {
   print_signature: boolean;
   print_qr: boolean;
   author_name: string | null;
+  is_active: boolean;
+  sort: number;
+  pipeline_ids: string[];
 }
 interface Builtin {
   key: string;
@@ -134,6 +137,8 @@ export function DocumentTemplatesView() {
                     <span className="text-md font-semibold">{t.name}</span>
                     <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{KIND[t.record_type]}</span>
                     <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{t.format === 'docx' ? 'Word file' : 'Text'}</span>
+                    {!t.is_active && <span className="rounded-sm bg-surface-muted px-1 text-xs text-ink-700">Off</span>}
+                    {t.pipeline_ids.length > 0 && <span className="rounded-sm bg-surface-subtle px-1 text-xs text-ink-700">{t.pipeline_ids.length} {t.pipeline_ids.length === 1 ? 'pipeline' : 'pipelines'}</span>}
                     {t.format === 'docx' && !t.has_docx && <span className="rounded-sm bg-warning-faint px-1 text-xs text-warning-strong">No file yet</span>}
                   </div>
                   <p className="text-sm text-ink-500">
@@ -200,6 +205,7 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
   const [f, setF] = useState({ ...initial, bank_account_ids: initial.bank_account_ids ?? [] } as Partial<Template>);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [file, setFile] = useState<File | null>(null);
+  const [pipelines, setPipelines] = useState<{ id: string; name: string }[]>([]);
   const [problem, setProblem] = useState('');
   const [busy, once] = useOnce();
   const area = useRef<HTMLTextAreaElement>(null);
@@ -207,6 +213,7 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
 
   useEffect(() => {
     api<{ accounts: Account[] }>('/documents/admin/company').then((d) => setAccounts(d.accounts)).catch(() => {});
+    api<{ id: string; name: string }[]>('/deals/pipelines').then(setPipelines).catch(() => {});
   }, []);
 
   const insert = (key: string) => {
@@ -275,6 +282,26 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
           <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="Word file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           <span className="text-xs text-ink-500">Up to 5 MB. Write merge fields in the file like {'{{client_name}}'}, {'{{company_gstin}}'}, {'{{total}}'} or {'{{items}}'}. Word may split a field over several runs; that works.</span>
         </Labeled>
+      )}
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex items-center gap-2 text-base">
+          <input type="checkbox" checked={f.is_active ?? true} onChange={(e) => set('is_active', e.target.checked)} />
+          Active: it can be used to make documents
+        </label>
+        <Labeled label="Sort order (lower comes first)">
+          <input type="number" min={0} max={100000} className={fieldClass} value={f.sort ?? 500} onChange={(e) => set('sort', Math.trunc(Number(e.target.value)))} />
+        </Labeled>
+      </div>
+      {f.record_type === 'deal' && pipelines.length > 1 && (
+        <fieldset className="flex flex-col gap-2 rounded-md border border-line p-3">
+          <legend className="px-1 text-sm font-medium text-ink-700">Pipelines (none ticked means every pipeline)</legend>
+          {pipelines.map((p) => (
+            <label key={p.id} className="flex items-center gap-2 text-base">
+              <input type="checkbox" checked={(f.pipeline_ids ?? []).includes(p.id)} onChange={(e) => set('pipeline_ids', e.target.checked ? [...(f.pipeline_ids ?? []), p.id] : (f.pipeline_ids ?? []).filter((x) => x !== p.id))} />
+              {p.name}
+            </label>
+          ))}
+        </fieldset>
       )}
       <fieldset className="flex flex-col gap-2 rounded-md border border-line p-3">
         <legend className="px-1 text-sm font-medium text-ink-700">What it prints</legend>
