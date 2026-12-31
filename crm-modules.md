@@ -1,6 +1,6 @@
 # Check of the CRM against 12 Bitrix24 help articles (1 Jan 2027)
 
-Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Gap** is missing. **Owner** needs a decision. **Left out** is a provider, Market, AI, mobile or a PRD choice. The captured Bitrix24 script reference starts below this section.
+Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were clicked through in headless Edge with a throwaway company. **Gap** is missing. **Owner** needs a decision. **Left out** is a provider, Market, AI, mobile or a PRD choice. The captured Bitrix24 script reference starts below this section.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -14,17 +14,17 @@ Left out: calls, SMS, chat apps, meeting room booking. Named layouts for a depar
 
 ## 24207198 CRM mode
 Built: with or without leads, chosen by people with the CRM settings right. Differs: we start with leads, Bitrix24 starts without.
-**Gap:** switching to "without leads" leaves active leads as they are. Bitrix24 turns them into deals, asking: contact, company or both; which pipeline; keep planned activities open.
+**Added:** switching to "without leads" can turn the leads in progress into deals, asking: contact, company or both; which pipeline; mark planned activities done or keep them open. Differs: keeping them as leads is the default (PRD CRM-38: switching keeps all data), and leads that cannot convert are named and stay leads.
 
 ## 24977144 and 25311354 CRM forms, and their list
 Built: fields, required, hints, consent, show rules, what a form creates, duplicate handling, active deal, after-sending message, redirect or reset, spam check, hidden tags, Google Analytics, queue of responsible people, language, design, ready-made forms, personal links, copy, delete, open and close, embed code, search, limit of forms.
 Differs: one matching phone or email is a duplicate (Bitrix24 needs two of three).
-**Gap (list):** viewers and conversion for 14 days, two-week trend, who opened or closed a form and when, reset of counters, open, close or delete several at once.
+**Added (list):** views, submissions and conversion for 14 days, the two-week trend, who opened or closed a form and when, reset of counters, open, close or delete several at once.
 Left out: callback, Facebook lead ads, payments in forms. Choosing and reordering list columns: our list is cards, not a table.
 
 ## 24487328 Other CRM settings
 Built: products outside the catalogue (switch), repeat leads, duplicate search and automatic merging, recycle bin, currencies, completed activities stay on the record, tasks stay when a record is deleted, a new record is saved on conversion.
-**Gap:** planned deal cycle (the usual expected close date), close date set when a deal is won or lost.
+**Added:** usual deal length (a new deal without a close date gets one that many days out), and a switch that dates a deal the day it is won or lost. Both are off until set.
 **Gap, smaller:** default list or board view, customer name format, relative times, hiding old activity status on cards, choosing which activities close on conversion (open ones move to the new record today).
 **Gap (ADM-10):** viewing and exporting records are not logged; deletions are in the change history.
 Left out: SMS, calendar events for calls, sending to outside email addresses, "Sent by" signature, telephony link format, old dropdown lists, rules for Market apps. Recycle bin per type: we keep every type.
@@ -36,7 +36,7 @@ Gap: website field.
 
 ## 25461591 Document templates
 Built: own templates in text or Word, built-in ones, company, logo, bank, stamp, signature and QR choices, document numbering from the record.
-**Gap:** switching a template off, sort order, binding a template to deal pipelines.
+**Added:** switching a template off, sort order, binding a template to deal pipelines.
 **Gap, later:** access by employee or department; products only, services only or both (products have no such type).
 Left out: templates of other countries, per-country formats (India formats only).
 
