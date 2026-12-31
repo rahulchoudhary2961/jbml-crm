@@ -51,7 +51,8 @@ describe('Client details in and out', () => {
   /** What the import screen sends for a row of our own export. */
   const back = async (kind: 'contact' | 'company', row: Record<string, string>) => {
     const { sheet } = await as(ann, () => templates.list(ctx(ann)));
-    return { kind_of_client: row[sheet.kind], ...Object.fromEntries(sheet[kind].map((c) => [`detail:${c.code}`, row[c.heading] ?? ''])) };
+    const sets = [2, 3].flatMap((n) => sheet.set.map((c) => [`set:${n}:${c.code}`, row[`Details ${n}: ${c.label}`] ?? '']));
+    return { kind_of_client: row[sheet.kind], ...Object.fromEntries(sheet[kind].map((c) => [`detail:${c.code}`, row[c.heading] ?? ''])), ...Object.fromEntries(sets) };
   };
 
   it('leaves the columns out of an export when nobody has details', async () => {
@@ -79,13 +80,38 @@ describe('Client details in and out', () => {
     const co = await named('Company or LLP');
     await as(ann, () => companies.createCompany(tenant, { name: 'Out Ltd', detail_template_id: co.id, details: { tan: 'MUMA12345B' }, detail_sets: [{ name: 'Goa', gstin: '30AAPFU0939F1Z8' }] }, ann));
     const c = (await table('companies')).find((r) => r.Company === 'Out Ltd')!;
-    expect(c).toMatchObject({ 'Kind of client': 'Company or LLP', 'Details: TAN': 'MUMA12345B', 'Other client details': 'Goa: GSTIN 30AAPFU0939F1Z8, PAN AAPFU0939F' });
+    expect(c).toMatchObject({ 'Kind of client': 'Company or LLP', 'Details: TAN': 'MUMA12345B', 'Details 2: Set name': 'Goa', 'Details 2: Set GSTIN': '30AAPFU0939F1Z8', 'Details 2: Set state': 'Goa' });
     const imp = new CompanyImportService(db);
     const again = await back('company', c);
     expect(await as(ann, () => imp.importRows(ctx(ann), { rows: [{ name: 'In Ltd', ...again }] }))).toMatchObject({ created: 1, errors: [] });
     expect((await admin.query("SELECT detail_template_id, details FROM companies WHERE tenant_id = $1 AND name = 'In Ltd'", [tenant])).rows[0]).toEqual({ detail_template_id: co.id, details: { tan: 'MUMA12345B' } });
     // A branch's GSTIN is a company that is here already.
     expect((await as(ann, () => imp.importRows(ctx(ann), { rows: [{ name: 'Another name', gstin: '30AAPFU0939F1Z8' }] }))).skipped).toHaveLength(1);
+  });
+
+  it('brings a client’s further sets out and in again, for a company and a person, and names a wrong one', async () => {
+    const co = await named('Company or LLP');
+    const sets = [{ name: 'Delhi', gstin: '07AAPFU0939F1ZX', address: '1 MG Road, Mysuru', detail_template_id: co.id, details: { tan: 'MUMA12345B' }, is_default: true }, { name: 'No number', state_code: '24', pan: 'AAPFU0939F' }];
+    await as(ann, () => companies.createCompany(tenant, { name: 'Many Ltd', detail_sets: sets }, ann));
+    await as(ann, () => contacts.createContact(tenant, { first_name: 'Manu', detail_sets: sets }, ann));
+    const plain = (list: any[]) => list.map(({ id, ...s }) => { expect(id).toMatch(/-/); return s; });
+    const imp = new CompanyImportService(db);
+    const firm = await back('company', (await table('companies')).find((r) => r.Company === 'Many Ltd')!);
+    expect(await as(ann, () => imp.importRows(ctx(ann), { rows: [{ name: 'Many Two', ...firm }] }))).toMatchObject({ created: 1, errors: [] });
+    const c = (await admin.query("SELECT name, detail_sets FROM companies WHERE tenant_id = $1 AND name LIKE 'Many %' ORDER BY name", [tenant])).rows;
+    expect(c).toHaveLength(2);
+    expect(plain(c[1].detail_sets)).toEqual(plain(c[0].detail_sets));
+    expect(c[1].detail_sets[0]).toMatchObject({ gstin: '07AAPFU0939F1ZX', state_code: '07', address: '1 MG Road, Mysuru', details: { tan: 'MUMA12345B' }, is_default: true });
+    const person = await back('contact', (await table('contacts')).find((r) => r['First name'] === 'Manu')!);
+    expect(await as(ann, () => contacts.importContacts(tenant, { rows: [{ first_name: 'Manu2', ...person }] as any }, ann))).toMatchObject({ created: 1, errors: [] });
+    const p = (await admin.query("SELECT detail_sets FROM contacts WHERE tenant_id = $1 AND first_name LIKE 'Manu%' ORDER BY first_name", [tenant])).rows;
+    expect(plain(p[1].detail_sets)).toEqual(plain(p[0].detail_sets));
+    const bad = await as(ann, () => imp.importRows(ctx(ann), { rows: [
+      { name: 'Bad set', 'set:2:name': 'Goa', 'set:2:gstin': '30NOPE' }, { name: 'Bad yes', 'set:2:name': 'Goa', 'set:2:default': 'maybe' }, { name: 'Two', 'set:2:name': 'Goa', 'set:3:name': 'goa' }, { name: 'Unnamed', 'set:3:state': 'Goa' },
+    ] }));
+    expect(bad.errors.map((e) => e.row)).toEqual([2, 3, 4]);
+    expect(bad.errors.map((e) => e.message).join()).toMatch(/Goa: .*GSTIN.*Yes or No.*two sets/);
+    expect((await admin.query("SELECT detail_sets FROM companies WHERE tenant_id = $1 AND name = 'Unnamed'", [tenant])).rows[0].detail_sets[0]).toMatchObject({ name: 'Details 3', state_code: '30' });
   });
 
   it('names a row whose details are wrong and brings the rest in, choosing the kind that fits', async () => {

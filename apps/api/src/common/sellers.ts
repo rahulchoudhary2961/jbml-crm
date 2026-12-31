@@ -49,3 +49,17 @@ export async function pickSeller(q: Q, chosen: unknown, carried = false): Promis
   if (!on.is_active && !carried) throw new BadRequestException('That company of yours is switched off. Choose another one');
   return readSeller(q, chosen);
 }
+
+/** A seller kept in a setting, of a web form or a rule: empty is the default one, "main" the company profile, else a company's id. */
+export const sellerOfSetting = (v: unknown): string | null | undefined => (v === 'main' ? null : typeof v === 'string' && v ? v : undefined);
+
+/** One of our companies as a sheet names it: by its name or its number prefix. Those switched off are not offered. */
+export async function sellerFinder(q: Q): Promise<(said: string) => string | null> {
+  const r = await q.query(`SELECT id, name, prefix FROM own_companies WHERE is_active UNION ALL SELECT NULL, name, NULL FROM tenants WHERE id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`);
+  const plain = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return (said) => {
+    const hit = r.rows.find((c) => plain(c.name) === plain(said)) ?? r.rows.find((c) => c.prefix && plain(c.prefix) === plain(said));
+    if (!hit) throw new BadRequestException(`My company: you have no company called “${said.slice(0, 60)}”, or it is switched off`);
+    return hit.id as string | null;
+  };
+}

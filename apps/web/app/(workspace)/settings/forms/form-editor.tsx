@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { Button, Labeled, fieldClass, confirmAction } from '@/components/ui';
+import { SellerSetting } from '@/components/crm/SellerSelect';
 import { WebFormView } from '@/components/forms/WebFormView';
 import { api } from '@/lib/api';
 import { useOnce } from '@/lib/use-once';
@@ -75,7 +76,7 @@ export function FormEditor({ initial, meta, company, onClose, onSaved }: { initi
           hidden_names: hiddenText.split(/[\s,]+/).filter(Boolean), queue: f.queue, after_action: f.after_action, redirect_url: f.after_action === 'redirect' ? (f.redirect_url ?? '') : '',
           recaptcha_site_key: f.recaptcha_site_key ?? '', language: f.language, show_powered_by: f.show_powered_by, theme: f.theme, accent: f.accent,
           intro: f.intro ?? '', button_text: f.button_text ?? '', thank_you: f.thank_you ?? '', is_active: f.is_active,
-          ...(f.target === 'item' ? { record_type_id: f.record_type_id } : {}), pipeline_id: f.pipeline_id, use_active_deal: f.use_active_deal,
+          ...(f.target === 'item' ? { record_type_id: f.record_type_id } : {}), pipeline_id: f.pipeline_id, seller: f.seller, use_active_deal: f.use_active_deal,
           title: f.title ?? '', fail_message: f.fail_message ?? '', redirect_delay: f.redirect_delay, analytics_id: f.analytics_id ?? '',
           field_style: f.field_style, shadow: f.shadow, border_sides: f.border_sides, page_color: f.page_color,
         };
@@ -160,6 +161,7 @@ export function FormEditor({ initial, meta, company, onClose, onSaved }: { initi
               </Labeled>
             )}
             {meta.crm_mode === 'simple' && <p className="text-sm text-ink-500">Leads are turned off for this company, so a form makes a deal with its contact.</p>}
+            {f.target === 'quote' && <SellerSetting value={f.seller} onChange={(seller) => patch({ seller })} hint="The company of yours that quotes. If it is switched off later, the default seller quotes instead." />}
             <Labeled label="When the client is already in your CRM">
               <select className={fieldClass} value={f.duplicate_mode} onChange={(e) => patch({ duplicate_mode: e.target.value as DuplicateMode })}>
                 {(Object.keys(DUPLICATE_LABEL) as DuplicateMode[]).filter((m) => m !== 'open_deal' || !['client', 'item'].includes(f.target) || f.duplicate_mode === m).map((m) => <option key={m} value={m}>{DUPLICATE_LABEL[m]}</option>)}

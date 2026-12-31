@@ -4,6 +4,7 @@ import { requireRight } from '../common/access.js';
 import { cleanPan, parseGstin } from '../common/gst.js';
 import { UUID } from '../common/list-sql.js';
 import { NOTHING, cell } from '../common/sheet.js';
+import { setColumns } from '../common/detail-sets.js';
 import { DatabaseService } from '../database/database.service.js';
 
 type Ctx = { tenantId: string; userId?: string };
@@ -43,13 +44,15 @@ export async function cleanDetails(
   tenantId: string,
   kind: 'contact' | 'company',
   data: { detail_template_id?: unknown; details?: unknown },
-  existing?: { detail_template_id: string | null; details: Record<string, string> | null }
+  existing?: { detail_template_id: string | null; details: Record<string, string> | null },
+  /** Read before, for a sheet with many rows. */
+  templates?: DetailTemplate[]
 ): Promise<{ detail_template_id: string | null; details: Record<string, string> } | undefined> {
   if (data.detail_template_id === undefined && data.details === undefined) return undefined;
   const id = (data.detail_template_id === undefined ? existing?.detail_template_id : data.detail_template_id) || null;
   if (!id) return { detail_template_id: null, details: {} };
   if (typeof id !== 'string' || !UUID.test(id)) throw new BadRequestException('That detail template does not exist');
-  const t = (await db.query(`SELECT ${COLS} FROM detail_templates WHERE id = $1`, [id], { tenantId })).rows[0] as DetailTemplate | undefined;
+  const t = templates ? templates.find((x) => x.id === id) : (await db.query(`SELECT ${COLS} FROM detail_templates WHERE id = $1`, [id], { tenantId })).rows[0] as DetailTemplate | undefined;
   if (!t) throw new BadRequestException('That detail template does not exist');
   // A record keeps a template that was switched off later; nobody can newly choose it.
   if (!t.is_active && existing?.detail_template_id !== id) throw new BadRequestException(`The detail template “${t.name}” is switched off`);
@@ -143,7 +146,7 @@ export class DetailTemplatesService {
     return {
       templates,
       // The columns of an import file, as an export heads them.
-      sheet: { kind: KIND_COLUMN, contact: detailColumns(templates, 'contact'), company: detailColumns(templates, 'company') },
+      sheet: { kind: KIND_COLUMN, contact: detailColumns(templates, 'contact'), company: detailColumns(templates, 'company'), set: setColumns(templates) },
       known: Object.entries(KNOWN_DETAILS).map(([code, k]) => ({ code, label: k.label })),
       on_company: ON_COMPANY,
       max: MAX_DETAIL_TEMPLATES,

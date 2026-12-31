@@ -17,6 +17,7 @@ import { mergeBody, mergeSubject, rupeeText } from '../email-templates/merge.js'
 import { PersonalLinksService, prefillOf, type Personal } from './personal-links.service.js';
 import { WebFormsService, UTM_NAMES } from './web-forms.service.js';
 import { rateLimit } from './rate-limit.js';
+import { sellerOfSetting } from '../common/sellers.js';
 import { checkDetail, fittingTemplate } from '../crm-lists/detail-templates.service.js';
 import { CATALOG, cleanStandard, isEmptyAnswer, matchKeys, resolveKey, visibleKeys, type FieldEntity, type FormField, type ResolvedField, type Target } from './form-fields.js';
 import { consentHash, submissionText, type Answer, type ConsentRecord } from './submission-log.js';
@@ -775,6 +776,9 @@ export class PublicFormsService {
     const open = c.personal?.deal ?? (c.dup === 'open_deal' ? await this.openDeal(c.tenantId, cl.contactId, cl.companyId) : null);
     const Qd = p.quote;
     const data: Record<string, any> = { ...Qd, invoice_type: 'quote', contact_id: cl.contactId ?? undefined, company_id: cl.companyId ?? undefined, deal_id: open?.id, from_deal: false, ...(owner ? { owner_id: owner } : {}) };
+    // The form's own seller (CRM-11). One that is gone or switched off since gives way to the default: the client's request is not lost.
+    const seller = sellerOfSetting(c.form.seller);
+    if (seller === null || (seller && (await this.db.query(`SELECT 1 FROM own_companies WHERE id = $1 AND is_active`, [seller], Q(c.tenantId))).rows[0])) data.own_company_id = seller;
     this.hiddenIntoCustom(c, 'quote', data);
     const inv = await this.invoices.createInvoice(c.tenantId, data as any);
     await this.logOn(c, 'quote', inv.id, open ? 'created this quote on the client’s open deal' : 'created this quote');

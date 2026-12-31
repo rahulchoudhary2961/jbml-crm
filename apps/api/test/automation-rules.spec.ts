@@ -349,6 +349,14 @@ describe('Automation rules on real records', () => {
     expect(await one(`SELECT invoice_type, deal_id FROM invoices WHERE id = $1`, [ds[0].result.quote_id])).toEqual({ invoice_type: 'quote', deal_id: d });
   });
 
+  it('Create using source makes a quote or invoice of the company of ours it names (CRM-11)', async () => {
+    const own = (await one("INSERT INTO own_companies (tenant_id, name, prefix) SELECT tenant_id, 'Rule Traders', 'RT' FROM pipelines WHERE id = $1 RETURNING id", [p1])).id;
+    await rule('deal', 'create_from_source', { make: 'invoice', seller: own });
+    const d = await deal();
+    const s = await ran(d);
+    expect((await one('SELECT own_company_id, invoice_number FROM invoices WHERE id = $1', [s[0].result.invoice_id]))).toMatchObject({ own_company_id: own, invoice_number: expect.stringMatching(/^RT\//) });
+  });
+
   it('Add CRM event (a phone call on the timeline)', async () => {
     await rule('deal', 'add_event', { type: 'call', text: 'Spoke to {{contact.first_name}}' });
     const d = await deal({ contact_id: contact });

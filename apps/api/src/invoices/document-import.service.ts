@@ -2,6 +2,7 @@ import { BadRequestException, HttpException, Injectable } from '@nestjs/common';
 import { crmLevel, requireCan, withCompanyWide } from '../common/access.js';
 import { amountCell, cachedReads, cell, cut, dayCell, ownerFinder, sheetRows } from '../common/sheet.js';
 import { same, sheetClients } from '../common/sheet-clients.js';
+import { pickSeller, sellerFinder } from '../common/sellers.js';
 import { CustomFieldsService, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { InvoicesService } from './invoices.service.js';
@@ -23,7 +24,7 @@ export class DocumentImportService {
     this.cf = cf ?? new CustomFieldsService(db);
   }
 
-  async importRows(ctx: Ctx, body: { kind?: unknown; rows?: unknown; create_clients?: unknown; skip_existing?: unknown }) {
+  async importRows(ctx: Ctx, body: { kind?: unknown; rows?: unknown; create_clients?: unknown; skip_existing?: unknown; own_company_id?: unknown }) {
     const kind = body?.kind as Kind;
     if (kind !== 'quote' && kind !== 'invoice') throw new BadRequestException('Choose quotes or invoices');
     await requireCan(this.db, ctx, kind, 'import', `You do not have permission to import ${kind}s`);
@@ -48,6 +49,9 @@ export class DocumentImportService {
       const defs = await this.cf.defs(ctx.tenantId, kind, client);
       const q = cachedReads(client);
       const findOwner = await ownerFinder(client);
+      const findSeller = await sellerFinder(client);
+      // Checked once for the whole file, so a wrong choice is not said on every row.
+      if (body?.own_company_id !== undefined) await pickSeller(client, body.own_company_id);
       const clients = await sheetClients(client, rows);
       const products = new Map((await client.query(`SELECT id, lower(name) AS name FROM products WHERE is_active ORDER BY created_at DESC`)).rows.map((p) => [p.name as string, p.id as string]));
       // The whole company is looked at: a colleague's document with this number is here too.
@@ -85,6 +89,7 @@ export class DocumentImportService {
           const last = dayCell(once('due_date', kind === 'quote' ? 'Valid until' : 'Due date'), kind === 'quote' ? 'Valid until' : 'Due date');
           const owner = once('owner', 'Owner');
           const owner_id = owner ? findOwner(owner) : ctx.userId;
+          const seller = once('seller', 'My company');
           const notes = cut(once('notes', 'Notes'), 2000);
           const found = clients.find(who, { create, mayAdd, needs });
           // A document goes to the person at their own company; one beside it would be left out of the bill without a word.
@@ -118,6 +123,7 @@ export class DocumentImportService {
           const id = await this.invoices.insertInvoice(client, ctx.tenantId, {
             invoice_type: kind, contact_id: found.contact_id ?? undefined, company_id: found.contact_id ? undefined : (found.company_id ?? undefined),
             invoice_date: date ?? undefined, due_date: last ?? (kind === 'quote' ? undefined : null), notes: notes || undefined, owner_id, custom, line_items,
+            own_company_id: seller ? findSeller(seller) : (body?.own_company_id as string | null | undefined),
           }, ctx.userId);
           // An owner whose documents the person does not see: the number is written company-wide, like the document itself.
           if (number) await withCompanyWide(client, () => client.query(`UPDATE invoices SET import_number = $2 WHERE id = $1`, [id, number]));

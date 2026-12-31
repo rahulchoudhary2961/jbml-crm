@@ -38,6 +38,7 @@ import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 import { BillChoice } from '@/components/crm/BillChoice';
+import { SellerSelect } from '@/components/crm/SellerSelect';
 import { sellerName, useOwnCompanies } from '@/lib/own-companies';
 import { ContactSelect } from '@/components/crm/ContactSelect';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
@@ -672,6 +673,14 @@ function DocumentFields({
     <div role="group" aria-label="Customer" className="flex flex-col gap-1">
       <span className="text-sm font-medium text-ink-700">Customer</span>
       <ContactSelect disabled={locked} value={inv.contact_id ? { id: inv.contact_id, name: inv.bill_to_name ?? 'Contact' } : null} onChange={(c) => onSave({ contact_id: c?.id ?? null })} />
+      <SellerSelect
+        disabled={locked}
+        value={inv.own_company_id ?? null}
+        onChange={async (id) => {
+          const kind = isQuote ? 'quote' : 'invoice';
+          if (await confirmAction(`This ${kind} gets the next number of the other company, so ${inv.invoice_number} no longer names it, and its GST is worked out again.${inv.status === 'draft' ? '' : ` It is not a draft any more: send the customer the new ${kind}.`}`, { confirmLabel: 'Change company' })) onSave({ own_company_id: id });
+        }}
+      />
       <BillChoice contactId={inv.contact_id ?? undefined} disabled={locked} value={inv.bill_to_set} onChange={(id) => onSave({ detail_set_id: id })} />
     </div>
   );
@@ -680,7 +689,6 @@ function DocumentFields({
       {!inv.contact_id && inv.bill_to_name && <p>Billed to {inv.bill_to_name}</p>}
       {inv.bill_to_gstin && <p>Customer’s GSTIN {inv.bill_to_gstin}</p>}
       {inv.bill_to_address && <p className="whitespace-pre-wrap">{inv.bill_to_address}</p>}
-      <p className="mt-2">My company: {inv.seller.name}</p>
     </div>
   );
   const place = (

@@ -35,7 +35,7 @@ export function ImportCompanies({ onClose, onAdded }: { onClose: () => void; onA
   const fields = useCustomFields('company');
   const { data, error } = useDetailTemplates();
   const columns = useMemo(() => [...COLUMNS, ...detailSheetColumns(data, 'company', [...COLUMNS.flatMap((c) => c.names), ...OURS])], [data]);
-  const hints = error ? [...HINTS, 'The legal details could not load, so their columns are left out. Close this and open it again to bring them in.'] : [...HINTS, 'Legal details go in columns named like “Details: CIN”. “Kind of client” is the name of a detail template; left empty, the one that fits is used.'];
+  const hints = error ? [...HINTS, 'The legal details could not load, so their columns are left out. Close this and open it again to bring them in.'] : [...HINTS, 'Legal details go in columns named like “Details: CIN”. “Kind of client” is the name of a detail template; left empty, the one that fits is used. A client’s further details go in “Details 2: Set name”, “Details 2: Set GSTIN” and so on, as our export writes them.'];
   return (
     <SheetImport
       title="Import companies"

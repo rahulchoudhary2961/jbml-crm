@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui';
 import { can, useAccess } from '@/lib/access';
 import { useCustomFields } from '@/lib/custom-fields';
+import { SellerSelect } from './SellerSelect';
 import { SheetImport, type SheetColumn } from './SheetImport';
 
 const columnsFor = (kind: 'quote' | 'invoice'): SheetColumn[] => [
@@ -22,6 +23,7 @@ const columnsFor = (kind: 'quote' | 'invoice'): SheetColumn[] => [
   { key: 'gst', names: ['GST %', 'GST', 'GST rate', 'Tax'], example: '5' },
   { key: 'hsn', names: ['HSN/SAC', 'HSN', 'SAC'], example: '5007' },
   { key: 'notes', names: ['Notes', 'Comments'], example: '' },
+  { key: 'seller', names: ['My company', 'Seller', 'Our company'], example: '' },
   { key: 'owner', names: ['Owner', 'Responsible', 'Salesperson'], example: '' },
 ];
 const NEEDS = ['item'];
@@ -42,6 +44,7 @@ export function ImportDocuments({ kind, onAdded }: { kind: 'quote' | 'invoice'; 
 function Dialog({ kind, onClose, onAdded }: { kind: 'quote' | 'invoice'; onClose: () => void; onAdded: (message: string) => void }) {
   const fields = useCustomFields(kind);
   const [create, setCreate] = useState(true);
+  const [seller, setSeller] = useState<string | null | undefined>(undefined);
   return (
     <SheetImport
       title={`Import ${kind}s`}
@@ -58,10 +61,11 @@ function Dialog({ kind, onClose, onAdded }: { kind: 'quote' | 'invoice'; onClose
       ]}
       skipLabel={`Leave out ${kind}s whose number was imported before`}
       leftOut="a document with this number was imported before"
-      body={{ kind, create_clients: create }}
+      body={{ kind, create_clients: create, own_company_id: seller }}
       onClose={onClose}
       onAdded={onAdded}
     >
+      <SellerSelect value={seller} onChange={setSeller} hint={`Issues every ${kind} whose “My company” cell is empty. The cell takes a company’s name or its number prefix.`} />
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className="mt-1" checked={create} onChange={(e) => setCreate(e.target.checked)} />
         Add contacts and companies that are not here yet

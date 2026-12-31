@@ -40,6 +40,8 @@ export type WebForm = FormLook & {
   trend?: 'up' | 'down' | 'same' | 'collecting';
   active_changed_at?: string | null;
   active_changed_by_name?: string | null;
+  /** Which of our companies its quotes come from: null is the default seller, "main" the company profile (CRM-11). */
+  seller: string | null;
   duplicate_mode: DuplicateMode;
   fields: FormField[];
   consent_required: boolean;

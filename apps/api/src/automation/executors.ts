@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
+import { sellerOfSetting } from '../common/sellers.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { ChatService } from '../collab/chat.service.js';
 import { getObservers, setObservers, type ObservedType } from '../collab/observers.js';
@@ -514,7 +515,7 @@ export class AutomationExecutors {
     const make = x.s.make === 'invoice' ? 'invoice' : 'quote';
     if (x.entity !== 'deal') fail('Quotes and invoices are made from a deal');
     if (x.test) return { message: `Would make a ${make} from the deal` };
-    const inv = await this.invoices.createInvoice(x.tenantId, { invoice_type: make, deal_id: x.recordId, owner_id: x.record.owner_id ?? undefined }, x.userId);
+    const inv = await this.invoices.createInvoice(x.tenantId, { invoice_type: make, deal_id: x.recordId, owner_id: x.record.owner_id ?? undefined, own_company_id: sellerOfSetting(x.s.seller) }, x.userId);
     return { message: `Made ${make} ${inv.invoice_number}`, result: { [`${make}_id`]: inv.id } };
   }
 

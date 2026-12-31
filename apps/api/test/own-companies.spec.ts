@@ -9,6 +9,7 @@ import { DocumentSettingsService } from '../src/documents/document-settings.serv
 import { PostgresFileStorage } from '../src/documents/storage.js';
 import { ExportsService } from '../src/exports/exports.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
+import { DocumentImportService } from '../src/invoices/document-import.service.js';
 import { requestWho } from '../src/common/request-context.js';
 
 /** Several own companies with a default seller (CRM-11), on the real database with row-level security and roles on. */
@@ -184,6 +185,62 @@ describe('Own companies', () => {
     const totals = async (own_company_id?: string | null) => (await as(ann, () => docs.preview(ctx(ann), { record_type: 'deal', record_id: deal, template_key: 'builtin:proforma', own_company_id }))).totals;
     expect(await totals(null)).toMatchObject({ igst: 18000, cgst: 0, sgst: 0, total: 118000 });
     expect(await totals(south.id)).toMatchObject({ igst: 0, cgst: 9000, sgst: 9000, total: 118000 });
+  });
+
+  it('moves a saved document to another company: its next number, tax, usual terms and history', async () => {
+    const change = (id: string, own_company_id: unknown, extra = {}) => as(ann, () => invoices.updateInvoice(tenant, id, { own_company_id, ...extra }, ann)) as Promise<any>;
+    const inv = await bill();
+    const next = seq((await bill({ own_company_id: south.id })).invoice_number) + 1;
+    const moved = await change(inv.id, south.id);
+    expect(moved.invoice_number).toMatch(new RegExp(`^ST/.*${String(next).padStart(5, '0')}$`));
+    expect(moved).toMatchObject({ own_company_id: south.id, terms_conditions: 'South terms', cgst_amount_in_paise: 9000, igst_amount_in_paise: 0, seller: { name: 'South Traders' } });
+    const said = (await admin.query("SELECT field, old_value, new_value FROM crm_history WHERE invoice_id = $1 AND kind = 'field' AND field IN ('My company', 'Number') ORDER BY field", [inv.id])).rows;
+    expect(said).toEqual([{ field: 'My company', old_value: 'Main House', new_value: 'South Traders' }, { field: 'Number', old_value: inv.invoice_number, new_value: moved.invoice_number }]);
+    // The same company again changes nothing.
+    expect((await change(inv.id, south.id)).invoice_number).toBe(moved.invoice_number);
+    // The number that was the last of the main company is free again, so its series has no gap.
+    expect((await change(inv.id, null)).invoice_number).toBe(inv.invoice_number);
+    // A number the customer has already seen is not given to anybody else.
+    const sent = await bill();
+    await as(ann, () => invoices.updateInvoiceStatus(tenant, sent.id, 'sent', ann));
+    await change(sent.id, south.id);
+    expect(seq((await bill()).invoice_number)).toBe(seq(sent.invoice_number) + 1);
+    // Terms somebody wrote stay.
+    const own2 = await bill({ terms_conditions: 'By hand' });
+    expect((await change(own2.id, south.id)).terms_conditions).toBe('By hand');
+    await expect(change(own2.id, tenant)).rejects.toThrow(/does not exist/);
+    const q = await bill({ invoice_type: 'quote' });
+    expect((await change(q.id, south.id)).invoice_number).toMatch(/^Q\/ST\//);
+    await as(ann, () => invoices.recordPayment(tenant, own2.id, { amount_in_paise: 100, payment_method: 'cash' } as any));
+    await expect(change(own2.id, null)).rejects.toThrow(/payments cannot be changed/);
+  });
+
+  it('prints the chosen details of the client on a deal’s document', async () => {
+    const client = (await as(ann, () => new CompaniesService(db).createCompany(tenant, { name: 'Two State Mill', gstin: MH, detail_sets: [{ name: 'Karnataka', gstin: KA, address: 'Mysuru' }] }, ann))) as any;
+    await admin.query(`UPDATE deals SET company_id = $2 WHERE id = $1`, [deal, client.id]);
+    const body = { record_type: 'deal', record_id: deal, template_key: 'builtin:proforma', own_company_id: south.id };
+    const show = (extra = {}) => as(ann, () => docs.preview(ctx(ann), { ...body, ...extra }));
+    const usual = await show();
+    expect(usual.bill_sets.map((s) => s.name)).toEqual(['Main details', 'Karnataka']);
+    expect(usual).toMatchObject({ detail_set_id: null, totals: { igst: 18000, cgst: 0 } });
+    const chosen = await show({ detail_set_id: client.detail_sets[0].id });
+    expect(chosen).toMatchObject({ detail_set_id: client.detail_sets[0].id, totals: { igst: 0, cgst: 9000 } });
+    expect(chosen.content).toContain('Mysuru');
+    const saved = await as(ann, () => docs.save(ctx(ann), { ...body, detail_set_id: client.detail_sets[0].id }));
+    expect((await admin.query('SELECT content FROM documents WHERE id = $1', [saved.id])).rows[0].content).toContain('Mysuru');
+    await expect(show({ detail_set_id: tenant })).rejects.toThrow(/not this customer/);
+  });
+
+  it('imports documents for the company each row names, else the one chosen for the file', async () => {
+    const imp = new DocumentImportService(db, invoices);
+    const run = (rows: Record<string, unknown>[], extra = {}) => as(ann, () => imp.importRows(ctx(ann), { kind: 'invoice', rows: rows.map((r) => ({ company: 'Sheet Buyer', item: 'Work', price: '100', ...r })), ...extra }));
+    expect(await run([{ number: 'S-1', seller: 'south  traders' }, { number: 'S-2', seller: 'st' }, { number: 'S-3', seller: 'Main House' }, { number: 'S-4' }, { number: 'S-5', seller: 'Nobody' }], { own_company_id: south.id }))
+      .toMatchObject({ created: 4, errors: [{ row: 6, message: expect.stringMatching(/no company called “Nobody”/) }] });
+    const by = Object.fromEntries((await admin.query("SELECT import_number, own_company_id FROM invoices WHERE tenant_id = $1 AND import_number LIKE 'S-%'", [tenant])).rows.map((r) => [r.import_number, r.own_company_id]));
+    expect(by).toEqual({ 'S-1': south.id, 'S-2': south.id, 'S-3': null, 'S-4': south.id });
+    await run([{ number: 'S-6' }]);
+    expect((await admin.query("SELECT own_company_id FROM invoices WHERE tenant_id = $1 AND import_number = 'S-6'", [tenant])).rows[0].own_company_id).toBeNull();
+    await expect(run([{ number: 'S-7' }], { own_company_id: tenant })).rejects.toThrow(/does not exist/);
   });
 
   it('filters the list and names the company in the export', async () => {

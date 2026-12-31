@@ -196,7 +196,7 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
         }}
       >
         <p className="text-sm text-ink-500">The number is given when you save. Close this and nothing is kept.</p>
-        <SellerSelect value={seller} onChange={setSeller} hint="The number and the GST go by this company. It cannot be changed after saving." />
+        <SellerSelect value={seller} onChange={setSeller} hint="The number and the GST go by this company." />
         <LayoutFields
           entity={kind}
           customNodes={cust.nodes}

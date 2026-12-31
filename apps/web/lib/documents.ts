@@ -22,6 +22,9 @@ export interface DocPreview {
   html: string;
   fields?: { key: string; value: string }[];
   can_save: boolean;
+  /** The client's sets of legal details, when there is more than one, and the one this document has (CRM-08). */
+  bill_sets: { id: string | null; name: string; gstin: string | null }[];
+  detail_set_id: string | null;
 }
 export interface SavedDocument {
   id: string;

@@ -10,7 +10,7 @@ import { bulkRecords } from '../common/bulk.js';
 import { requestWho } from '../common/request-context.js';
 import { canSee, type FieldDef } from '../custom-fields/custom-fields.service.js';
 import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
-import { cleanDetailSets, type DetailSet } from '../common/detail-sets.js';
+import { cleanDetailSets, sheetSets, type DetailSet } from '../common/detail-sets.js';
 import { cleanDetails, readTemplates, sheetDetails, startsWith, type DetailTemplate } from '../crm-lists/detail-templates.service.js';
 import { contactMatches, serviceReach } from './duplicates.js';
 
@@ -55,6 +55,8 @@ export type ContactImportRow = {
   /** The name of a detail template (CRM-08); each detail comes as "detail:" and its code. */
   kind_of_client?: string;
   [detail: `detail:${string}`]: string | undefined;
+  /** The further sets of details: the set's number and its column. */
+  [set: `set:${string}`]: string | undefined;
   name?: string;
   first_name?: string;
   last_name?: string;
@@ -399,7 +401,7 @@ export class ContactsService {
     const defs = await this.cf.defs(tenantId, 'contact');
     const templates = await readTemplates({ query: (sql, p) => this.db.query(sql, p as any[], { tenantId }) });
     const errors: { row: number; message: string }[] = [];
-    type Clean = { row: number; first: string; last: string | null; company: string; title: string | null; department: string | null; source: string | null; phones: Point[]; emails: Point[]; custom: Record<string, unknown>; detail_template_id: string | null; details: Record<string, string> };
+    type Clean = { row: number; first: string; last: string | null; company: string; title: string | null; department: string | null; source: string | null; phones: Point[]; emails: Point[]; custom: Record<string, unknown>; detail_template_id: string | null; details: Record<string, string>; detail_sets: DetailSet[] };
     const clean: Clean[] = [];
     for (const [i, r] of rows.entries()) {
       try {
@@ -467,15 +469,15 @@ export class ContactsService {
       }
       if (toInsert.length) {
         await client.query(
-          `INSERT INTO contacts (tenant_id, company_id, state_code, first_name, last_name, title, department, source, phones, emails, custom, detail_template_id, details)
-           SELECT $1, x.company_id, x.state_code, x.first_name, x.last_name, x.title, x.department, x.source, x.phones, x.emails, x.custom, x.detail_template_id, x.details
-             FROM jsonb_to_recordset($2::jsonb) AS x(company_id uuid, state_code text, first_name text, last_name text, title text, department text, source text, phones jsonb, emails jsonb, custom jsonb, detail_template_id uuid, details jsonb)`,
+          `INSERT INTO contacts (tenant_id, company_id, state_code, first_name, last_name, title, department, source, phones, emails, custom, detail_template_id, details, detail_sets)
+           SELECT $1, x.company_id, x.state_code, x.first_name, x.last_name, x.title, x.department, x.source, x.phones, x.emails, x.custom, x.detail_template_id, x.details, x.detail_sets
+             FROM jsonb_to_recordset($2::jsonb) AS x(company_id uuid, state_code text, first_name text, last_name text, title text, department text, source text, phones jsonb, emails jsonb, custom jsonb, detail_template_id uuid, details jsonb, detail_sets jsonb)`,
           [
             tenantId,
             JSON.stringify(
               toInsert.map((c) => {
                 const firm = c.company ? companies.get(c.company.toLowerCase()) : undefined;
-                return { company_id: firm?.id ?? null, state_code: firm?.state ?? (firm ? null : (c.details.gstin?.slice(0, 2) ?? null)), first_name: c.first, last_name: c.last, title: c.title, department: c.department, source: c.source, phones: c.phones, emails: c.emails, custom: c.custom, detail_template_id: c.detail_template_id, details: c.details };
+                return { company_id: firm?.id ?? null, state_code: firm?.state ?? (firm ? null : (c.details.gstin?.slice(0, 2) ?? null)), first_name: c.first, last_name: c.last, title: c.title, department: c.department, source: c.source, phones: c.phones, emails: c.emails, custom: c.custom, detail_template_id: c.detail_template_id, details: c.details, detail_sets: c.detail_sets };
               })
             ),
           ]
@@ -520,6 +522,7 @@ export class ContactsService {
       emails: cleanPoints(emails, 'email', true),
       custom,
       ...sheetDetails(templates, 'contact', r as Record<string, unknown>),
+      detail_sets: await sheetSets(this.db, who.tenantId, templates, r as Record<string, unknown>),
     };
   }
 }

@@ -5,7 +5,7 @@ import type { ChipTone } from '@/components/ui';
 export type AutoEntity = 'lead' | 'deal' | 'quote' | 'invoice' | 'item';
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field'
+  | 'product' | 'seller' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field'
   | 'variable' | 'variable_value' | 'operand';
 /** A variable or constant of the company, as the pickers need it: what it holds is on its own tab. */
 export type ValueType = 'text' | 'number' | 'integer' | 'money' | 'date' | 'datetime' | 'person' | 'bool';

@@ -21,7 +21,7 @@ export interface DetailTemplates {
   /** Fields a company already has of its own. */
   on_company: string[];
   /** The columns of an import file, headed as an export heads them. */
-  sheet: { kind: string; contact: SheetDetail[]; company: SheetDetail[] };
+  sheet: { kind: string; contact: SheetDetail[]; company: SheetDetail[]; /** The columns of one further set of details. */ set: { code: string; label: string }[] };
   max: number;
   max_fields: number;
 }
@@ -49,6 +49,8 @@ const bare = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
  * The columns of legal details in an import file (CRM-08): the kind of client, and one a detail. A detail is also known by its plain name
  * ("CIN") when no other column is called that.
  */
+/** The most further sets one client can have; in a sheet they are numbered from 2, as the main details are the first. */
+const MORE_SETS = 20;
 export function detailSheetColumns(data: DetailTemplates | null, kind: 'contact' | 'company', taken: string[]): { key: string; names: string[] }[] {
   if (!data) return [];
   const used = new Set(taken.map(bare));
@@ -59,6 +61,7 @@ export function detailSheetColumns(data: DetailTemplates | null, kind: 'contact'
       used.add(bare(d.label));
       return { key: `detail:${d.code}`, names: plain ? [d.heading, d.label] : [d.heading] };
     }),
+    ...Array.from({ length: MORE_SETS }, (_, i) => i + 2).flatMap((n) => data.sheet.set.map((c) => ({ key: `set:${n}:${c.code}`, names: [`Details ${n}: ${c.label}`] }))),
   ];
 }
 

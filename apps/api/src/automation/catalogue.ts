@@ -16,7 +16,7 @@ const LD: AutoEntity[] = ['lead', 'deal'];
 
 export type SettingType =
   | 'text' | 'textarea' | 'number' | 'money' | 'person' | 'people' | 'stage' | 'stages' | 'pipeline' | 'select' | 'bool' | 'fields'
-  | 'product' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field'
+  | 'product' | 'seller' | 'template' | 'form' | 'field' | 'date_offset' | 'record_type' | 'item_field'
   /** One of the company's variables; a value for the variable chosen in "variable_id"; a number typed in or read from somewhere. */
   | 'variable' | 'variable_value' | 'operand';
 export type Setting = {
@@ -134,6 +134,7 @@ export const RULES: Def[] = [
   R('create_from_source', 'Manage items', 'Create using source', LD, [
     { key: 'make', label: 'Make', type: 'select', options: opt(['convert', 'Convert the lead (contact, company, deal)'], ['quote', 'A quote from the deal'], ['invoice', 'An invoice from the deal']) },
     { key: 'pipeline_id', label: 'Deal pipeline', type: 'pipeline', hint: 'For converting a lead. Empty: the default pipeline' },
+    { key: 'seller', label: 'My company', type: 'seller', hint: 'For a quote or an invoice: which of your companies issues it' },
     { key: 'keep_activities', label: 'Don’t close the lead’s activities after conversion', type: 'bool', default: false },
   ], { returns: ['deal_id', 'contact_id', 'company_id', 'quote_id', 'invoice_id'] }),
   R('add_event', 'Manage items', 'Add CRM event', ALL, [

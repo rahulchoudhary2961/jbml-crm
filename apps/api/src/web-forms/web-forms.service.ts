@@ -16,7 +16,7 @@ type Ctx = { tenantId: string; userId: string };
 export const MAX_FORMS = 25;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The settings of migration 204; a copy of a form takes them all. */
-const MORE = 'record_type_id, pipeline_id, use_active_deal, title, fail_message, redirect_delay, analytics_id, field_style, shadow, border_sides, page_color';
+const MORE = 'record_type_id, pipeline_id, seller, use_active_deal, title, fail_message, redirect_delay, analytics_id, field_style, shadow, border_sides, page_color';
 const COLUMNS = `id, key, name, target, legacy, thank_you, is_active, submissions, duplicate_mode, fields, consent_required, consent_text, consent_version,
   hidden_names, queue, after_action, redirect_url, recaptcha_site_key, language, show_powered_by, theme, accent, intro, button_text, ${MORE}, created_at, updated_at`;
 
@@ -266,6 +266,11 @@ export class WebFormsService {
       const p = body.pipeline_id || null;
       if (p && !(UUID.test(p) && (await this.db.query(`SELECT 1 FROM pipelines WHERE id = $1`, [p], ctx)).rows.length)) throw new BadRequestException('Choose one of your pipelines');
       set.pipeline_id = p;
+    }
+    if (body.seller !== undefined) {
+      const s = body.seller || null;
+      if (s !== form.seller && s && s !== 'main' && !(typeof s === 'string' && UUID.test(s) && (await this.db.query(`SELECT 1 FROM own_companies WHERE id = $1 AND is_active`, [s], ctx)).rows.length)) throw new BadRequestException('Choose one of your companies');
+      set.seller = s && s !== 'main' ? s.toLowerCase() : s;
     }
     if (body.duplicate_mode !== undefined) {
       if (!(DUPLICATE_MODES as readonly string[]).includes(body.duplicate_mode)) throw new BadRequestException('Choose how to treat duplicates');

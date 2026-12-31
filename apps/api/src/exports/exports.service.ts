@@ -4,6 +4,7 @@ import { CompaniesService } from '../contacts/companies.service.js';
 import { ContactsService } from '../contacts/contacts.service.js';
 import { normalizePhone } from '../common/db-helpers.js';
 import { canSee, CustomFieldsService } from '../custom-fields/custom-fields.service.js';
+import { setCell, setColumns } from '../common/detail-sets.js';
 import { KIND_COLUMN, detailColumns, readTemplates } from '../crm-lists/detail-templates.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { DealsService } from '../deals/deals.service.js';
@@ -109,15 +110,17 @@ export class ExportsService {
 
     const kept = rows.filter((r) => r.include_in_export !== false);
     if (k === 'contacts' || k === 'companies') {
-      // The legal details (CRM-08), only those that somebody has. Import knows these headings; the other sets are for reading.
+      // The legal details (CRM-08), only those that somebody has. Import knows these headings.
       const templates = await readTemplates({ query: (sql, p) => this.db.query(sql, p as any[], ctx) });
       const cols = detailColumns(templates, k === 'contacts' ? 'contact' : 'company').filter((c) => kept.some((r) => r.details?.[c.code]));
       const kinds = new Map(templates.map((t) => [t.id, t.name]));
-      const sets = kept.some((r) => r.detail_sets?.length);
-      const one = (s: Row) => `${s.name}: ${[s.gstin && `GSTIN ${s.gstin}`, s.pan && `PAN ${s.pan}`, oneLine(s.address)].filter(Boolean).join(', ') || 'nothing filled in'}`;
-      header = [...header, ...(cols.length ? [KIND_COLUMN, ...cols.map((c) => c.heading)] : []), ...(sets ? ['Other client details'] : [])];
+      // Each further set has its own columns, numbered from 2, as the main details are the first.
+      const most = Math.max(0, ...kept.map((r) => r.detail_sets?.length ?? 0));
+      const parts = setColumns(templates);
+      const sets = Array.from({ length: most }, (_, i) => parts.filter((c) => c.code === 'name' || kept.some((r) => r.detail_sets?.[i] && setCell(r.detail_sets[i], c.code, kinds))).map((c) => ({ ...c, i }))).flat();
+      header = [...header, ...(cols.length ? [KIND_COLUMN, ...cols.map((c) => c.heading)] : []), ...sets.map((c) => `Details ${c.i + 2}: ${c.label}`)];
       const base = cells;
-      cells = (r) => [...base(r), ...(cols.length ? [kinds.get(r.detail_template_id) ?? '', ...cols.map((c) => oneLine(r.details?.[c.code]))] : []), ...(sets ? [((r.detail_sets ?? []) as Row[]).map(one).join('; ')] : [])];
+      cells = (r) => [...base(r), ...(cols.length ? [kinds.get(r.detail_template_id) ?? '', ...cols.map((c) => oneLine(r.details?.[c.code]))] : []), ...sets.map((c) => (r.detail_sets?.[c.i] ? oneLine(setCell(r.detail_sets[c.i], c.code, kinds)) : ''))];
     }
     const names = await linkedNames(this.db, ctx, defs, kept);
     const file = await exportFile(format, k, capital(k), [...header, ...defs.map((d) => d.label)], kept.map((r) => [...cells(r), ...defs.map((d) => customCell(d, r, people, names))]));

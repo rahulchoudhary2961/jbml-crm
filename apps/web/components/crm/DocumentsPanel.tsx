@@ -165,6 +165,8 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
   const [key, setKey] = useState('');
   /** A deal's document can be of any of our companies; a quote's or invoice's is of the one that issued it (CRM-11). */
   const [seller, setSeller] = useState<string | null | undefined>(undefined);
+  /** Which of the client's details it has: undefined is their default. */
+  const [detailSet, setDetailSet] = useState<string | null | undefined>(undefined);
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [text, setText] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
@@ -188,7 +190,7 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
   useEffect(() => {
     if (!key) return;
     const n = ++seq.current;
-    api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, own_company_id: seller } })
+    api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, own_company_id: seller, detail_set_id: detailSet } })
       .then((p) => {
         if (n !== seq.current) return;
         setPreview(p);
@@ -199,19 +201,19 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
         setProblem('');
       })
       .catch((err: Error) => n === seq.current && setProblem(err.message));
-  }, [key, type, id, seller]);
+  }, [key, type, id, seller, detailSet]);
 
   // Draw the text again as it is edited.
   useEffect(() => {
     if (!preview || preview.template.format !== 'text' || text === preview.content) return;
     const n = ++seq.current;
     const t = setTimeout(() => {
-      api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, content: text, own_company_id: seller } })
+      api<DocPreview>('/documents/preview', { method: 'POST', body: { record_type: type, record_id: id, template_key: key, content: text, own_company_id: seller, detail_set_id: detailSet } })
         .then((p) => n === seq.current && setHtml(p.html))
         .catch(() => {});
     }, 400);
     return () => clearTimeout(t);
-  }, [text, preview, key, type, id, seller]);
+  }, [text, preview, key, type, id, seller, detailSet]);
 
   const save = () =>
     once(async () => {
@@ -219,7 +221,7 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
       try {
         await api('/documents', {
           method: 'POST',
-          body: { record_type: type, record_id: id, template_key: key, name, own_company_id: seller, ...(preview?.template.format === 'docx' ? { values } : { content: text }) },
+          body: { record_type: type, record_id: id, template_key: key, name, own_company_id: seller, detail_set_id: detailSet, ...(preview?.template.format === 'docx' ? { values } : { content: text }) },
         });
         onSaved();
       } catch (err) {
@@ -251,6 +253,13 @@ function MakeDialog({ type, id, onClose, onSaved }: { type: DocRecordType; id: s
             </select>
           </Labeled>
           {type === 'deal' && <SellerSelect value={seller} onChange={setSeller} hint="Changing it fills the text in again." />}
+          {type === 'deal' && !!preview?.bill_sets.length && (
+            <Labeled label="Client’s details">
+              <select className={fieldClass} value={(detailSet === undefined ? preview.detail_set_id : detailSet) ?? 'main'} onChange={(e) => setDetailSet(e.target.value === 'main' ? null : e.target.value)}>
+                {preview.bill_sets.map((s) => <option key={s.id ?? 'main'} value={s.id ?? 'main'}>{s.name}{s.gstin ? ` · ${s.gstin}` : ' · no GSTIN'}</option>)}
+              </select>
+            </Labeled>
+          )}
           {problem && <p role="alert" className="text-sm text-danger-text">{problem}</p>}
           {!preview && !problem && <Skeleton className="h-40 w-full" />}
           {preview && (

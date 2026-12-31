@@ -1,6 +1,7 @@
 'use client';
 
 import { Labeled, fieldBase, fieldClass } from '@/components/ui';
+import { SellerSetting } from './SellerSelect';
 import { cn } from '@/components/ui/cn';
 import { isNumeric, type AutoEntity, type Catalogue, type CompanyValue, type Def, type FieldDef, type Setting, type StageRow } from '@/lib/automation';
 import { Captioned, ManyValues, TextWithTokens, ValueInput, type Token } from './ValueInput';
@@ -132,6 +133,8 @@ export function SettingInput({ s, value, onChange, cat, target, type, settings, 
       return pick(s.required ? 'Choose a stage' : 'The first stage', stages.map((x) => ({ id: x.key, name: x.name })));
     case 'stages':
       return <Checks label={label} value={value} onChange={onChange} hint={s.hint} options={target.stages.map((x) => ({ id: x.key, name: x.name }))} />;
+    case 'seller':
+      return <SellerSetting label={label} hint={s.hint} value={value ?? null} onChange={onChange} />;
     case 'product':
       return pick(s.required ? 'Choose a product' : 'Any product', cat.products);
     case 'template':

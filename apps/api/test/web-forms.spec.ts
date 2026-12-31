@@ -532,6 +532,23 @@ describe('Web forms', () => {
     });
   });
 
+  it('a quote form quotes as the company of ours it names (CRM-11), and as the default one when that is switched off', async () => {
+    const [own] = await rows("INSERT INTO own_companies (tenant_id, name, prefix, state) VALUES ($1, 'Form Traders', 'FT', '29') RETURNING id", [tenant]);
+    const { key, id } = await mk('quote', [f('contact.name', 'Name'), f('contact.phones', 'Phone')], { seller: own.id });
+    const quote = async (phone: string) => (await rows('SELECT own_company_id, invoice_number FROM invoices WHERE id = $1', [(await send(key, { 'contact.name': 'Quo Ted', 'contact.phones': [phone] })).record_id]))[0];
+    expect(await quote('9811100881')).toMatchObject({ own_company_id: own.id, invoice_number: expect.stringMatching(/^Q\/FT\//) });
+    await rows('UPDATE own_companies SET is_active = false WHERE id = $1', [own.id]);
+    expect((await quote('9811100882')).own_company_id).toBeNull();
+    await rows('UPDATE own_companies SET is_active = true WHERE id = $1', [own.id]);
+    await rows('INSERT INTO crm_settings (tenant_id, default_seller_id) VALUES ($1, $2) ON CONFLICT (tenant_id) DO UPDATE SET default_seller_id = EXCLUDED.default_seller_id', [tenant, own.id]);
+    await forms.update(A(), id, { seller: 'main' });
+    expect((await quote('9811100883')).own_company_id).toBeNull();
+    await forms.update(A(), id, { seller: null });
+    expect((await quote('9811100884')).own_company_id).toBe(own.id);
+    await expect(forms.update(A(), id, { seller: tenant })).rejects.toThrow(/one of your companies/);
+    await rows('UPDATE crm_settings SET default_seller_id = NULL WHERE tenant_id = $1', [tenant]);
+  });
+
   it('asks the client’s legal details (CRM-08), checks them, and fills them in on a new and a known client', async () => {
     const meta = (await forms.meta(A())) as any;
     const keys = meta.catalog.contact.map((x: any) => x.key);

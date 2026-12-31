@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg';
 import QRCode from 'qrcode';
 import { canEditSql, requireCan, type Entity } from '../common/access.js';
 import { pickSeller, readSeller } from '../common/sellers.js';
-import { withDetailSet } from '../common/detail-sets.js';
+import { cleanSetId, withDetailSet, type DetailSet } from '../common/detail-sets.js';
 import { GST_STATES } from '../common/gst.js';
 import { DatabaseService } from '../database/database.service.js';
 import { cleanBody, cleanLine, dayText, istDay, mergeBody } from '../email-templates/merge.js';
@@ -139,7 +139,7 @@ export class DocumentsService {
   }
 
   /** Reads the record as the person (row security applies: a record they cannot see is "not found") and the company's details. */
-  private async load(client: PoolClient, ctx: Ctx, kind: RecordKind, id: string, tpl: Template, sellerId?: unknown) {
+  private async load(client: PoolClient, ctx: Ctx, kind: RecordKind, id: string, tpl: Template, sellerId?: unknown, setId?: unknown) {
     // A quote or invoice prints the company that issued it. On a deal's document the person chooses, else it is the default seller (CRM-11).
     const issued = kind === 'deal' ? undefined : (await client.query(`SELECT own_company_id AS id FROM invoices WHERE id = $1 AND invoice_type = $2`, [id, kind])).rows[0];
     if (kind !== 'deal' && !issued) throw new NotFoundException(`${kind === 'quote' ? 'Quote' : 'Invoice'} not found`);
@@ -164,6 +164,8 @@ export class DocumentsService {
     let notes: string | null = null;
     let terms: string | null = null;
     let paid = 0;
+    /** The client's sets of details to choose from on a deal's document, and the one used. */
+    let bill: { set: string | null; sets: { id: string | null; name: string; gstin: string | null }[] } | undefined;
     const only = tpl.itemKind ?? 'all';
     if (kind === 'deal') {
       const d = (await client.query(`SELECT * FROM deals WHERE id = $1`, [id])).rows[0];
@@ -176,8 +178,9 @@ export class DocumentsService {
       const company = companyId ? (await client.query(`SELECT name, gstin, billing_address, state_code, detail_sets, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId])).rows[0] : null;
       const personName = contact ? [contact.first_name, contact.last_name].filter(Boolean).join(' ') : null;
       const own = company?.state_code ?? (company ? null : contact?.gstin?.slice(0, 2)) ?? contact?.state_code ?? null;
-      // A deal's document has the client's default details; a quote or invoice the ones chosen on it (CRM-08).
-      billTo = await withDetailSet(client, {
+      // A deal's document has the chosen details of the client, else their default; a quote or invoice the ones chosen on it (CRM-08).
+      const all = ((company ?? contact)?.detail_sets ?? []) as DetailSet[];
+      const billed = await withDetailSet(client, {
         name: company ? (personName ? `${company.name} (${personName})` : company.name) : personName,
         address: contact?.billing_address ?? company?.billing_address ?? null,
         gstin: (company ? company.gstin : contact?.gstin) ?? null,
@@ -185,7 +188,9 @@ export class DocumentsService {
         phone: contact?.phone_normalized ?? null,
         email: contact?.email ?? null,
         state: own,
-      }, (company ?? contact)?.detail_sets ?? null, undefined, !company);
+      }, all, cleanSetId(setId), !company);
+      billTo = billed;
+      bill = { set: billed.set, sets: all.length ? [{ id: null, name: 'Main details', gstin: (company ? company.gstin : contact?.gstin) ?? null }, ...all.map((s) => ({ id: s.id, name: s.name, gstin: s.gstin }))] : [] };
       const state = billTo.state;
       place = state;
       lines = await dealDocumentLines(client, id, only);
@@ -257,7 +262,7 @@ export class DocumentsService {
       me: { name: person(ctx.userId)?.full_name ?? null, email: person(ctx.userId)?.email ?? null },
       signatory: tpl.printSignature ? assets?.signatory ?? null : null,
     };
-    return { data, assets, upiLink, sellerId: seller.id };
+    return { data, assets, upiLink, sellerId: seller.id, bill };
   }
 
   private flags(data: DocData, images: DocImages, tpl: Template) {
@@ -291,7 +296,7 @@ export class DocumentsService {
     if (tpl.recordType !== kind) throw new BadRequestException(`That template is for ${tpl.recordType === 'quote' ? 'quotes' : `${tpl.recordType}s`}`);
     await this.assertPipeline(ctx, tpl, kind, id);
     return this.db.transaction(async (client) => {
-      const { data, assets, upiLink, sellerId } = await this.load(client, ctx, kind, id, tpl, body.own_company_id);
+      const { data, assets, upiLink, sellerId, bill } = await this.load(client, ctx, kind, id, tpl, body.own_company_id, body.detail_set_id);
       const images = await this.images(ctx, tpl, assets, upiLink);
       const values = documentValues(data, this.flags(data, images, tpl), istDay(new Date()));
       let fields: { key: string; value: string }[] | undefined;
@@ -314,6 +319,8 @@ export class DocumentsService {
         can_save: canSave === true,
         totals: data.totals,
         own_company_id: sellerId,
+        bill_sets: bill?.sets ?? [],
+        detail_set_id: bill?.set ?? null,
       };
     }, ctx);
   }
@@ -333,7 +340,7 @@ export class DocumentsService {
         const ok = await this.canEdit(client, kind, id);
         if (ok === null) throw new NotFoundException('Record not found');
         if (!ok) throw new ForbiddenException('You can see this record but your role does not let you change it, so you cannot save a document on it.');
-        const { data, assets, upiLink, sellerId } = await this.load(client, ctx, kind, id, tpl, body.own_company_id);
+        const { data, assets, upiLink, sellerId } = await this.load(client, ctx, kind, id, tpl, body.own_company_id, body.detail_set_id);
         const images = await this.images(ctx, tpl, assets, upiLink);
         const values = documentValues(data, this.flags(data, images, tpl), istDay(new Date()));
         let content: string;

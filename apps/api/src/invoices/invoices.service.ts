@@ -11,7 +11,7 @@ import { bulkRecords } from '../common/bulk.js';
 import { canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
 import { CF_CODE, UUID } from '../common/list-sql.js';
 import { pickSeller, readSeller } from '../common/sellers.js';
-import { withDetailSet, type DetailSet } from '../common/detail-sets.js';
+import { cleanSetId, withDetailSet, type DetailSet } from '../common/detail-sets.js';
 import { DEADLINE, DEADLINE_BUCKETS, cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
 import { checkMove, cleanStatus, hasInvoice, lockDocument, outcomeOf, type DocumentKind } from './status-rules.js';
 
@@ -64,7 +64,7 @@ export interface NewInvoice {
   place_of_supply?: string;
   /** Which of the customer's sets of details to bill (CRM-08): null is the main ones; left out, the customer's default. */
   detail_set_id?: string | null;
-  /** Which of our own companies issues it (CRM-11): null is the main one; left out, the default seller. It cannot change later: the number is in its series. */
+  /** Which of our own companies issues it (CRM-11): null is the main one; left out, the default seller. Changed later, the document gets the next number of the other company. */
   own_company_id?: string | null;
   notes?: string;
   terms_conditions?: string;
@@ -76,12 +76,6 @@ export interface NewInvoice {
 }
 
 const MAX_NEW_LINES = 200;
-
-function cleanSetId(v: unknown): string | null | undefined {
-  if (v === undefined || v === null) return v;
-  if (typeof v !== 'string' || !UUID.test(v)) throw new BadRequestException('Those details are not this customer’s. Choose them again');
-  return v;
-}
 
 @Injectable()
 export class InvoicesService {
@@ -108,16 +102,18 @@ export class InvoicesService {
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${tenantId}:${financialYear}:${type}`]);
     // A quote in the recycle bin keeps its number until it is purged, so it counts here (the number is unique).
     await showDeleted(client);
-    // Every number in the company counts, not only the ones this person can see.
+    const series = `${type === 'quote' ? 'Q/' : ''}${seller.prefix ? `${seller.prefix}/` : ''}${financialYear}/`;
+    // Every number in the company counts, not only the ones this person can see. So does one that a sent document had before it moved.
     const result = await withCompanyWide(client, () =>
       client.query(
-        `SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number, '\\d+$') AS INTEGER)), 0) as max_num
-         FROM invoices WHERE financial_year = $1 AND invoice_type = $2 AND own_company_id IS NOT DISTINCT FROM $3::uuid`,
-        [financialYear, type, seller.id]
+        `SELECT COALESCE(MAX(CAST(SUBSTRING(n, '\\d+$') AS INTEGER)), 0) as max_num FROM (
+           SELECT invoice_number AS n FROM invoices WHERE financial_year = $1 AND invoice_type = $2 AND own_company_id IS NOT DISTINCT FROM $3::uuid
+           UNION ALL SELECT f FROM invoices, unnest(former_numbers) f WHERE former_numbers <> '{}' AND invoice_type = $2 AND starts_with(f, $4)) x`,
+        [financialYear, type, seller.id, series]
       )
     );
     const nextNum = (result.rows[0]?.max_num || 0) + 1;
-    return `${type === 'quote' ? 'Q/' : ''}${seller.prefix ? `${seller.prefix}/` : ''}${financialYear}/${String(nextNum).padStart(5, '0')}`;
+    return `${series}${String(nextNum).padStart(5, '0')}`;
   }
 
   calculateGST(subtotalInPaise: number, gstRate: number, placeOfSupply: string, tenantState?: string) {
@@ -479,9 +475,9 @@ export class InvoicesService {
     return inv;
   }
 
-  /** Change the invoice header: customer, dates, place of supply, notes and terms. */
+  /** Change the invoice header: the company of ours that issues it (it is then numbered in that company's series), customer, dates, place of supply, notes and terms. */
   async updateInvoice(tenantId: string, invoiceId: string, body: Record<string, unknown>, userId?: string) {
-    const allowed = ['contact_id', 'detail_set_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions', 'custom'];
+    const allowed = ['own_company_id', 'contact_id', 'detail_set_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions', 'custom'];
     const unknown = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     await this.db.transaction(async (client) => {
@@ -489,6 +485,21 @@ export class InvoicesService {
       const sets: string[] = [];
       const values: unknown[] = [invoiceId];
       const set = (col: string, v: unknown) => sets.push(`${col} = $${values.push(v)}`);
+      if (body.own_company_id !== undefined) {
+        const cur = (await client.query(`SELECT own_company_id, financial_year, terms_conditions, invoice_number FROM invoices WHERE id = $1`, [invoiceId])).rows[0];
+        const to = (body.own_company_id as string | null) || null;
+        if (to !== cur.own_company_id) {
+          const [was, seller] = [await readSeller(client, cur.own_company_id), await pickSeller(client, to)];
+          const number = await this.nextNumber(client, tenantId, cur.financial_year, inv.invoice_type as 'quote' | 'invoice', seller);
+          set('own_company_id', seller.id);
+          set('invoice_number', number);
+          if (inv.status !== 'draft') sets.push(`former_numbers = former_numbers || $${values.push(cur.invoice_number)}::text`);
+          // The usual terms of the company before are not this one's; terms somebody wrote stay.
+          if (body.terms_conditions === undefined && (cur.terms_conditions ?? null) === (was.invoice_terms ?? null)) set('terms_conditions', seller.invoice_terms);
+          for (const [field, a, b] of [['My company', was.name, seller.name], ['Number', cur.invoice_number, number]])
+            await client.query(`INSERT INTO crm_history (tenant_id, invoice_id, kind, field, old_value, new_value, user_id) VALUES ($1, $2, 'field', $3, $4, $5, $6)`, [tenantId, invoiceId, field, a, b, userId ?? null]);
+        }
+      }
       if (body.contact_id !== undefined || body.detail_set_id !== undefined) {
         const was = (await client.query(`SELECT contact_id FROM invoices WHERE id = $1`, [invoiceId])).rows[0].contact_id as string | null;
         const contactId = body.contact_id === undefined ? was : (body.contact_id as string) || null;
