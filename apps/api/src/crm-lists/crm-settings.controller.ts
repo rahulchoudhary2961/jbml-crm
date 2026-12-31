@@ -5,8 +5,8 @@ import { REPEAT_SCENARIOS } from '../leads/repeat-scenario.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The company's CRM settings. Everyone reads them; people with the "CRM settings" right change them. */
-export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false, deal_cycle_days: null as number | null, close_date_on_finish: false };
-const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates, deal_cycle_days, close_date_on_finish';
+export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false, deal_cycle_days: null as number | null, close_date_on_finish: false, default_lead_view: 'list', default_deal_view: 'board', default_invoice_view: 'list', close_on_convert: [] as string[] };
+const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates, deal_cycle_days, close_date_on_finish, default_lead_view, default_deal_view, default_invoice_view, close_on_convert';
 
 @Controller('crm-settings')
 @UseGuards(AuthGuard)
@@ -47,7 +47,18 @@ export class CrmSettingsController {
     if (cycle !== undefined && cycle !== null && (!Number.isInteger(cycle) || cycle < 1 || cycle > 730)) {
       throw new BadRequestException('deal_cycle_days must be a whole number of days from 1 to 730, or null for no date');
     }
-    if (cycle === undefined && finish === undefined && repeat === undefined && scenario === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined && auto === undefined) throw new BadRequestException('Nothing to change');
+    // How lists open (default_*_view), and which planned activities a conversion marks done (close_on_convert).
+    const views = (['default_lead_view', 'default_deal_view', 'default_invoice_view'] as const).map((f) => {
+      const v = body?.[f];
+      if (v !== undefined && v !== 'list' && v !== 'board') throw new BadRequestException(`${f} must be list or board`);
+      return (v ?? null) as string | null;
+    });
+    const closing = body?.close_on_convert;
+    if (closing !== undefined && (!Array.isArray(closing) || closing.some((x) => !['call', 'meeting', 'todo', 'email'].includes(x)))) {
+      throw new BadRequestException('close_on_convert lists any of call, meeting, todo and email');
+    }
+    const listsChanged = closing !== undefined || views.some((v) => v !== null);
+    if (!listsChanged && cycle === undefined && finish === undefined && repeat === undefined && scenario === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined && auto === undefined) throw new BadRequestException('Nothing to change');
     if (valid !== undefined && valid !== null && (!Number.isInteger(valid) || valid < 1 || valid > 365)) {
       throw new BadRequestException('quote_valid_days must be a whole number of days from 1 to 365, or null for no date');
     }
@@ -55,6 +66,16 @@ export class CrmSettingsController {
     if (repeat !== undefined && typeof repeat !== 'boolean') throw new BadRequestException('repeat_sales must be true or false');
     if (window !== undefined && (!Number.isInteger(window) || window < 1 || window > 1440)) {
       throw new BadRequestException('planned_window_minutes must be a whole number of minutes from 1 to 1440');
+    }
+    // Saved on their own, after the row is sure to exist.
+    if (listsChanged) {
+      await this.db.query(`INSERT INTO crm_settings (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING`, [req.tenantId], { tenantId: req.tenantId, userId: req.userId });
+      await this.db.query(
+        `UPDATE crm_settings SET default_lead_view = COALESCE($2, default_lead_view), default_deal_view = COALESCE($3, default_deal_view),
+                default_invoice_view = COALESCE($4, default_invoice_view), close_on_convert = COALESCE($5::text[], close_on_convert), updated_at = now() WHERE tenant_id = $1`,
+        [req.tenantId, ...views, closing === undefined ? null : [...new Set(closing)]],
+        { tenantId: req.tenantId, userId: req.userId }
+      );
     }
     const r = await this.db.query(
       `INSERT INTO crm_settings (tenant_id, repeat_sales, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, repeat_scenario, auto_merge_duplicates, deal_cycle_days, close_date_on_finish)

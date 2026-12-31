@@ -13,6 +13,7 @@ import { LayoutFields } from '@/components/crm/LayoutFields';
 import { Button, KpiTile, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { useCompanyLayout } from '@/lib/company-layout';
 import { downloadExport, waNumber, type ExportFormat } from '@/lib/csv';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
 import { formatDay, parseRupees, rupees, type Pipeline, type Stage } from '@/lib/deals';
@@ -124,6 +125,7 @@ export function InvoicesView() {
   const [dir, setDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(0);
   const [layout, setLayout] = useState<Layout>('list');
+  const companyLayout = useCompanyLayout('default_invoice_view', 'list', setLayout);
   const [stages, setStages] = useState<DocumentStage[]>([]);
   const [team, setTeam] = useState<Person[]>([]);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
@@ -295,7 +297,8 @@ export function InvoicesView() {
     setCustom(Object.fromEntries(Object.entries(f).filter(([k, val]) => CUSTOM_CODE.test(k) && val)));
     // A view saved before this list had columns to choose holds none: it opens with the usual ones.
     setColumnsOf((c) => ({ ...c, [tab]: v?.columns.length ? v.columns : USUAL[tab] }));
-    setLayout(v?.layout === 'board' || v?.layout === 'activities' ? v.layout : 'list');
+    if (v?.layout) companyLayout.chosen();
+    setLayout(v?.layout === 'board' || v?.layout === 'activities' ? v.layout : v ? 'list' : companyLayout.initial());
     setSort(f.sort || 'date');
     setDir(f.dir === 'asc' ? 'asc' : f.sort && f.dir !== 'desc' ? 'asc' : 'desc');
     setPage(0);
@@ -449,7 +452,7 @@ export function InvoicesView() {
                 key={l}
                 type="button"
                 aria-pressed={layout === l}
-                onClick={() => { setLayout(l); setTicked(new Set()); }}
+                onClick={() => { companyLayout.chosen(); setLayout(l); setTicked(new Set()); }}
                 className={cn('h-9 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : i === all.length - 1 ? '-ml-px rounded-r' : '-ml-px', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
               >
                 {LAYOUT_LABEL[l]}

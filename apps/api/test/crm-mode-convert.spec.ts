@@ -91,6 +91,18 @@ describe('Converting active leads on a mode switch', () => {
     expect((await made(id)).status).toBe(r.converted ? 'converted' : 'new');
   });
 
+  it('marks done only the kinds the company chose, on any conversion', async () => {
+    await admin.query(`INSERT INTO crm_settings (tenant_id, close_on_convert) VALUES ($1, '{todo}') ON CONFLICT (tenant_id) DO UPDATE SET close_on_convert = '{todo}'`, [tenant]);
+    const id = await lead('By setting', null);
+    const todo = await activity(id);
+    const call = (await admin.query(`INSERT INTO crm_activities (tenant_id, lead_id, kind, subject, deadline, responsible_id) VALUES ($1, $2, 'call', 'Ring', now() + interval '1 day', $3) RETURNING id`, [tenant, id, owner])).rows[0].id;
+    await as(owner, () => conversion.convertLead({ tenantId: tenant, userId: owner }, id, {}));
+    const done = async (a: string) => (await admin.query(`SELECT completed_at FROM crm_activities WHERE id = $1`, [a])).rows[0].completed_at;
+    expect(await done(todo)).not.toBeNull();
+    expect(await done(call)).toBeNull();
+    await admin.query(`UPDATE crm_settings SET close_on_convert = '{}' WHERE tenant_id = $1`, [tenant]);
+  });
+
   it('refuses a client choice it does not know', async () => {
     const id = await lead('Dev', null);
     await expect(as(owner, () => conversion.convertMany({ tenantId: tenant, userId: owner }, [id], { client: 'vendor' as never }))).rejects.toThrow('client must be');

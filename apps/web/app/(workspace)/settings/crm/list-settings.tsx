@@ -1,0 +1,82 @@
+'use client';
+
+import { useState } from 'react';
+import { Button } from '@/components/ui';
+import { api } from '@/lib/api';
+import { useOnce } from '@/lib/use-once';
+
+export interface ListChoices {
+  default_lead_view: 'list' | 'board';
+  default_deal_view: 'list' | 'board';
+  default_invoice_view: 'list' | 'board';
+  close_on_convert: string[];
+}
+
+const LISTS = [['default_lead_view', 'Leads'], ['default_deal_view', 'Deals'], ['default_invoice_view', 'Quotes and invoices']] as const;
+const KINDS = [['call', 'Calls'], ['meeting', 'Meetings'], ['todo', 'To-dos'], ['email', 'Emails']] as const;
+
+/** How the lists open, and which planned activities a lead's conversion marks done. */
+export function ListSettings({ data, canEdit, onSaved }: { data: ListChoices; canEdit: boolean; onSaved: (patch: ListChoices) => void }) {
+  const [f, setF] = useState<ListChoices>(data);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, once] = useOnce();
+  const change = (patch: Partial<ListChoices>) => {
+    setF((x) => ({ ...x, ...patch }));
+    setNotice(null);
+  };
+  const save = () =>
+    once(async () => {
+      setNotice(null);
+      try {
+        const { default_lead_view, default_deal_view, default_invoice_view, close_on_convert } = f;
+        const body = { default_lead_view, default_deal_view, default_invoice_view, close_on_convert };
+        await api('/crm-settings', { method: 'PUT', body });
+        onSaved(body);
+        setNotice({ ok: true, text: 'Saved.' });
+      } catch (err) {
+        setNotice({ ok: false, text: err instanceof Error ? err.message : 'Could not save' });
+      }
+    });
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="lists-title">
+      <h2 id="lists-title" className="text-lg font-semibold">
+        Lists and conversion
+      </h2>
+      <p className="text-base text-ink-500">How each list opens for someone who has no default view of their own.</p>
+      <fieldset disabled={!canEdit} className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {LISTS.map(([key, label]) => (
+            <label key={key} className="flex flex-col gap-1">
+              <span className="text-sm font-medium text-ink-700">{label}</span>
+              <select className="h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring" value={f[key]} onChange={(e) => change({ [key]: e.target.value as 'list' | 'board' })}>
+                <option value="list">List</option>
+                <option value="board">Board</option>
+              </select>
+            </label>
+          ))}
+        </div>
+        <p className="text-base text-ink-500">When a lead is converted, mark these planned activities done. The others move to the new record still open.</p>
+        <div className="flex flex-wrap gap-4">
+          {KINDS.map(([kind, label]) => (
+            <label key={kind} className="flex items-center gap-2 text-base">
+              <input type="checkbox" checked={f.close_on_convert.includes(kind)} onChange={(e) => change({ close_on_convert: e.target.checked ? [...f.close_on_convert, kind] : f.close_on_convert.filter((k) => k !== kind) })} />
+              {label}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {notice && (
+        <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-sm text-success-strong' : 'text-sm text-danger-text'}>
+          {notice.text}
+        </p>
+      )}
+      {canEdit && (
+        <div>
+          <Button variant="primary" disabled={busy} onClick={() => void save()}>
+            Save
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}

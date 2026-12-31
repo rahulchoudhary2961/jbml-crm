@@ -2,7 +2,7 @@
 
 Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
 
-**Still not built** (each is marked in its article below): record views and exports in an activity log (ADM-10, a P0 requirement that belongs to the whole product and is still to do in [docs/ROADMAP.md](docs/ROADMAP.md)); form layouts per department; template access by employee or department; templates for products or services only; a default list or board view; customer name format; relative times; hiding old activity status on cards; choosing which activities close on conversion (the mode switch has this, single conversion does not); switching workflow events off on the timeline; one "Dependencies" tab on a contact. Several own companies and templates per kind of client wait for a decision. **Gap** is missing. **Owner** needs a decision. **Left out** is a provider, Market, AI, mobile or a PRD choice. The captured Bitrix24 script reference starts below this section.
+**Still not built** (each is marked in its article below): form layouts per department; template access by employee or department; templates for products or services only; customer name format; relative times; hiding old activity status on cards; switching workflow events off on the timeline; one "Dependencies" tab on a contact; several own companies with a default seller; detail templates for individuals, proprietors and companies.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -27,13 +27,14 @@ Left out: callback, Facebook lead ads, payments in forms. Choosing and reorderin
 ## 24487328 Other CRM settings
 Built: products outside the catalogue (switch), repeat leads, duplicate search and automatic merging, recycle bin, currencies, completed activities stay on the record, tasks stay when a record is deleted, a new record is saved on conversion.
 **Added:** usual deal length (a new deal without a close date gets one that many days out), and a switch that dates a deal the day it is won or lost. Both are off until set. The usual length does not apply to imported deals (a file's blank stays blank) or to deals made by a recurring schedule (which has its own dates).
-**Gap, smaller:** default list or board view, customer name format, relative times, hiding old activity status on cards, choosing which activities close on conversion (open ones move to the new record today).
-**Gap (ADM-10):** viewing and exporting records are not logged; deletions are in the change history.
+**Added:** default list or board view for leads, deals, and quotes and invoices; choosing which kinds of planned activity a lead's conversion marks done (the rest move to the new record).
+**Gap, smaller:** customer name format, relative times, hiding old activity status on cards.
+**Added (ADM-10):** an activity log of sign-ins, settings and user changes, exports, deletions and, when switched on, record views with a grouping time. Nobody can edit or delete an entry.
 Left out: SMS, calendar events for calls, sending to outside email addresses, "Sent by" signature, telephony link format, old dropdown lists, rules for Market apps. Recycle bin per type: we keep every type.
 
 ## 24353440 Company details
 Built: name, GSTIN, PAN, state, address, phone, email, bank accounts with a default, logo, stamp, signature, who may change them.
-**Owner:** several own companies, a default seller and a choice per document. It changes GSTIN, tax and invoice numbering (CRM-11).
+**To build (go-ahead 1 Jan 2027):** several own companies, a default seller and a choice per document. It changes GSTIN, tax and invoice numbering (CRM-11).
 **Added:** website on the company profile, and as a document merge field.
 
 ## 25461591 Document templates
@@ -43,7 +44,7 @@ Built: own templates in text or Word, built-in ones, company, logo, bank, stamp,
 Left out: templates of other countries, per-country formats (India formats only).
 
 ## 25770635 Detail templates
-Differs: contacts and companies have fixed Indian fields (GSTIN, state, PAN, addresses) and any number of custom fields. **Owner:** templates per kind of client (individual, proprietor, company) only if customers need them.
+Differs: contacts and companies have fixed Indian fields (GSTIN, state, PAN, addresses) and any number of custom fields. **To build (go-ahead 1 Jan 2027):** templates per kind of client (individual, proprietor, company).
 
 ## 25909195 Create from another record
 Built: all seven results from a lead; quote and invoice from a deal; deal and invoice from a quote; products and custom fields carry over; fields the new record lacks can be created; permissions checked; shown on the timeline.

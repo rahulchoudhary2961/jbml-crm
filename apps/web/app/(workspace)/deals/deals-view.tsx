@@ -16,6 +16,7 @@ import { StageColorSelect, StageDot } from '@/components/crm/StageColor';
 import { Button, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api, ApiError } from '@/lib/api';
+import { useCompanyLayout } from '@/lib/company-layout';
 import { finalStages, formatDay, stageNameOf, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { currencyOf, money, useCurrencies } from '@/lib/currencies';
 import { formatMoney } from '@/lib/format';
@@ -135,6 +136,7 @@ export function DealsView() {
   /** Filters on custom fields (ADM-13), by field code. */
   const [customFilters, setCustomFilters] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState<ViewLayout>('board');
+  const companyLayout = useCompanyLayout('default_deal_view', 'board', setLayout);
   const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS);
   // Custom fields (ADM-13) can be list columns too, and go into the export.
   const customDefs = useCustomFields('deal');
@@ -301,7 +303,8 @@ export function DealsView() {
     setRepeat(f.repeat ?? 'any');
     setCounter(DEAL_COUNTERS.some((c) => c.id === f.counter) ? (f.counter as DealCounter) : '');
     setColumns(v ? v.columns : DEFAULT_COLUMNS);
-    setLayout(v?.layout ?? 'board');
+    if (v?.layout) companyLayout.chosen();
+    setLayout(v?.layout ?? companyLayout.initial());
     setSelected(new Set());
     setPage(0);
   };
@@ -588,7 +591,7 @@ export function DealsView() {
               key={l}
               type="button"
               aria-pressed={layout === l}
-              onClick={() => setLayout(l)}
+              onClick={() => { companyLayout.chosen(); setLayout(l); }}
               className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : i === all.length - 1 ? '-ml-px rounded-r' : '-ml-px', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
             >
               {l === 'list' ? 'List' : l === 'board' ? 'Board' : l === 'activities' ? 'Activities' : 'Calendar'}

@@ -10,6 +10,7 @@ import { ListSelect } from '@/components/crm/ListSelect';
 import { Button, Labeled, Modal, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { useCompanyLayout } from '@/lib/company-layout';
 import { parseRupees, rupees } from '@/lib/deals';
 import { amountText, currencyOf, ensureCurrencies, parseAmount, useCurrencies } from '@/lib/currencies';
 import { CallLog } from '@/components/crm/CallLog';
@@ -265,6 +266,7 @@ function LeadsScreen() {
   const [page, setPage] = useState(0);
   const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS);
   const [layout, setLayout] = useState<ViewLayout>('list');
+  const companyLayout = useCompanyLayout('default_lead_view', 'list', setLayout);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overStatus, setOverStatus] = useState<LeadStatus | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -524,7 +526,8 @@ function LeadsScreen() {
     setSort(s);
     setDir(f.dir === 'asc' || f.dir === 'desc' ? f.dir : DOWN_FIRST.includes(s) ? 'desc' : 'asc');
     setColumns(v ? v.columns : DEFAULT_COLUMNS);
-    setLayout(v?.layout ?? 'list');
+    if (v?.layout) companyLayout.chosen();
+    setLayout(v?.layout ?? companyLayout.initial());
     setPage(0);
     setSelected(new Set());
     setAllMatching(false);
@@ -849,7 +852,7 @@ function LeadsScreen() {
               key={l}
               type="button"
               aria-pressed={layout === l}
-              onClick={() => setLayout(l)}
+              onClick={() => { companyLayout.chosen(); setLayout(l); }}
               className={cn('h-7 border border-line px-3 text-sm font-medium', i === 0 ? 'rounded-l' : i === all.length - 1 ? '-ml-px rounded-r' : '-ml-px', layout === l ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-subtle')}
             >
               {l === 'list' ? 'List' : l === 'board' ? 'Board' : l === 'activities' ? 'Activities' : 'Calendar'}

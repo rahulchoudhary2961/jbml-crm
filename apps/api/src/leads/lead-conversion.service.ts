@@ -393,9 +393,13 @@ export class LeadConversionService {
         [leadId, deal ? 'deal' : contact ? 'contact' : 'company', deal ? deal.id : contact ? contact.id : companyId]
       );
       // Open activities (CRM-31) follow it too; finished ones stay on the lead as its history.
-      if (data.complete_activities) {
+      // All of them when this conversion asks for it, otherwise the kinds the company's CRM settings name. An unanswered enquiry always stays open.
+      const closing: string[] = data.complete_activities
+        ? ['call', 'meeting', 'todo', 'email']
+        : (await client.query(`SELECT close_on_convert FROM crm_settings`)).rows[0]?.close_on_convert ?? [];
+      if (closing.length) {
         await withCompanyWide(client, () =>
-          client.query(`UPDATE crm_activities SET completed_at = now(), completed_by = $2, updated_at = now() WHERE lead_id = $1 AND completed_at IS NULL AND kind <> 'incoming'`, [leadId, ctx.userId ?? null])
+          client.query(`UPDATE crm_activities SET completed_at = now(), completed_by = $2, updated_at = now() WHERE lead_id = $1 AND completed_at IS NULL AND kind = ANY($3::text[])`, [leadId, ctx.userId ?? null, closing])
         );
       }
       const moveTo = deal ? (['deal_id', deal.id] as const) : contact ? (['contact_id', contact.id] as const) : companyId ? (['company_id', companyId] as const) : null;

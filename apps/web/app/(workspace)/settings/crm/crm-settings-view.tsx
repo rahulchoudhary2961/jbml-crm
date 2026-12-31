@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { ActiveLeadsChoice, ConvertResult, KEEP_LEADS, convertLeads, type ConvertChoice, type ConvertOutcome } from './convert-active-leads';
 import { Button, Skeleton } from '@/components/ui';
+import { ListSettings } from './list-settings';
 import { api } from '@/lib/api';
 import { hasRight, useAccess } from '@/lib/access';
 import { setCrmMode, type CrmMode } from '@/lib/crm-mode';
@@ -23,6 +24,10 @@ interface CrmSettings {
   quote_valid_days: number | null;
   deal_cycle_days: number | null;
   close_date_on_finish: boolean;
+  default_lead_view: 'list' | 'board';
+  default_deal_view: 'list' | 'board';
+  default_invoice_view: 'list' | 'board';
+  close_on_convert: string[];
 }
 
 /**
@@ -350,6 +355,7 @@ export function CrmSettingsView() {
           )}
         </section>
       )}
+      {data && !error && <ListSettings data={data} canEdit={canEdit} onSaved={(patch) => setData({ ...data, ...patch })} />}
       {data && !error && (
         <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="cycle-title">
           <h2 id="cycle-title" className="text-lg font-semibold">

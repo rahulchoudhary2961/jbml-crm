@@ -178,8 +178,8 @@ describe('Repeat leads and deals', () => {
     // Only people with the CRM settings right change it.
     await expect(settings.save({ tenantId: tenant, userId: raj }, { repeat_sales: false })).rejects.toBeInstanceOf(ForbiddenException);
     await expect(settings.save({ tenantId: tenant, userId: ann }, { repeat_sales: 'no' })).rejects.toThrow(/true or false/);
-    expect(await settings.save({ tenantId: tenant, userId: ann }, { repeat_sales: false })).toEqual({ repeat_scenario: 'open', repeat_sales: false, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false, deal_cycle_days: null, close_date_on_finish: false });
-    expect(await settings.get({ tenantId: tenant, userId: raj })).toEqual({ repeat_scenario: 'open', repeat_sales: false, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false, deal_cycle_days: null, close_date_on_finish: false });
+    expect(await settings.save({ tenantId: tenant, userId: ann }, { repeat_sales: false })).toEqual({ repeat_scenario: 'open', repeat_sales: false, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false, deal_cycle_days: null, close_date_on_finish: false, default_lead_view: 'list', default_deal_view: 'board', default_invoice_view: 'list', close_on_convert: [] });
+    expect(await settings.get({ tenantId: tenant, userId: raj })).toEqual({ repeat_scenario: 'open', repeat_sales: false, planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false, deal_cycle_days: null, close_date_on_finish: false, default_lead_view: 'list', default_deal_view: 'board', default_invoice_view: 'list', close_on_convert: [] });
 
     // A client with an open deal: the enquiry goes on that deal, no lead is made, and its owner hears.
     const ravi = await contact('Ravi', '98111 00004', null, mia);
