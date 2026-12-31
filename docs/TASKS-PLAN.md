@@ -46,7 +46,7 @@ Known gaps:
 
 - **Reminders and overdue notices come in the app only.** Email needs a real provider; the app has a test one.
 - **A task from a message** (TSK-06) works from a chat message only. The feed and an inbox for email are not built yet.
-- **Departments** have no Excel import and no drag and drop (ADM-07).
+- **Departments** can be imported from Excel and rearranged by drag and drop (31 Dec 2026). The setting for who may edit them (ADM-07) is not built: only owners and admins can.
 - **Gantt:** a task with subtasks shows as a group bar. Its own dates and links are changed on its task page.
 - **Project files** are the files of its tasks; there is no folder tree (COL-06).
 

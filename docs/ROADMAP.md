@@ -27,7 +27,7 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Templates and recurring tasks | `/tasks/templates` | TSK-07 | Built on real data: templates, schedules with pause, history of what was made |
 | Flows | `/tasks/flows` | TSK-20 | Built on real data: queue, by the manager, or taken by members; efficiency with a limit |
 | Task reports | `/tasks/reports` | TSK-11, TSK-12, TSK-19 | Built on real data: time, on time, efficiency with the tasks behind it |
-| Departments, task settings | `/settings/departments`, `/settings/tasks` | ADM-07, TSK-08, TSK-13 | Built on real data: departments with a parent, a head and people; no Excel import and no drag and drop of the tree |
+| Departments, task settings | `/settings/departments`, `/settings/tasks` | ADM-07, TSK-08, TSK-13 | Built on real data: departments with a parent, a head and people, import from Excel and CSV, drag and drop of the tree; no setting yet for who may edit it (owners and admins only) |
 | Team | `/settings/team`, `/join` | ADM-01, ADM-03, ADM-04 | Built on real data: invite links, roles, deactivate with hand-over, seats |
 | Dropdown lists | `/settings/lists` | CRM-27 | Built on real data: eight lists, default sources cannot be removed, a rename rewrites every record that holds the value, values records hold that are not in the list can be added in one click. Owner and admins edit |
 | Custom fields | `/settings/custom-fields` | ADM-13 | Built on real data: add, edit, reorder and delete fields per kind of record; required on every save or at chosen stages; limited to chosen people (hidden from every reply, not only the form); up to 50 per kind of record |
@@ -92,7 +92,7 @@ Build the NestJS app and the rules every later module depends on.
 - ✓ Invites by copyable link (shared by WhatsApp or email), names at sign-up and join, deactivate with hand-over of open tasks, leads and deals, owner and admins up to the plan limit, seats shown and invites blocked when full, sign-out, company switcher (ADM-01, ADM-03, ADM-04). Migration `012_team.sql`, page `/settings/team`, join page `/join`.
 - Still to do for ADM-01 to ADM-04: invite by phone or CSV, guest and partner kinds of user (ADM-02), buying seats in-app (needs the payment gateway), transferring ownership, sending invite emails (needs an email provider)
 - Roles and permissions framework (ADM-05)
-- ✓ Departments with a parent, a head and people (ADM-07); Excel import and drag and drop are still to do
+- ✓ Departments with a parent, a head and people, import from Excel and drag and drop (ADM-07); the setting for who may edit them is still to do
 - Company profile settings: timezone, currency, date format (SET-01)
 - Activity log (ADM-10)
 - Shared types client for web (packages/shared)
