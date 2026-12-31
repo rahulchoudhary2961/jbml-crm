@@ -26,6 +26,8 @@ interface Template {
   is_active: boolean;
   sort: number;
   pipeline_ids: string[];
+  user_ids?: string[];
+  department_ids?: string[];
 }
 interface Builtin {
   key: string;
@@ -206,6 +208,8 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [pipelines, setPipelines] = useState<{ id: string; name: string }[]>([]);
+  const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
   const [problem, setProblem] = useState('');
   const [busy, once] = useOnce();
   const area = useRef<HTMLTextAreaElement>(null);
@@ -214,6 +218,8 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
   useEffect(() => {
     api<{ accounts: Account[] }>('/documents/admin/company').then((d) => setAccounts(d.accounts)).catch(() => {});
     api<{ id: string; name: string }[]>('/deals/pipelines').then(setPipelines).catch(() => {});
+    api<{ people: { id: string; name: string; status?: string }[] }>('/people').then((d) => setPeople(d.people.filter((p) => p.status !== 'deactivated'))).catch(() => {});
+    api<{ departments: { id: string; name: string }[] }>('/departments').then((d) => setDepartments(d.departments)).catch(() => {});
   }, []);
 
   const insert = (key: string) => {
@@ -292,6 +298,24 @@ function TemplateDialog({ initial, fields, onClose, onSaved }: { initial: Partia
           <input type="number" min={0} max={100000} className={fieldClass} value={f.sort ?? 500} onChange={(e) => set('sort', Math.trunc(Number(e.target.value)))} />
         </Labeled>
       </div>
+      <details className="rounded-md border border-line p-3" open={!!(f.user_ids?.length || f.department_ids?.length)}>
+        <summary className="cursor-pointer text-sm font-medium text-ink-700">Who can use it (nothing ticked means everyone)</summary>
+        <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
+          {([['department_ids', 'Departments', departments], ['user_ids', 'People', people]] as const).map(([key, label, list]) => (
+            <fieldset key={key} className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+              <legend className="text-sm font-medium text-ink-700">{label}</legend>
+              {list.length === 0 && <p className="text-sm text-ink-500">None yet.</p>}
+              {list.map((x) => (
+                <label key={x.id} className="flex items-center gap-2 text-base">
+                  <input type="checkbox" checked={(f[key] ?? []).includes(x.id)} onChange={(e) => set(key, e.target.checked ? [...(f[key] ?? []), x.id] : (f[key] ?? []).filter((v) => v !== x.id))} />
+                  {x.name}
+                </label>
+              ))}
+            </fieldset>
+          ))}
+        </div>
+        <p className="mt-2 text-sm text-ink-500">A department includes the departments under it. The owner and admins can always use every template.</p>
+      </details>
       {f.record_type === 'deal' && pipelines.length > 1 && (
         <fieldset className="flex flex-col gap-2 rounded-md border border-line p-3">
           <legend className="px-1 text-sm font-medium text-ink-700">Pipelines (none ticked means every pipeline)</legend>

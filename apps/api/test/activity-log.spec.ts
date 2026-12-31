@@ -111,6 +111,7 @@ describe('Activity log', () => {
     expect(theirs.entries.every((e: any) => e.category === 'signin')).toBe(true);
     expect((await list({ person: member })).entries.every((e: any) => e.user_name === 'Manu')).toBe(true);
     expect((await list({ to: '2000-01-01' })).entries).toEqual([]);
+    expect((await list()).people.map((p: any) => p.name)).toEqual(['Manu', 'Olga']);
     const file = await as(owner, () => activity.export(ctx(), { category: 'delete' }));
     expect(file.csv).toContain('Binned lead');
     expect(file.csv).not.toContain('Exported leads');

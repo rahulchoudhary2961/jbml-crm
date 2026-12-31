@@ -72,8 +72,9 @@ export class ActivityLogService {
     await this.requireAdmin(ctx);
     const rows = await this.rows(ctx, f, PAGE + 1);
     const people = await this.db.query(
-      `SELECT u.id, COALESCE(u.full_name, u.email) AS name FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY 2`,
-      [ctx.tenantId],
+      // Through the function: the app may read only its own membership row directly.
+      `SELECT id, COALESCE(full_name, email) AS name FROM tenant_members() ORDER BY 2`,
+      [],
       ctx
     );
     const s = (await this.db.query(`SELECT log_record_views, view_group_minutes FROM crm_settings`, [], ctx)).rows[0];

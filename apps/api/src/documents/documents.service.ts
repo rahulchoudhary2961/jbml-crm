@@ -56,6 +56,8 @@ export function rowToTemplate(r: Record<string, any>): Template {
     printQr: r.print_qr,
     active: r.is_active,
     pipelineIds: r.pipeline_ids ?? [],
+    userIds: r.user_ids ?? [],
+    departmentIds: r.department_ids ?? [],
   };
 }
 
@@ -71,7 +73,8 @@ export class DocumentsService {
     const rows = await this.db.query(`SELECT * FROM document_templates WHERE ($1::text IS NULL OR record_type = $1) ORDER BY sort, lower(name)`, [kind], ctx);
     // Switched-off templates are not offered, nor, on a deal, those kept to other pipelines.
     const pipeline = kind === 'deal' && typeof recordId === 'string' && UUID.test(recordId) ? await this.pipelineOf(ctx, recordId) : null;
-    const offered = rows.rows.filter((r) => r.is_active && (!pipeline || !r.pipeline_ids.length || r.pipeline_ids.includes(pipeline)));
+    const mine = await this.who(ctx);
+    const offered = rows.rows.filter((r) => r.is_active && mine(r) && (!pipeline || !r.pipeline_ids.length || r.pipeline_ids.includes(pipeline)));
     const all = [...(kind ? builtinFor(kind) : BUILTIN), ...offered.map(rowToTemplate)];
     return { templates: all.map((t) => ({ key: t.key, name: t.name, record_type: t.recordType, format: t.format, builtin: t.builtin })), fields: FIELD_LIST };
   }
@@ -84,7 +87,29 @@ export class DocumentsService {
     const r = await this.db.query(`SELECT * FROM document_templates WHERE id = $1`, [key], ctx);
     if (!r.rows[0]) throw new NotFoundException('Template not found');
     if (!r.rows[0].is_active) throw new BadRequestException('This template is switched off');
+    if (!(await this.who(ctx))(r.rows[0])) throw new ForbiddenException('This template is kept to other people or departments');
     return rowToTemplate(r.rows[0]);
+  }
+
+  /**
+   * Which templates this person may use: one kept to people or departments is for them, and for the departments under
+   * those. The owner and admins use any.
+   */
+  private async who(ctx: Ctx): Promise<(t: { user_ids?: string[]; department_ids?: string[] }) => boolean> {
+    const r = await this.db.query(
+      `WITH RECURSIVE up AS (
+         SELECT d.id, d.parent_id, 1 AS n FROM department_members m JOIN departments d ON d.id = m.department_id WHERE m.user_id = $1
+         UNION ALL SELECT d.id, d.parent_id, up.n + 1 FROM up JOIN departments d ON d.id = up.parent_id WHERE up.n < 50)
+       SELECT (SELECT role FROM memberships WHERE user_id = $1 AND tenant_id = $2) AS role, ARRAY(SELECT id::text FROM up) AS departments`,
+      [ctx.userId, ctx.tenantId],
+      ctx
+    );
+    const { role, departments } = r.rows[0] as { role: string; departments: string[] };
+    return (t) =>
+      ['owner', 'admin'].includes(role) ||
+      (!t.user_ids?.length && !t.department_ids?.length) ||
+      !!t.user_ids?.includes(ctx.userId!) ||
+      !!t.department_ids?.some((d) => departments.includes(d));
   }
 
   private async pipelineOf(ctx: Ctx, dealId: string): Promise<string | null> {

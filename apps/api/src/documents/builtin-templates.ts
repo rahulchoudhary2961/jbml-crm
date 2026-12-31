@@ -10,6 +10,8 @@ export type TemplateOptions = {
   /** Your own templates only: off, or kept to some deal pipelines. */
   active?: boolean;
   pipelineIds?: string[];
+  userIds?: string[];
+  departmentIds?: string[];
 };
 export type Template = {
   /** 'builtin:quotation' for built-in templates, the row's id for a company template. */

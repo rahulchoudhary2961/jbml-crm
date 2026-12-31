@@ -2,7 +2,7 @@
 
 Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
 
-**Still not built** (each is marked in its article below): form layouts per department; template access by employee or department; templates for products or services only; customer name format; relative times; hiding old activity status on cards; switching workflow events off on the timeline; one "Dependencies" tab on a contact; several own companies with a default seller; detail templates for individuals, proprietors and companies.
+**Still not built** (each is marked in its article below): form layouts per department; templates for products or services only; customer name format; relative times; hiding old activity status on cards; several own companies with a default seller; detail templates for individuals, proprietors and companies.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -40,7 +40,8 @@ Built: name, GSTIN, PAN, state, address, phone, email, bank accounts with a defa
 ## 25461591 Document templates
 Built: own templates in text or Word, built-in ones, company, logo, bank, stamp, signature and QR choices, document numbering from the record.
 **Added:** switching a template off, sort order, binding a template to deal pipelines.
-**Gap, later:** access by employee or department; products only, services only or both (products have no such type).
+**Added:** access by employee or department (a department includes those under it; the owner and admins use any).
+**Gap, later:** products only, services only or both (products have no such type).
 Left out: templates of other countries, per-country formats (India formats only).
 
 ## 25770635 Detail templates
@@ -52,11 +53,11 @@ Built: all seven results from a lead; quote and invoice from a deal; deal and in
 ## 25755219 CRM FAQ
 Built: hide standard fields, limit a custom field to people, delete a custom field with its data, separate responsible person per record, merge needs edit and delete rights, CSV and Excel import and export with rights, inactive products cannot be picked, currencies and rates, editing an activity needs edit rights on its record.
 Differs: an activity belongs to one record, so there is no several-records rule. Rule events always show.
-**Gap, smaller:** switching workflow events off on the timeline.
+Differs: workflow events are not written to our timelines at all (they have their own Workflows box on the record), so there is nothing to switch off.
 
 ## Permissions of 25198874 Contacts
 Built: contact types (editable), manual, import and form creation, rights, hide company details through layouts, filters, history, export with "include in export", company and deal links, activities.
-Gap, smaller: a single "Dependencies" tab (linked records show in their own boxes).
+Differs: there is no single "Dependencies" tab; linked deals, quotes, invoices, tasks and the source lead show in their own boxes.
 
 ---
 

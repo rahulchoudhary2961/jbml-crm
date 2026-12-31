@@ -185,6 +185,27 @@ describe('Documents from templates', () => {
     for (const id of [last, first, off, elsewhere]) await as(ann, () => settings.deleteTemplate(ctx(ann), id));
   });
 
+  it('keeps a template to chosen people and departments, and the departments under them', async () => {
+    const deal = (await admin.query(`INSERT INTO deals (tenant_id, name, pipeline_id, stage_id, owner_id) VALUES ($1, 'For access', $2, $3, $4) RETURNING id`, [tenant, pipeline, stageId, raj])).rows[0].id as string;
+    const sales = (await admin.query(`INSERT INTO departments (tenant_id, name) VALUES ($1, 'Sales') RETURNING id`, [tenant])).rows[0].id as string;
+    const north = (await admin.query(`INSERT INTO departments (tenant_id, name, parent_id) VALUES ($1, 'North', $2) RETURNING id`, [tenant, sales])).rows[0].id as string;
+    const offered = async (who: string) => (await as(who, () => docs.templates(ctx(who), 'deal', deal))).templates.filter((t) => !t.builtin).map((t) => t.key);
+    const tpl = (await make_tpl({ name: 'Zz sales only', record_type: 'deal', bank_mode: 'none', department_ids: [sales] })).id;
+    expect(await offered(raj)).not.toContain(tpl);
+    await expect(preview(raj, 'deal', deal, tpl)).rejects.toThrow(/other people or departments/);
+    // The owner may use any.
+    expect(await offered(ann)).toContain(tpl);
+    await admin.query(`INSERT INTO department_members (tenant_id, department_id, user_id) VALUES ($1, $2, $3)`, [tenant, north, raj]);
+    expect(await offered(raj)).toContain(tpl);
+    await as(ann, () => settings.updateTemplate(ctx(ann), tpl, { department_ids: [], user_ids: [ann] }));
+    expect(await offered(raj)).not.toContain(tpl);
+    await as(ann, () => settings.updateTemplate(ctx(ann), tpl, { user_ids: [ann, raj] }));
+    expect((await preview(raj, 'deal', deal, tpl)).template.key).toBe(tpl);
+    await expect(make_tpl({ name: 'Zz outsider', record_type: 'deal', bank_mode: 'none', user_ids: [zed] })).rejects.toThrow(/does not exist/);
+    await as(ann, () => settings.deleteTemplate(ctx(ann), tpl));
+    await admin.query('DELETE FROM departments WHERE id IN ($1, $2)', [north, sales]);
+  });
+
   it('prints only the bank accounts and QR code the template chooses', async () => {
     const a = await as(ann, () => settings.addAccount(ctx(ann), { label: 'Main', account_name: 'Docs A', bank_name: 'First Bank', account_number: '111122223333', ifsc: 'HDFC0001234', upi_id: 'main@okbank' }));
     const b = await as(ann, () => settings.addAccount(ctx(ann), { label: 'Second', account_name: 'Docs A', bank_name: 'Other Bank', account_number: '999988887777', ifsc: 'ICIC0004321' }));
