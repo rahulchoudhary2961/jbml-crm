@@ -325,7 +325,8 @@ export class LeadsService {
       `SELECT ${cols}, ${CLIENT_SQL},
               l.todo_deadlines[1] AS next_deadline, ${BUCKET.expr} AS activity_bucket,
               (cardinality(l.todo_deadlines) + l.todo_undated) AS open_tasks,
-              (SELECT count(*)::int FROM unnest(l.todo_deadlines) AS d WHERE d < now()) AS overdue_tasks,
+              (SELECT count(*)::int FROM unnest(l.todo_deadlines) AS d WHERE d < now()
+                 AND d > now() - make_interval(days => COALESCE((SELECT hide_status_days FROM crm_settings), 36500))) AS overdue_tasks,
               ${DUPLICATE_SQL} AS is_duplicate,
               (${canEditSql('leads', 'l')} AND l.converted_at IS NULL) AS can_edit,
               count(*) OVER ()::int AS full_count

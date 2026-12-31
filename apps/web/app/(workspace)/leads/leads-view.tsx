@@ -10,6 +10,7 @@ import { ListSelect } from '@/components/crm/ListSelect';
 import { Button, Labeled, Modal, StatusChip, Tabs, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { useDisplay, when } from '@/lib/display-settings';
 import { useCompanyLayout } from '@/lib/company-layout';
 import { parseRupees, rupees } from '@/lib/deals';
 import { amountText, currencyOf, ensureCurrencies, parseAmount, useCurrencies } from '@/lib/currencies';
@@ -266,6 +267,7 @@ function LeadsScreen() {
   const [page, setPage] = useState(0);
   const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS);
   const [layout, setLayout] = useState<ViewLayout>('list');
+  const display = useDisplay();
   const companyLayout = useCompanyLayout('default_lead_view', 'list', setLayout);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overStatus, setOverStatus] = useState<LeadStatus | null>(null);
@@ -706,7 +708,7 @@ function LeadsScreen() {
         );
       }
       case 'created':
-        return td(formatDate(l.created_at), 'whitespace-nowrap text-ink-500');
+        return td(when(display, l.created_at, formatDate), 'whitespace-nowrap text-ink-500');
       case 'activity':
         return td(l.last_activity_at ? formatDateTime(l.last_activity_at) : '—', 'whitespace-nowrap text-ink-500');
       case 'created_by':
@@ -1164,7 +1166,7 @@ function LeadsScreen() {
                           <span className="flex items-center gap-1">
                             {o ? <PersonAvatar person={o} /> : 'Unassigned'}
                           </span>
-                          {l.expected_value ? <span>{formatMoney(l.expected_value, currencyOf(currencies, l.currency))}</span> : <span>{formatDate(l.created_at)}</span>}
+                          {l.expected_value ? <span>{formatMoney(l.expected_value, currencyOf(currencies, l.currency))}</span> : <span>{when(display, l.created_at, formatDate)}</span>}
                         </div>
                       )}
                       {l.status !== 'converted' && (
@@ -1262,7 +1264,7 @@ function LeadsScreen() {
                             ['Value', l.expected_value ? rupees(l.expected_value) : null],
                             ['Next to-do', l.next_deadline ? formatDate(l.next_deadline) : null],
                             ['Source', l.source],
-                            ['Created', formatDate(l.created_at)],
+                            ['Created', when(display, l.created_at, formatDate)],
                           ]}
                         >
                           <button type="button" onClick={() => setOpenId(l.id)} className="text-left font-medium text-ink hover:underline">

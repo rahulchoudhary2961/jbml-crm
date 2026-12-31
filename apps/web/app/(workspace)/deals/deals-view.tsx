@@ -17,6 +17,7 @@ import { Button, Labeled, Modal, StatusChip, Tabs, fieldBase, fieldClass, confir
 import { cn } from '@/components/ui/cn';
 import { api, ApiError } from '@/lib/api';
 import { useCompanyLayout } from '@/lib/company-layout';
+import { useDisplay, when } from '@/lib/display-settings';
 import { finalStages, formatDay, stageNameOf, REPEAT_LABEL, REQUIRABLE, rupees, type Deal, type Pipeline, type Stage } from '@/lib/deals';
 import { currencyOf, money, useCurrencies } from '@/lib/currencies';
 import { formatMoney } from '@/lib/format';
@@ -136,6 +137,7 @@ export function DealsView() {
   /** Filters on custom fields (ADM-13), by field code. */
   const [customFilters, setCustomFilters] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState<ViewLayout>('board');
+  const display = useDisplay();
   const companyLayout = useCompanyLayout('default_deal_view', 'board', setLayout);
   const [columns, setColumns] = useState<string[]>(DEFAULT_COLUMNS);
   // Custom fields (ADM-13) can be list columns too, and go into the export.
@@ -494,7 +496,7 @@ export function DealsView() {
       case 'source':
         return <td key={id} className="p-3 text-ink-700">{d.source ?? '—'}</td>;
       case 'updated':
-        return <td key={id} className="whitespace-nowrap p-3 text-ink-500">{formatDay(d.updated_at)}</td>;
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-500">{when(display, d.updated_at, formatDay)}</td>;
       default: {
         const def = cfs.find((c) => c.code === id);
         if (!def) return <td key={id} className="p-3" />;

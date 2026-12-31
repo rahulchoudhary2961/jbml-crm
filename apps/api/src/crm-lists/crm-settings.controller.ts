@@ -5,8 +5,8 @@ import { REPEAT_SCENARIOS } from '../leads/repeat-scenario.js';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The company's CRM settings. Everyone reads them; people with the "CRM settings" right change them. */
-export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false, deal_cycle_days: null as number | null, close_date_on_finish: false, default_lead_view: 'list', default_deal_view: 'board', default_invoice_view: 'list', close_on_convert: [] as string[] };
-const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates, deal_cycle_days, close_date_on_finish, default_lead_view, default_deal_view, default_invoice_view, close_on_convert';
+export const CRM_SETTING_DEFAULTS = { repeat_sales: true, repeat_scenario: 'open', planned_window_minutes: 15, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null as number | null, auto_merge_duplicates: false, deal_cycle_days: null as number | null, close_date_on_finish: false, default_lead_view: 'list', default_deal_view: 'board', default_invoice_view: 'list', close_on_convert: [] as string[], relative_times: false, hide_status_days: null as number | null };
+const COLUMNS = 'repeat_sales, repeat_scenario, planned_window_minutes, crm_mode, allow_free_product_lines, quote_valid_days, auto_merge_duplicates, deal_cycle_days, close_date_on_finish, default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days';
 
 @Controller('crm-settings')
 @UseGuards(AuthGuard)
@@ -57,7 +57,12 @@ export class CrmSettingsController {
     if (closing !== undefined && (!Array.isArray(closing) || closing.some((x) => !['call', 'meeting', 'todo', 'email'].includes(x)))) {
       throw new BadRequestException('close_on_convert lists any of call, meeting, todo and email');
     }
-    const listsChanged = closing !== undefined || views.some((v) => v !== null);
+    const relative = body?.relative_times;
+    if (relative !== undefined && typeof relative !== 'boolean') throw new BadRequestException('relative_times must be true or false');
+    // hide_status_days: null means an overdue mark never goes away on its own.
+    const hide = body?.hide_status_days;
+    if (hide !== undefined && hide !== null && ![30, 60, 90].includes(hide)) throw new BadRequestException('hide_status_days must be 30, 60, 90 or null');
+    const listsChanged = closing !== undefined || relative !== undefined || hide !== undefined || views.some((v) => v !== null);
     if (!listsChanged && cycle === undefined && finish === undefined && repeat === undefined && scenario === undefined && window === undefined && mode === undefined && free === undefined && valid === undefined && auto === undefined) throw new BadRequestException('Nothing to change');
     if (valid !== undefined && valid !== null && (!Number.isInteger(valid) || valid < 1 || valid > 365)) {
       throw new BadRequestException('quote_valid_days must be a whole number of days from 1 to 365, or null for no date');
@@ -72,8 +77,9 @@ export class CrmSettingsController {
       await this.db.query(`INSERT INTO crm_settings (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING`, [req.tenantId], { tenantId: req.tenantId, userId: req.userId });
       await this.db.query(
         `UPDATE crm_settings SET default_lead_view = COALESCE($2, default_lead_view), default_deal_view = COALESCE($3, default_deal_view),
-                default_invoice_view = COALESCE($4, default_invoice_view), close_on_convert = COALESCE($5::text[], close_on_convert), updated_at = now() WHERE tenant_id = $1`,
-        [req.tenantId, ...views, closing === undefined ? null : [...new Set(closing)]],
+                default_invoice_view = COALESCE($4, default_invoice_view), close_on_convert = COALESCE($5::text[], close_on_convert),
+                relative_times = COALESCE($6, relative_times), hide_status_days = CASE WHEN $8::boolean THEN $7::int ELSE hide_status_days END, updated_at = now() WHERE tenant_id = $1`,
+        [req.tenantId, ...views, closing === undefined ? null : [...new Set(closing)], relative ?? null, hide ?? null, hide !== undefined],
         { tenantId: req.tenantId, userId: req.userId }
       );
     }

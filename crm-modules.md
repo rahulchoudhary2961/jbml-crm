@@ -2,7 +2,7 @@
 
 Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
 
-**Still not built** (each is marked in its article below): form layouts per department; templates for products or services only; customer name format; relative times; hiding old activity status on cards; several own companies with a default seller; detail templates for individuals, proprietors and companies.
+**Still not built** (each is marked in its article below): templates for products or services only; customer name format; several own companies with a default seller; detail templates for individuals, proprietors and companies.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -12,7 +12,7 @@ Left out: telephony, mailbox, Market apps (need providers). A tax list of our ow
 
 ## 22879716 CRM item form
 Built: fields beside a timeline, sections, own, standard and named layouts, custom fields, field tooltip (250 characters), required at a stage, visible to chosen people, tabs hidden and reordered, stage from the form, create from another record, documents, activities.
-Left out: calls, SMS, chat apps, meeting room booking. Named layouts for a department: **Gap** (departments arrived with this merge).
+Left out: calls, SMS, chat apps, meeting room booking. **Added:** named layouts for departments, which the departments under them get too. One given to the person by name comes first, then their nearest department, then one for everyone.
 
 ## 24207198 CRM mode
 Built: with or without leads, chosen by people with the CRM settings right. Differs: we start with leads, Bitrix24 starts without.
@@ -28,7 +28,8 @@ Left out: callback, Facebook lead ads, payments in forms. Choosing and reorderin
 Built: products outside the catalogue (switch), repeat leads, duplicate search and automatic merging, recycle bin, currencies, completed activities stay on the record, tasks stay when a record is deleted, a new record is saved on conversion.
 **Added:** usual deal length (a new deal without a close date gets one that many days out), and a switch that dates a deal the day it is won or lost. Both are off until set. The usual length does not apply to imported deals (a file's blank stays blank) or to deals made by a recurring schedule (which has its own dates).
 **Added:** default list or board view for leads, deals, and quotes and invoices; choosing which kinds of planned activity a lead's conversion marks done (the rest move to the new record).
-**Gap, smaller:** customer name format, relative times, hiding old activity status on cards.
+**Added:** relative times on the lead, deal and contact lists; an overdue mark on lead cards goes away after 30, 60 or 90 days (the to-do stays; deal cards show no such mark).
+**Gap, smaller:** customer name format.
 **Added (ADM-10):** an activity log of sign-ins, settings and user changes, exports, deletions and, when switched on, record views with a grouping time. Nobody can edit or delete an entry.
 Left out: SMS, calendar events for calls, sending to outside email addresses, "Sent by" signature, telephony link format, old dropdown lists, rules for Market apps. Recycle bin per type: we keep every type.
 

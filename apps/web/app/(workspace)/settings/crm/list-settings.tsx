@@ -10,6 +10,8 @@ export interface ListChoices {
   default_deal_view: 'list' | 'board';
   default_invoice_view: 'list' | 'board';
   close_on_convert: string[];
+  relative_times: boolean;
+  hide_status_days: number | null;
 }
 
 const LISTS = [['default_lead_view', 'Leads'], ['default_deal_view', 'Deals'], ['default_invoice_view', 'Quotes and invoices']] as const;
@@ -28,8 +30,8 @@ export function ListSettings({ data, canEdit, onSaved }: { data: ListChoices; ca
     once(async () => {
       setNotice(null);
       try {
-        const { default_lead_view, default_deal_view, default_invoice_view, close_on_convert } = f;
-        const body = { default_lead_view, default_deal_view, default_invoice_view, close_on_convert };
+        const { default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days } = f;
+        const body = { default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days };
         await api('/crm-settings', { method: 'PUT', body });
         onSaved(body);
         setNotice({ ok: true, text: 'Saved.' });
@@ -64,6 +66,19 @@ export function ListSettings({ data, canEdit, onSaved }: { data: ListChoices; ca
             </label>
           ))}
         </div>
+        <label className="flex items-center gap-2 text-base">
+          <input type="checkbox" checked={f.relative_times} onChange={(e) => change({ relative_times: e.target.checked })} />
+          Show when records were added or changed as “3 hours ago” on lists
+        </label>
+        <label className="flex max-w-xs flex-col gap-1">
+          <span className="text-sm font-medium text-ink-700">Stop marking a to-do overdue on cards after</span>
+          <select className="h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring" value={f.hide_status_days ?? ''} onChange={(e) => change({ hide_status_days: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">Never</option>
+            <option value="30">30 days</option>
+            <option value="60">60 days</option>
+            <option value="90">90 days</option>
+          </select>
+        </label>
       </fieldset>
       {notice && (
         <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-sm text-success-strong' : 'text-sm text-danger-text'}>

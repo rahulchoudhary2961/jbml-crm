@@ -17,6 +17,7 @@ import { Avatar, Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAct
 import { formatPhone } from '@/lib/format';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
+import { useDisplay, when } from '@/lib/display-settings';
 import { downloadExport, waNumber, type ExportFormat } from '@/lib/csv';
 import { useListNames } from '@/lib/crm-lists';
 import { formatCustomValue, recordNamesFor, SORTABLE_TYPES, useCustomFields } from '@/lib/custom-fields';
@@ -160,6 +161,7 @@ export function ContactsView() {
   const canEditCompanies = can(access, 'company', 'edit');
   const params = useSearchParams();
   const [tab, setTab] = useState<Tab>(params.get('company') ? 'companies' : 'people');
+  const display = useDisplay();
   const [pdata, setPdata] = useState<PeoplePage | null>(null);
   const [odata, setOdata] = useState<CompanyPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -512,7 +514,7 @@ export function ContactsView() {
           </td>
         );
       case 'created':
-        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{formatDate(p.created_at)}</td>;
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{when(display, p.created_at, formatDate)}</td>;
       default:
         return customCell(id, p, fullName(p), editable, savePerson);
     }
@@ -568,7 +570,7 @@ export function ContactsView() {
           </td>
         );
       case 'created':
-        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{formatDate(c.created_at)}</td>;
+        return <td key={id} className="whitespace-nowrap p-3 text-ink-700">{when(display, c.created_at, formatDate)}</td>;
       default:
         return customCell(id, c, c.name, editable, saveCompany);
     }

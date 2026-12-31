@@ -28,6 +28,8 @@ interface CrmSettings {
   default_deal_view: 'list' | 'board';
   default_invoice_view: 'list' | 'board';
   close_on_convert: string[];
+  relative_times: boolean;
+  hide_status_days: number | null;
 }
 
 /**
