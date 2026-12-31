@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Pool } from 'pg';
 import { DatabaseService } from '../src/database/database.service.js';
 import { OwnCompaniesService } from '../src/crm-lists/own-companies.service.js';
+import { CompaniesService } from '../src/contacts/companies.service.js';
 import { InvoicesService } from '../src/invoices/invoices.service.js';
 import { DocumentsService } from '../src/documents/documents.service.js';
 import { DocumentSettingsService } from '../src/documents/document-settings.service.js';
@@ -172,6 +173,17 @@ describe('Own companies', () => {
     const main = await make();
     await admin.query(`UPDATE documents SET public_token = $2 WHERE id = $1`, [main.id, `m${token.slice(1)}`]);
     expect(await docs.publicPage(`m${token.slice(1)}`)).toMatchObject({ company: 'Main House', has_logo: true });
+  });
+
+  it('splits GST on a deal’s document by the state of the chosen company', async () => {
+    const client = (await as(ann, () => new CompaniesService(db).createCompany(tenant, { name: 'Mysuru Mill', gstin: KA }, ann))) as any;
+    await admin.query(`UPDATE deals SET company_id = $2 WHERE id = $1`, [deal, client.id]);
+    await admin.query(
+      `INSERT INTO record_products (tenant_id, deal_id, name, quantity, unit_price_in_paise, discount_percent, tax_rate, discount_in_paise, line_total_in_paise, tax_in_paise, position)
+       VALUES ($1, $2, 'Loom', 1, 100000, 0, 18, 0, 100000, 18000, 1)`, [tenant, deal]);
+    const totals = async (own_company_id?: string | null) => (await as(ann, () => docs.preview(ctx(ann), { record_type: 'deal', record_id: deal, template_key: 'builtin:proforma', own_company_id }))).totals;
+    expect(await totals(null)).toMatchObject({ igst: 18000, cgst: 0, sgst: 0, total: 118000 });
+    expect(await totals(south.id)).toMatchObject({ igst: 0, cgst: 9000, sgst: 9000, total: 118000 });
   });
 
   it('filters the list and names the company in the export', async () => {
