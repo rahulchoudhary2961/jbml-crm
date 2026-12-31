@@ -9,7 +9,8 @@ import { moveToBin, showDeleted } from '../common/recycle.js';
 import { asSystem, canEditSql, hasRight, requireCan, requireRightIn, withCompanyWide } from '../common/access.js';
 import { bulkRecords } from '../common/bulk.js';
 import { canSee, requiredLabels } from '../custom-fields/custom-fields.service.js';
-import { CF_CODE } from '../common/list-sql.js';
+import { CF_CODE, UUID } from '../common/list-sql.js';
+import { withDetailSet, type DetailSet } from '../common/detail-sets.js';
 import { DEADLINE, DEADLINE_BUCKETS, cleanInvoiceQuery, invoiceOrder, invoiceWhere } from './invoice-query.js';
 import { checkMove, cleanStatus, hasInvoice, lockDocument, outcomeOf, type DocumentKind } from './status-rules.js';
 
@@ -60,6 +61,8 @@ export interface NewInvoice {
   /** An invoice's due date or a quote's "valid until". Left out, a quote gets the company's usual validity; null or empty means no date. */
   due_date?: string | null;
   place_of_supply?: string;
+  /** Which of the customer's sets of details to bill (CRM-08): null is the main ones; left out, the customer's default. */
+  detail_set_id?: string | null;
   notes?: string;
   terms_conditions?: string;
   owner_id?: string;
@@ -70,6 +73,12 @@ export interface NewInvoice {
 }
 
 const MAX_NEW_LINES = 200;
+
+function cleanSetId(v: unknown): string | null | undefined {
+  if (v === undefined || v === null) return v;
+  if (typeof v !== 'string' || !UUID.test(v)) throw new BadRequestException('Those details are not this customer’s. Choose them again');
+  return v;
+}
 
 @Injectable()
 export class InvoicesService {
@@ -295,10 +304,11 @@ export class InvoicesService {
   }
 
   /** Who the invoice is for, from the contact and their company, kept on the invoice as billed. */
-  private async billTo(client: PoolClient, contactId: string | null) {
+  private async billTo(client: PoolClient, contactId: string | null, setId?: string | null) {
     if (!contactId) return null;
     const r = await client.query(
       `SELECT p.first_name || COALESCE(' ' || p.last_name, '') AS person, p.email, p.phone_normalized,
+              CASE WHEN c.id IS NULL THEN p.detail_sets ELSE c.detail_sets END AS sets,
               COALESCE(p.billing_address, c.billing_address) AS address, c.name AS company,
               -- Someone billed on their own, like a sole proprietor, can have a GSTIN among their details (CRM-08).
               CASE WHEN c.id IS NULL THEN p.details->>'gstin' ELSE c.gstin END AS gstin,
@@ -309,23 +319,45 @@ export class InvoicesService {
     );
     if (r.rows.length === 0) throw new BadRequestException('That contact does not exist');
     const b = r.rows[0];
-    return {
-      name: b.company ? `${b.company} (${b.person})` : b.person,
-      address: b.address,
-      gstin: b.gstin,
-      phone: b.phone_normalized,
-      email: b.email,
+    return withDetailSet(client, {
+      name: (b.company ? `${b.company} (${b.person})` : b.person) as string,
+      address: b.address as string | null,
+      gstin: b.gstin as string | null,
+      phone: b.phone_normalized as string | null,
+      email: b.email as string | null,
       state: b.state as string | null,
       details: b.details as string | null,
-    };
+    }, b.sets, setId, !b.company);
   }
 
   /** Who the document is for when only a company is known: its name, billing address, GSTIN and state. */
-  private async billToCompany(client: PoolClient, companyId: string) {
-    const r = await client.query(`SELECT name, gstin, billing_address, state_code, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId]);
+  private async billToCompany(client: PoolClient, companyId: string, setId?: string | null) {
+    const r = await client.query(`SELECT name, gstin, billing_address, state_code, detail_sets, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId]);
     if (r.rows.length === 0) throw new BadRequestException('That company does not exist');
     const c = r.rows[0];
-    return { name: c.name as string, address: c.billing_address as string | null, gstin: c.gstin as string | null, phone: null, email: null, state: c.state_code as string | null, details: c.details as string | null };
+    return withDetailSet(client, { name: c.name as string, address: c.billing_address as string | null, gstin: c.gstin as string | null, phone: null, email: null, state: c.state_code as string | null, details: c.details as string | null }, c.detail_sets, setId, false);
+  }
+
+  /** The sets of details a customer can be billed with, for the choice on a quote or invoice (CRM-08). Empty when there is only one. */
+  async billChoices(tenantId: string, q: { contact_id?: unknown; company_id?: unknown }) {
+    const [contact, company] = [q.contact_id, q.company_id].map((v) => (typeof v === 'string' && UUID.test(v) ? v : null));
+    if (!contact && !company) return { sets: [] };
+    const r = await this.db.query(
+      contact
+        ? `SELECT CASE WHEN c.id IS NULL THEN p.detail_sets ELSE c.detail_sets END AS sets, CASE WHEN c.id IS NULL THEN p.details->>'gstin' ELSE c.gstin END AS gstin
+             FROM contacts p LEFT JOIN companies c ON c.id = p.company_id WHERE p.id = $1`
+        : `SELECT detail_sets AS sets, gstin FROM companies WHERE id = $1`,
+      [contact ?? company],
+      { tenantId }
+    );
+    const sets = (r.rows[0]?.sets ?? []) as DetailSet[];
+    if (!sets.length) return { sets: [] };
+    return {
+      sets: [
+        { id: null, name: 'Main details', gstin: (r.rows[0].gstin as string | null) ?? null, is_default: !sets.some((s) => s.is_default) },
+        ...sets.map((s) => ({ id: s.id, name: s.name, gstin: s.gstin, is_default: s.is_default })),
+      ],
+    };
   }
 
   async createInvoice(tenantId: string, data: NewInvoice, userId?: string) {
@@ -363,8 +395,10 @@ export class InvoicesService {
       contactId = d?.contact_id ?? null;
       companyId = companyId ?? d?.company_id ?? null;
     }
+    const setId = cleanSetId(data.detail_set_id);
+    if (setId && !contactId && !companyId) throw new BadRequestException('Choose the customer before their details');
     // A contact brings their company; with no contact, a company is billed directly (CRM-39).
-    const bill = !contactId && companyId ? await this.billToCompany(client, companyId) : await this.billTo(client, contactId);
+    const bill = !contactId && companyId ? await this.billToCompany(client, companyId, setId) : await this.billTo(client, contactId, setId);
     const tenant = (await client.query(`SELECT state, invoice_terms FROM tenants WHERE id = $1`, [tenantId])).rows[0];
     const place = cleanState(data.place_of_supply) ?? bill?.state ?? tenant?.state ?? null;
     const number = await this.nextNumber(client, tenantId, financialYear, data.invoice_type);
@@ -373,14 +407,14 @@ export class InvoicesService {
     const r = await withCompanyWide(client, () => client.query(
       `INSERT INTO invoices (tenant_id, deal_id, contact_id, invoice_type, invoice_number, financial_year, invoice_date,
                              due_date, place_of_supply, notes, terms_conditions, owner_id, status,
-                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom, bill_to_details)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18, $19)
+                             bill_to_name, bill_to_address, bill_to_gstin, bill_to_phone, bill_to_email, custom, bill_to_details, bill_to_set)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'draft', $13, $14, $15, $16, $17, $18, $19, $20)
        RETURNING id`,
       [
         tenantId, data.deal_id || null, contactId, data.invoice_type, number, financialYear, invoiceDate, dueDate, place,
         data.notes?.trim() || null, data.terms_conditions?.trim() || tenant?.invoice_terms || null, data.owner_id || userId || null,
         bill?.name ?? null, bill?.address ?? null, bill?.gstin ?? null, bill?.phone ?? null, bill?.email ?? null,
-        JSON.stringify(customClean.custom), bill?.details ?? null,
+        JSON.stringify(customClean.custom), bill?.details ?? null, bill?.set ?? null,
       ]
     ));
     const id = r.rows[0].id as string;
@@ -444,7 +478,7 @@ export class InvoicesService {
 
   /** Change the invoice header: customer, dates, place of supply, notes and terms. */
   async updateInvoice(tenantId: string, invoiceId: string, body: Record<string, unknown>, userId?: string) {
-    const allowed = ['contact_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions', 'custom'];
+    const allowed = ['contact_id', 'detail_set_id', 'due_date', 'invoice_date', 'place_of_supply', 'notes', 'terms_conditions', 'custom'];
     const unknown = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     await this.db.transaction(async (client) => {
@@ -452,9 +486,14 @@ export class InvoicesService {
       const sets: string[] = [];
       const values: unknown[] = [invoiceId];
       const set = (col: string, v: unknown) => sets.push(`${col} = $${values.push(v)}`);
-      if (body.contact_id !== undefined) {
-        const bill = await this.billTo(client, (body.contact_id as string) || null);
-        set('contact_id', body.contact_id || null);
+      if (body.contact_id !== undefined || body.detail_set_id !== undefined) {
+        const was = (await client.query(`SELECT contact_id FROM invoices WHERE id = $1`, [invoiceId])).rows[0].contact_id as string | null;
+        const contactId = body.contact_id === undefined ? was : (body.contact_id as string) || null;
+        if (!contactId && body.detail_set_id !== undefined) throw new BadRequestException('Choose the customer before their details');
+        // Another customer starts with their own default details; other details bill the same customer again.
+        const bill = await this.billTo(client, contactId, cleanSetId(body.detail_set_id));
+        set('contact_id', contactId);
+        set('bill_to_set', bill?.set ?? null);
         set('bill_to_name', bill?.name ?? null);
         set('bill_to_address', bill?.address ?? null);
         set('bill_to_gstin', bill?.gstin ?? null);
@@ -670,6 +709,8 @@ export class InvoicesService {
         custom: carried.custom,
         invoice_type: 'invoice',
         contact_id: quote.contact_id ?? undefined,
+        // Billed as quoted: the default may have changed since. One of the other sets is copied from the quote below.
+        detail_set_id: null,
         deal_id: quote.deal_id ?? undefined,
         from_deal: false,
         place_of_supply: quote.place_of_supply ?? undefined,
@@ -683,11 +724,11 @@ export class InvoicesService {
          FROM invoice_line_items WHERE invoice_id = $1`,
         [quoteId, id]
       );
-      // A quote billed straight to a company has no contact to take the customer from, so the invoice takes what the quote shows.
-      if (!quote.contact_id) {
+      // A quote billed straight to a company has no contact to take the customer from, and a set of details may be gone since: the invoice takes what the quote shows.
+      if (!quote.contact_id || quote.bill_to_set) {
         await client.query(
-          `UPDATE invoices SET bill_to_name = $2, bill_to_address = $3, bill_to_gstin = $4, bill_to_phone = $5, bill_to_email = $6, bill_to_details = $7 WHERE id = $1`,
-          [id, quote.bill_to_name, quote.bill_to_address, quote.bill_to_gstin, quote.bill_to_phone, quote.bill_to_email, quote.bill_to_details]
+          `UPDATE invoices SET bill_to_name = $2, bill_to_address = $3, bill_to_gstin = $4, bill_to_phone = $5, bill_to_email = $6, bill_to_details = $7, bill_to_set = $8 WHERE id = $1`,
+          [id, quote.bill_to_name, quote.bill_to_address, quote.bill_to_gstin, quote.bill_to_phone, quote.bill_to_email, quote.bill_to_details, quote.bill_to_set]
         );
       }
       await client.query(`UPDATE invoices SET source_quote_id = $1 WHERE id = $2`, [quoteId, id]);

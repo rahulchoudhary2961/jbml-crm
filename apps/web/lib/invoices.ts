@@ -78,6 +78,8 @@ export interface Invoice extends InvoiceSummary {
   terms_conditions: string | null;
   bill_to_address: string | null;
   bill_to_gstin: string | null;
+  /** Which of the customer's sets of details was billed; null is the main ones (CRM-08). */
+  bill_to_set: string | null;
   bill_to_phone: string | null;
   bill_to_email: string | null;
   source_quote_id: string | null;

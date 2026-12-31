@@ -1,3 +1,4 @@
+import type { DetailSet } from '../common/detail-sets.js';
 import { mergePoints, phoneKey, type Point } from '../common/contact-points.js';
 
 export const KINDS = ['contact', 'company', 'deal'] as const;
@@ -38,6 +39,7 @@ export const MERGE_FIELDS: Record<MergeKind, MergeField[]> = {
     { key: 'owner_id', label: 'Owner', columns: ['owner_id'] },
     { key: 'billing_address', label: 'Billing address', columns: ['billing_address'] },
     { key: 'shipping_address', label: 'Shipping address', columns: ['shipping_address'] },
+    { key: 'details', label: 'Client details', columns: ['details', 'detail_template_id'] },
   ],
   // The kept deal's pipeline, stage and status stay: a merge never moves a deal.
   deal: [
@@ -50,7 +52,6 @@ export const MERGE_FIELDS: Record<MergeKind, MergeField[]> = {
     { key: 'source', label: 'Source', columns: ['source'] },
     { key: 'deal_type', label: 'Type', columns: ['deal_type'] },
     { key: 'description', label: 'Description', columns: ['description'] },
-    { key: 'details', label: 'Client details', columns: ['details', 'detail_template_id'] },
   ],
 };
 
@@ -124,6 +125,18 @@ export function resolveMerge(kind: MergeKind, keep: Row, others: Row[], picks: R
         out.left_out.push(p.value.trim());
       }
       if (JSON.stringify(out[k]) !== JSON.stringify(mergePoints([lists[0]], point))) out.set[k] = out[k];
+    }
+    // Every set of legal details is kept, for the quotes and invoices billed with it. One default at most, the kept record's first.
+    const sets = all.flatMap((r) => (r.detail_sets as DetailSet[] | null) ?? []);
+    if (sets.length > ((keep.detail_sets as DetailSet[] | null) ?? []).length) {
+      const names = new Set<string>();
+      out.set.detail_sets = sets.map((s) => {
+        let name = s.name;
+        for (let n = 2; names.has(name.toLowerCase()); n++) name = `${s.name.slice(0, 55)} ${n}`;
+        names.add(name.toLowerCase());
+        return { ...s, name, is_default: s.is_default && !!(keep.detail_sets as DetailSet[] | null)?.some((k) => k.id === s.id) };
+      });
+      out.taken.push('Other client details');
     }
     // Somebody who asked to be left out of exports stays out.
     if (keep.include_in_export !== false && others.some((r) => r.include_in_export === false)) out.set.include_in_export = false;

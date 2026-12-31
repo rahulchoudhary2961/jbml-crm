@@ -38,7 +38,8 @@ import { ImportCompanies } from './import-companies';
 import { FindDuplicates } from '@/components/crm/DuplicatesDialog';
 import { MergeButton } from '@/components/crm/MergeRecords';
 import { ClientDetailsFields, ClientDetailsList } from '@/components/crm/ClientDetails';
-import type { ClientDetails } from '@/lib/detail-templates';
+import { ClientDetailSets, ClientDetailSetsList } from '@/components/crm/ClientDetailSets';
+import type { ClientDetails, DetailSet } from '@/lib/detail-templates';
 import { ImportContacts } from './import-contacts';
 
 export interface Contact {
@@ -74,6 +75,7 @@ export interface Contact {
   /** The kind of client and its legal details (CRM-08). */
   detail_template_id?: string | null;
   details?: Record<string, string>;
+  detail_sets?: DetailSet[];
   /** Whether this person may change the record (CRM-34 inline edit), by the database's own rule. */
   can_edit?: boolean;
 }
@@ -98,6 +100,7 @@ export interface Company {
   company_size?: string | null;
   detail_template_id?: string | null;
   details?: Record<string, string>;
+  detail_sets?: DetailSet[];
   owner_id?: string | null;
   include_in_export?: boolean;
   custom?: Record<string, unknown>;
@@ -1003,6 +1006,7 @@ function DetailPanel({
         {company?.gstin && <Item label="GSTIN" value={company.gstin} mono />}
         {company?.pan && <Item label="PAN" value={company.pan} mono />}
         <ClientDetailsList kind={person ? 'contact' : 'company'} value={(person ?? company)!} />
+        <ClientDetailSetsList sets={(person ?? company)!.detail_sets ?? []} />
         {company?.website && <Item label="Website" value={company.website} />}
         {(person?.billing_address || company?.billing_address) && <Item label="Billing address" value={(person?.billing_address || company?.billing_address)!} />}
         {(person?.shipping_address || company?.shipping_address) && <Item label="Shipping address" value={(person?.shipping_address || company?.shipping_address)!} />}
@@ -1145,6 +1149,7 @@ function ContactForm({
     api<Company>(`/companies/${companyId}`).then((c) => setCompany({ id: c.id, name: c.name })).catch(() => undefined);
   }, [companyId, contact]);
   const [legal, setLegal] = useState<ClientDetails | null>(contact ? { detail_template_id: contact.detail_template_id ?? null, details: contact.details ?? {} } : null);
+  const [sets, setSets] = useState<DetailSet[]>(contact?.detail_sets ?? []);
   const [error, setError] = useState('');
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   // One save at a time: a double click must not create two records.
@@ -1166,7 +1171,7 @@ function ContactForm({
         setError('');
         if (next.seen.length || next.hidden.length) return;
       }
-      const body = { ...f, ...legal, phones: cleanPointList(f.phones), emails: cleanPointList(f.emails), custom: f.custom, company_id: f.company_id || null };
+      const body = { ...f, ...legal, detail_sets: sets, phones: cleanPointList(f.phones), emails: cleanPointList(f.emails), custom: f.custom, company_id: f.company_id || null };
       const saved = contact
         ? await api<Contact>(`/contacts/${contact.id}`, { method: 'PUT', body })
         : await api<Contact>('/contacts', { method: 'POST', body });
@@ -1220,6 +1225,9 @@ function ContactForm({
         <div className="md:col-span-2">
           <ClientDetailsFields kind="contact" isNew={!contact} value={legal} onChange={setLegal} />
         </div>
+        <div className="md:col-span-2">
+          <ClientDetailSets value={sets} onChange={setSets} />
+        </div>
         <label className="flex items-center gap-2 text-base md:col-span-2">
           <input type="checkbox" checked={f.include_in_export} onChange={(e) => setF({ ...f, include_in_export: e.target.checked })} />
           Include in exports
@@ -1256,6 +1264,7 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
     custom: (company?.custom ?? {}) as Record<string, unknown>,
   });
   const [legal, setLegal] = useState<ClientDetails | null>(company ? { detail_template_id: company.detail_template_id ?? null, details: company.details ?? {} } : null);
+  const [sets, setSets] = useState<DetailSet[]>(company?.detail_sets ?? []);
   const [error, setError] = useState('');
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   // One save at a time: a double click must not create two records.
@@ -1276,7 +1285,7 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
         setError('');
         if (next.seen.length || next.hidden.length) return;
       }
-      const body = { ...f, ...legal, phones, emails, employee_count: f.employee_count ? Number(f.employee_count) : null, pan: f.gstin ? undefined : f.pan, custom: f.custom };
+      const body = { ...f, ...legal, detail_sets: sets, phones, emails, employee_count: f.employee_count ? Number(f.employee_count) : null, pan: f.gstin ? undefined : f.pan, custom: f.custom };
       const saved = company
         ? await api<Company>(`/companies/${company.id}`, { method: 'PUT', body })
         : await api<Company>('/companies', { method: 'POST', body });
@@ -1312,6 +1321,9 @@ function CompanyForm({ company, onClose, onSaved }: { company?: Company; onClose
         </div>
         <div className="md:col-span-2">
           <ClientDetailsFields kind="company" isNew={!company} value={legal} onChange={setLegal} />
+        </div>
+        <div className="md:col-span-2">
+          <ClientDetailSets value={sets} onChange={setSets} />
         </div>
         <label className="flex items-center gap-2 text-base md:col-span-2">
           <input type="checkbox" checked={f.include_in_export} onChange={(e) => setF({ ...f, include_in_export: e.target.checked })} />

@@ -61,7 +61,8 @@ export class CompanyImportService {
       let add = good;
       if (body?.skip_existing !== false && good.length) {
         // The whole company is checked, whatever the person's role shows them; only the name in their own sheet is said back.
-        const here = (await withCompanyWide(client, () => client.query(`SELECT lower(name) AS name, gstin FROM companies WHERE lower(name) = ANY($1::text[]) OR gstin = ANY($2::text[])`,
+        const here = (await withCompanyWide(client, () => client.query(`SELECT lower(name) AS name, gstin FROM companies WHERE lower(name) = ANY($1::text[]) OR gstin = ANY($2::text[])
+          UNION ALL SELECT lower(c.name), s->>'gstin' FROM companies c, jsonb_array_elements(c.detail_sets) s WHERE s->>'gstin' = ANY($2::text[])`,
           [good.map((g) => g.name.toLowerCase()), good.map((g) => g.gstin).filter(Boolean)]))).rows as { name: string; gstin: string | null }[];
         const gstins = new Set(here.map((h) => h.gstin).filter(Boolean));
         const names = new Map<string, (string | null)[]>();

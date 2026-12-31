@@ -10,13 +10,14 @@ import { bulkRecords } from '../common/bulk.js';
 import { requestWho } from '../common/request-context.js';
 import { canSee, type FieldDef } from '../custom-fields/custom-fields.service.js';
 import { cleanPeopleQuery, peopleOrder, peopleWhere } from './contact-query.js';
+import { cleanDetailSets, type DetailSet } from '../common/detail-sets.js';
 import { cleanDetails } from '../crm-lists/detail-templates.service.js';
 import { contactMatches, serviceReach } from './duplicates.js';
 
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
                  p.phone_normalized, p.title, p.department, p.billing_address, p.shipping_address, p.is_primary,
                  p.state_code, p.created_at, p.contact_type, p.salutation, p.source, p.source_description, p.visible_to_all,
-                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, p.detail_template_id, p.details, c.name AS company_name, crm_person_name(p.first_name, p.last_name, p.salutation) AS display_name`;
+                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, p.detail_template_id, p.details, p.detail_sets, c.name AS company_name, crm_person_name(p.first_name, p.last_name, p.salutation) AS display_name`;
 
 type ContactInput = {
   company_id?: string | null;
@@ -45,6 +46,8 @@ type ContactInput = {
   /** Which legal details this client has, and their values (CRM-08). */
   detail_template_id?: string | null;
   details?: Record<string, string> | null;
+  /** Further sets of legal details, for example another state's GSTIN. */
+  detail_sets?: Partial<DetailSet>[] | null;
 };
 
 /** One row of an import sheet (CRM-08). Only a name is needed. */
@@ -121,6 +124,7 @@ export class ContactsService {
       this.db.query(
         `SELECT c.id, c.name, c.gstin, c.state_code, c.phone, c.email, c.phones, c.emails FROM companies c
          WHERE $1 = '' OR c.name ILIKE $2 OR c.gstin ILIKE $2
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.detail_sets) ds WHERE ds->>'gstin' ILIKE $2)
             OR EXISTS (SELECT 1 FROM company_point_keys k WHERE k.company_id = c.id AND ((k.kind = 'email' AND k.key ILIKE $2) OR ($3::text IS NOT NULL AND k.kind = 'phone' AND k.key LIKE $3)))
          ORDER BY c.created_at DESC LIMIT 8`,
         // A GSTIN has digits too: only a text that is nothing but a number is looked for among the phones.
@@ -160,6 +164,7 @@ export class ContactsService {
     const customClean = await this.cf.clean({ tenantId, userId }, 'contact', data.custom ?? undefined, { enforce: true });
     await assertLinked(this.db, tenantId, 'companies', data.company_id, 'company');
     const legal = await cleanDetails(this.db, tenantId, 'contact', data);
+    const sets = await cleanDetailSets(this.db, tenantId, data.detail_sets ?? null);
     // A person's state defaults to their company's (it decides CGST/SGST vs IGST on their invoices).
     const state = data.state_code
       ? cleanStateCode(data.state_code)
@@ -169,8 +174,8 @@ export class ContactsService {
     const result = await this.db.query(
       `INSERT INTO contacts (tenant_id, company_id, first_name, last_name, email, phone_normalized,
                              email_lower, title, department, billing_address, shipping_address, phone, state_code, contact_type, salutation,
-                             phones, emails, source, source_description, visible_to_all, custom, include_in_export, detail_template_id, details)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+                             phones, emails, source, source_description, visible_to_all, custom, include_in_export, detail_template_id, details, detail_sets)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
        RETURNING id`,
       [
         tenantId,
@@ -197,6 +202,7 @@ export class ContactsService {
         data.include_in_export ?? true,
         legal?.detail_template_id ?? null,
         JSON.stringify(legal?.details ?? {}),
+        JSON.stringify(sets),
       ],
       { tenantId }
     );
@@ -247,7 +253,7 @@ export class ContactsService {
   }
 
   async updateContact(tenantId: string, contactId: string, data: ContactInput, userId?: string) {
-    const { phone, email, state_code, contact_type, salutation, phones, emails, source, source_description, visible_to_all, include_in_export, custom, detail_template_id, details, ...rest } = data ?? {};
+    const { phone, email, state_code, contact_type, salutation, phones, emails, source, source_description, visible_to_all, include_in_export, custom, detail_template_id, details, detail_sets, ...rest } = data ?? {};
     const update = buildUpdate(rest, [
       'company_id', 'first_name', 'last_name', 'title', 'department', 'billing_address', 'shipping_address',
     ]);
@@ -294,6 +300,11 @@ export class ContactsService {
       if (!cur) return null;
       const legal = (await cleanDetails(this.db, tenantId, 'contact', { detail_template_id, details }, cur))!;
       fields.push(`detail_template_id = $${values.push(legal.detail_template_id)}`, `details = $${values.push(JSON.stringify(legal.details))}`);
+    }
+    if (detail_sets !== undefined) {
+      const cur = (await this.db.query(`SELECT detail_sets FROM contacts WHERE id = $1`, [contactId], { tenantId })).rows[0];
+      if (!cur) return null;
+      fields.push(`detail_sets = $${values.push(JSON.stringify(await cleanDetailSets(this.db, tenantId, detail_sets, cur.detail_sets)))}`);
     }
     if (contact_type !== undefined) fields.push(`contact_type = $${values.push(listValue(contact_type, 'Contact type'))}`);
     if (salutation !== undefined) fields.push(`salutation = $${values.push(listValue(salutation, 'Salutation'))}`);

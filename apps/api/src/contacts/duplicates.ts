@@ -74,7 +74,7 @@ export async function companyMatches(
   const found = (
     await reach.all(
       `SELECT id, owner_id FROM companies
-        WHERE (($1::text IS NOT NULL AND gstin = $1) OR ($2::text <> '' AND lower(name) = lower($2))
+        WHERE (($1::text IS NOT NULL AND (gstin = $1 OR (detail_sets <> '[]'::jsonb AND detail_sets @> jsonb_build_array(jsonb_build_object('gstin', $1::text))))) OR ($2::text <> '' AND lower(name) = lower($2))
                OR id IN (SELECT company_id FROM company_point_keys WHERE kind = 'phone' AND key = ANY($3::text[])
                          UNION SELECT company_id FROM company_point_keys WHERE kind = 'email' AND key = ANY($4::text[])))
           AND ($5::uuid IS NULL OR id <> $5)

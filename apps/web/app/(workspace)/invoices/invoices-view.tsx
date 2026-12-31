@@ -37,6 +37,7 @@ import { WorkflowPanel } from '@/components/crm/WorkflowPanel';
 import { Activities } from '@/components/crm/Activities';
 import { SavedViewsBar, shownColumns, type ColumnSpec, type SavedView } from '@/components/crm/SavedViews';
 import { ErrorState, StateBox } from '../tasks/task-ui';
+import { BillChoice } from '@/components/crm/BillChoice';
 import { ContactSelect } from '@/components/crm/ContactSelect';
 import { InlineCell, customInline } from '@/components/crm/InlineCell';
 
@@ -654,6 +655,7 @@ function DocumentFields({
     <div role="group" aria-label="Customer" className="flex flex-col gap-1">
       <span className="text-sm font-medium text-ink-700">Customer</span>
       <ContactSelect disabled={locked} value={inv.contact_id ? { id: inv.contact_id, name: inv.bill_to_name ?? 'Contact' } : null} onChange={(c) => onSave({ contact_id: c?.id ?? null })} />
+      <BillChoice contactId={inv.contact_id ?? undefined} disabled={locked} value={inv.bill_to_set} onChange={(id) => onSave({ detail_set_id: id })} />
     </div>
   );
   const billed = (

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import QRCode from 'qrcode';
 import { canEditSql, requireCan, type Entity } from '../common/access.js';
+import { withDetailSet } from '../common/detail-sets.js';
 import { GST_STATES } from '../common/gst.js';
 import { DatabaseService } from '../database/database.service.js';
 import { cleanBody, cleanLine, dayText, istDay, mergeBody } from '../email-templates/merge.js';
@@ -162,21 +163,23 @@ export class DocumentsService {
       if (!d) throw new NotFoundException('Deal not found');
       record = d;
       const contact = d.contact_id
-        ? (await client.query(`SELECT first_name, last_name, email, phone_normalized, billing_address, state_code, company_id, details->>'gstin' AS gstin, crm_details_text(detail_template_id, details, false) AS details FROM contacts WHERE id = $1`, [d.contact_id])).rows[0]
+        ? (await client.query(`SELECT first_name, last_name, email, phone_normalized, billing_address, state_code, company_id, detail_sets, details->>'gstin' AS gstin, crm_details_text(detail_template_id, details, false) AS details FROM contacts WHERE id = $1`, [d.contact_id])).rows[0]
         : null;
       const companyId = d.company_id ?? contact?.company_id ?? null;
-      const company = companyId ? (await client.query(`SELECT name, gstin, billing_address, state_code, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId])).rows[0] : null;
+      const company = companyId ? (await client.query(`SELECT name, gstin, billing_address, state_code, detail_sets, crm_details_text(detail_template_id, details, false) AS details FROM companies WHERE id = $1`, [companyId])).rows[0] : null;
       const personName = contact ? [contact.first_name, contact.last_name].filter(Boolean).join(' ') : null;
-      const state = company?.state_code ?? (company ? null : contact?.gstin?.slice(0, 2)) ?? contact?.state_code ?? null;
-      billTo = {
+      const own = company?.state_code ?? (company ? null : contact?.gstin?.slice(0, 2)) ?? contact?.state_code ?? null;
+      // A deal's document has the client's default details; a quote or invoice the ones chosen on it (CRM-08).
+      billTo = await withDetailSet(client, {
         name: company ? (personName ? `${company.name} (${personName})` : company.name) : personName,
         address: contact?.billing_address ?? company?.billing_address ?? null,
         gstin: (company ? company.gstin : contact?.gstin) ?? null,
         details: (company ? company.details : contact?.details) ?? null,
         phone: contact?.phone_normalized ?? null,
         email: contact?.email ?? null,
-        state,
-      };
+        state: own,
+      }, (company ?? contact)?.detail_sets ?? null, undefined, !company);
+      const state = billTo.state;
       place = state;
       lines = await dealDocumentLines(client, id, only);
       totals = dealTotals(lines, state, seller.state);

@@ -13,12 +13,15 @@ export interface DetailTemplate {
   contact_default: boolean;
   company_default: boolean;
 }
+export interface SheetDetail { code: string; label: string; heading: string }
 export interface DetailTemplates {
   templates: DetailTemplate[];
   /** The fields whose format is checked, and the usual ones. */
   known: { code: string; label: string }[];
   /** Fields a company already has of its own. */
   on_company: string[];
+  /** The columns of an import file, headed as an export heads them. */
+  sheet: { kind: string; contact: SheetDetail[]; company: SheetDetail[] };
   max: number;
   max_fields: number;
 }
@@ -26,6 +29,37 @@ export interface DetailTemplates {
 export interface ClientDetails {
   detail_template_id: string | null;
   details: Record<string, string>;
+}
+
+/** A further set of a client's legal details, for example its GST registration in another state (CRM-08). */
+export interface DetailSet extends ClientDetails {
+  /** Missing until it is saved. */
+  id?: string;
+  name: string;
+  gstin: string | null;
+  pan: string | null;
+  state_code: string | null;
+  address: string | null;
+  is_default: boolean;
+}
+export const MAX_DETAIL_SETS = 20;
+
+const bare = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+/**
+ * The columns of legal details in an import file (CRM-08): the kind of client, and one a detail. A detail is also known by its plain name
+ * ("CIN") when no other column is called that.
+ */
+export function detailSheetColumns(data: DetailTemplates | null, kind: 'contact' | 'company', taken: string[]): { key: string; names: string[] }[] {
+  if (!data) return [];
+  const used = new Set(taken.map(bare));
+  return [
+    { key: 'kind_of_client', names: [data.sheet.kind] },
+    ...data.sheet[kind].map((d) => {
+      const plain = !used.has(bare(d.label));
+      used.add(bare(d.label));
+      return { key: `detail:${d.code}`, names: plain ? [d.heading, d.label] : [d.heading] };
+    }),
+  ];
 }
 
 export function useDetailTemplates() {

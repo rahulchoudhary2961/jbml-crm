@@ -162,9 +162,9 @@ export class RecordProductsService {
     }
     const sql =
       kind === 'deals'
-        ? `SELECT COALESCE(co.state_code, cc.state_code, p.state_code) AS state FROM deals d LEFT JOIN contacts p ON p.id = d.contact_id
+        ? `SELECT COALESCE(crm_default_set(co.detail_sets)->>'state_code', co.state_code, crm_default_set(cc.detail_sets)->>'state_code', cc.state_code, crm_default_set(p.detail_sets)->>'state_code', p.state_code) AS state FROM deals d LEFT JOIN contacts p ON p.id = d.contact_id
              LEFT JOIN companies cc ON cc.id = p.company_id LEFT JOIN companies co ON co.id = d.company_id WHERE d.id = $1`
-        : `SELECT COALESCE(l.state_code, co.state_code, cc.state_code, p.state_code) AS state FROM leads l LEFT JOIN contacts p ON p.id = l.contact_id
+        : `SELECT COALESCE(l.state_code, crm_default_set(co.detail_sets)->>'state_code', co.state_code, crm_default_set(cc.detail_sets)->>'state_code', cc.state_code, crm_default_set(p.detail_sets)->>'state_code', p.state_code) AS state FROM leads l LEFT JOIN contacts p ON p.id = l.contact_id
              LEFT JOIN companies cc ON cc.id = p.company_id LEFT JOIN companies co ON co.id = l.company_id WHERE l.id = $1`;
     const row = (await client.query(sql, [id])).rows[0];
     return { place: row?.state ?? null, seller };

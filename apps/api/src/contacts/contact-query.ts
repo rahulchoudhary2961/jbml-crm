@@ -133,7 +133,7 @@ export function companyWhere(q: CompanyQuery, params: unknown[], defs: FieldDef[
     // Any of its numbers, in any format, and any of its emails (CRM-28). A GSTIN has digits too, so only a text that is a number is one.
     const phone = phonePattern(q.search);
     parts.push(
-      `(c.name ILIKE ${s} OR c.gstin ILIKE ${s} OR c.industry ILIKE ${s} OR c.phone ILIKE ${s} OR c.website ILIKE ${s}
+      `(c.name ILIKE ${s} OR c.gstin ILIKE ${s} OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.detail_sets) ds WHERE ds->>'gstin' ILIKE ${s}) OR c.industry ILIKE ${s} OR c.phone ILIKE ${s} OR c.website ILIKE ${s}
         OR EXISTS (SELECT 1 FROM company_point_keys k WHERE k.company_id = c.id AND ((k.kind = 'email' AND k.key ILIKE ${s})${phone ? ` OR (k.kind = 'phone' AND k.key LIKE ${p(phone)})` : ''})))`
     );
   }

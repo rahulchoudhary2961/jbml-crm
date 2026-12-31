@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { BillChoice } from '@/components/crm/BillChoice';
 import { CarriedFields } from '@/components/crm/CarriedFields';
 import { CompanySelect, type CompanyChoice } from '@/components/crm/CompanySelect';
 import { ContactSelect, type ContactChoice } from '@/components/crm/ContactSelect';
@@ -62,6 +63,8 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
   const [lastDay, setLastDay] = useState<string | null>(null);
   const [lines, setLines] = useState<Line[]>([blank(0)]);
   const [custom, setCustom] = useState<Record<string, unknown>>({});
+  /** undefined until somebody chooses: the customer's default details are used. */
+  const [detailSet, setDetailSet] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState('');
   const [busy, once] = useOnce();
   const fields = useCustomFields(kind);
@@ -155,6 +158,7 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
             from_deal: deal ? fromDeal : undefined,
             invoice_date: f.invoice_date || undefined,
             due_date: lastDay === null ? undefined : lastDay || null,
+            detail_set_id: detailSet,
             place_of_supply: f.place_of_supply || undefined,
             notes: f.notes || undefined,
             terms_conditions: f.terms_conditions || undefined,
@@ -199,13 +203,14 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div role="group" aria-label="Customer" className="flex flex-col gap-1">
                     <span className="text-sm font-medium text-ink-700">Customer</span>
-                    <ContactSelect value={contact} onChange={setContact} />
+                    <ContactSelect value={contact} onChange={(c) => { setContact(c); setDetailSet(undefined); }} />
                   </div>
                   <div role="group" aria-label="Company" className="flex flex-col gap-1">
                     <span className="text-sm font-medium text-ink-700">Company</span>
-                    <CompanySelect value={company} onChange={setCompany} />
+                    <CompanySelect value={company} onChange={(c) => { setCompany(c); if (!contact) setDetailSet(undefined); }} />
                     <p className="text-xs text-ink-500">{contact ? 'Billed to the customer and the company on their contact.' : 'With no customer, the company is billed directly.'}</p>
                   </div>
+                  <BillChoice contactId={contact?.id} companyId={contact ? undefined : company?.id} value={detailSet} onChange={setDetailSet} />
                 </div>
               ),
             },

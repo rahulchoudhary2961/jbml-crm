@@ -64,6 +64,12 @@ export class InvoicesController {
     return this.invoices.createInvoice(req.tenantId, body, req.userId);
   }
 
+  /** The sets of legal details a customer can be billed with (CRM-08). */
+  @Get('bill-choices')
+  async billChoices(@NestRequest() req: any, @Query('contact_id') contact_id?: string, @Query('company_id') company_id?: string) {
+    return this.invoices.billChoices(req.tenantId, { contact_id, company_id });
+  }
+
   @Get(':id')
   async get(@NestRequest() req: any, @Param('id') id: string) {
     const invoice = await this.invoices.getInvoice(req.tenantId, id);
