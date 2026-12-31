@@ -144,10 +144,10 @@ describe('Counters and focus', () => {
     await expect(settings.save(ctx(ann), { planned_window_minutes: 1.5 })).rejects.toThrow(/from 1 to 1440/);
     await expect(settings.save(ctx(ann), {})).rejects.toThrow(/Nothing to change/);
     await expect(settings.save(ctx(raj), { planned_window_minutes: 60 })).rejects.toThrow(/permission/);
-    expect(await settings.save(ctx(ann), { planned_window_minutes: 60 })).toEqual({ repeat_scenario: 'open', repeat_sales: true, planned_window_minutes: 60, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false });
+    expect(await settings.save(ctx(ann), { planned_window_minutes: 60 })).toEqual({ repeat_scenario: 'open', repeat_sales: true, planned_window_minutes: 60, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false, deal_cycle_days: null, close_date_on_finish: false });
     expect(await names(raj, { counter: 'current' })).toContain('Half hour');
     // The other setting is untouched by saving one.
-    expect(await settings.save(ctx(ann), { repeat_sales: false })).toEqual({ repeat_scenario: 'open', repeat_sales: false, planned_window_minutes: 60, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false });
+    expect(await settings.save(ctx(ann), { repeat_sales: false })).toEqual({ repeat_scenario: 'open', repeat_sales: false, planned_window_minutes: 60, crm_mode: 'classic', allow_free_product_lines: true, quote_valid_days: null, auto_merge_duplicates: false, deal_cycle_days: null, close_date_on_finish: false });
     await settings.save(ctx(ann), { planned_window_minutes: 15, repeat_sales: true });
     expect(await names(raj, { counter: 'current' })).not.toContain('Half hour');
   });
