@@ -69,8 +69,14 @@ export class AuthService {
     return user as { id: string; email: string };
   }
 
-  async signIn(email: string, password: string) {
-    const user = await this.verifyPassword(email, password);
+  async signIn(email: string, password: string, ip?: string) {
+    let user: { id: string; email: string };
+    try {
+      user = await this.verifyPassword(email, password);
+    } catch (err) {
+      if (err instanceof UnauthorizedException) await this.logSignIn(email, false, ip);
+      throw err;
+    }
     const { token, tokenHash, expiresAt } = this.newSession();
     await this.db.queryNoContext('SELECT auth_create_session($1, $2, $3)', [
       user.id,
@@ -85,6 +91,8 @@ export class AuthService {
       throw new UnauthorizedException('Your access to this company has been turned off. Ask an admin.');
     }
 
+    await this.logSignIn(user.email, true, ip);
+
     return {
       id: user.id,
       email: user.email,
@@ -94,6 +102,11 @@ export class AuthService {
       // The web app opens the first company; people in several switch from the profile menu.
       tenantId: companies[0].id,
     };
+  }
+
+  /** Into the activity log of the person's companies (ADM-10). A log that cannot be written never stops a sign-in. */
+  private async logSignIn(email: string, ok: boolean, ip?: string) {
+    await this.db.queryNoContext('SELECT activity_log_signin($1, $2, $3)', [email, ok, ip ?? null]).catch((err) => console.error('Could not log a sign-in', err instanceof Error ? err.message : err));
   }
 
   async signOut(token: string) {

@@ -96,7 +96,7 @@ Build the NestJS app and the rules every later module depends on.
 - Roles and permissions framework (ADM-05)
 - ✓ Departments with a parent, a head and people, import from Excel and drag and drop (ADM-07), and a role switch for who may edit them
 - Company profile settings: timezone, currency, date format (SET-01)
-- Activity log (ADM-10)
+- ✓ Activity log (ADM-10): sign-ins, settings and user changes, exports, deletions and (switched on by the company) record views, at `/settings/activity-log`; nobody can edit or delete an entry (migration `219_activity_log.sql`, test `activity-log.spec.ts`). Support access is logged once that feature exists
 - Shared types client for web (packages/shared)
 - Tenant isolation test suite: two companies, every endpoint checked
 - CI workflow (needs GitHub remote)

@@ -127,6 +127,8 @@ export function AnalyticsView() {
       ...data.revenue.by_rep.map((r) => [personById(people, r.owner_id)?.name ?? r.owner_id, r.invoiced / 100, r.won_value / 100]),
     ];
     downloadText(`sales-dashboard-${data.range.from}-to-${data.range.to}.csv`, toCsv(['Measure', 'Value', 'Note'], rows));
+    // Built here in the browser, so the activity log is told (ADM-10).
+    void api('/activity-log/browser-export', { method: 'POST', body: { what: 'the sales dashboard' } }).catch(() => {});
   };
 
   const empty = data && data.funnel.leads + data.funnel.deals + data.funnel.invoices + data.deals.open === 0 && data.revenue.outstanding_count === 0;

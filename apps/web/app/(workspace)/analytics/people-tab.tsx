@@ -39,6 +39,8 @@ export function PeopleTab({ people }: { people: Person[] }) {
   const name = (id: string | null) => (id ? personById(people, id)?.name ?? 'Former member' : 'Not assigned');
   const exportCsv = () => {
     if (!data) return;
+    // Built here in the browser, so the activity log is told (ADM-10).
+    void api('/activity-log/browser-export', { method: 'POST', body: { what: 'reports per person' } }).catch(() => {});
     downloadText(
       `reports-per-person-${data.period.from}-to-${data.period.to}.csv`,
       toCsv(

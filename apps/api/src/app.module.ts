@@ -16,6 +16,7 @@ import { ActivitiesModule } from './activities/activities.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { ExceptionsModule } from './exceptions/exceptions.module.js';
 import { HistoryModule } from './history/history.module.js';
+import { ActivityLogModule } from './activity-log/activity-log.module.js';
 import { DealsModule } from './deals/deals.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
 import { MergeModule } from './merge/merge.module.js';
@@ -60,7 +61,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     FormLayoutsModule,
     RecycleBinModule,
     ActivitiesModule,
-    HistoryModule,
+    HistoryModule, ActivityLogModule,
     ExportsModule,
     ExceptionsModule,
     DealsModule,

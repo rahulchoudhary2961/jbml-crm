@@ -10,6 +10,7 @@ const sections = [
   { href: '/settings/departments', title: 'Departments', text: 'Who works where and who heads it. Overdue tasks are reported to the head.' },
   { href: '/settings/tasks', title: 'Task settings', text: 'The usual deadline of a new task, and when an overdue one goes to the department head.' },
   { href: '/settings/history', title: 'Change history', text: 'Who changed what and when, over all your records. Filter by person, kind of record and dates.' },
+  { href: '/settings/activity-log', title: 'Activity log', text: 'Sign-ins, settings changes, exports and deletions. For the owner and admins; nobody can edit it.' },
   { href: '/settings/assignment', title: 'Lead assignment', text: 'Rules that give every new lead an owner: by source or taking turns.' },
   { href: '/settings/custom-fields', title: 'Custom fields', text: 'Add your own fields to leads, deals, contacts, companies, quotes, invoices and tasks. Make them required or private.' },
   { href: '/settings/form-layouts', title: 'Form layouts', text: 'Arrange the fields of each form into sections, hide what you do not need, and set the order. Per pipeline for deals.' },

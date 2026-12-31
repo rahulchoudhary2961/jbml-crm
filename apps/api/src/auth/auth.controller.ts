@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, UnauthorizedException, Req } from '@nestjs/common';
 import { AuthService } from './auth.service.js';
 import { InvitesService } from './invites.service.js';
 
@@ -17,8 +17,8 @@ export class AuthController {
   }
 
   @Post('signin')
-  async signIn(@Body() body: { email: string; password: string }) {
-    return this.auth.signIn(body?.email, body?.password);
+  async signIn(@Body() body: { email: string; password: string }, @Req() req: any) {
+    return this.auth.signIn(body?.email, body?.password, req.headers?.['x-forwarded-for'] ?? req.ip);
   }
 
   @Post('signout')
