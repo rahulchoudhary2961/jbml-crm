@@ -5,7 +5,7 @@ import { showDeleted } from '../common/recycle.js';
 import { companyWide } from '../common/access.js';
 
 /** The kinds of record a company can add fields to, and the table each one lives in (ADM-13). */
-export const ENTITIES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices', product: 'products' } as const;
+export const ENTITIES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', invoice: 'invoices', product: 'products', task: 'tasks' } as const;
 export type Entity = keyof typeof ENTITIES;
 /** A company's own record type (CRM-47): its fields are kept under 'type:<record type id>' and its values on crm_items. */
 export type ItemEntity = `type:${string}`;

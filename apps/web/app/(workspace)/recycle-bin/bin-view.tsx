@@ -9,7 +9,7 @@ import { formatDateTime } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../tasks/task-ui';
 
-type BinType = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'item';
+type BinType = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'item' | 'task';
 interface BinItem {
   type: BinType;
   id: string;
@@ -35,8 +35,9 @@ const TYPES: { id: BinType | ''; label: string }[] = [
   { id: 'quote', label: 'Quotes' },
   // Items of the company's own record types (CRM-47); the detail column names the type.
   { id: 'item', label: 'Record types' },
+  { id: 'task', label: 'Tasks' },
 ];
-const TYPE_NOUN: Record<BinType, string> = { lead: 'Lead', deal: 'Deal', contact: 'Contact', company: 'Company', quote: 'Quote', item: 'Item' };
+const TYPE_NOUN: Record<BinType, string> = { lead: 'Lead', deal: 'Deal', contact: 'Contact', company: 'Company', quote: 'Quote', item: 'Item', task: 'Task' };
 const key = (i: { type: string; id: string }) => `${i.type}:${i.id}`;
 
 /**

@@ -79,6 +79,8 @@ function ActiveNavList() {
 }
 
 function NavList({ pathname, badges = {}, hidden = [], extra = [] }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[]; extra?: NavGroup[] }) {
+  // /tasks/flows is under /tasks too: only the closest item is the current one.
+  const current = [...navGroups, ...extra].flatMap((g) => g.items).filter((i) => pathname && (pathname === i.href || pathname.startsWith(`${i.href}/`))).sort((a, b) => b.href.length - a.href.length)[0]?.href;
   return (
     <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
       {navGroups.flatMap((g) => (g.title === 'CRM' ? [g, ...extra] : [g])).map((group) => (
@@ -89,7 +91,7 @@ function NavList({ pathname, badges = {}, hidden = [], extra = [] }: { pathname:
           <ul className="flex flex-col">
             {group.items.filter((item) => !hidden.includes(item.href)).map((item) => (
               <li key={item.href}>
-                <NavRow item={badges[item.href] ? { ...item, badge: badges[item.href] } : item} active={!!pathname && (pathname === item.href || pathname.startsWith(`${item.href}/`))} />
+                <NavRow item={badges[item.href] ? { ...item, badge: badges[item.href] } : item} active={item.href === current} />
               </li>
             ))}
           </ul>

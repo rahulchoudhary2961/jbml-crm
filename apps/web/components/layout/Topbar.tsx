@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Bell, Search, Sparkles } from 'lucide-react';
 import { Avatar, Button } from '@/components/ui';
+import { TimerPill } from '@/components/tasks/TimerPill';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { markNotificationsRead, useLive } from '@/lib/live';
@@ -164,6 +165,7 @@ export function Topbar() {
       </div>
 
       <div className="ml-auto flex items-center gap-2" ref={menuRef}>
+        <TimerPill />
         {/* No room for it on a phone, and it does nothing yet. */}
         <span className="hidden md:block">
           <Button variant="secondary" disabled title="The AI assistant comes in a later release" leadingIcon={<Sparkles size={16} className="text-ai" />}>

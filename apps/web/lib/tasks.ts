@@ -1,9 +1,9 @@
-// Tasks and projects client: types, API calls and display helpers (TSK-01..05).
+// Tasks and projects client: types, API calls and display helpers (TSK-01 to TSK-21).
 
 export type TaskStatus = 'new' | 'in_progress' | 'waiting' | 'review' | 'done';
 export type TaskPriority = 'low' | 'normal' | 'high';
 export type TaskView = 'responsible' | 'assisting' | 'created' | 'following' | 'all';
-export type TaskFilter = 'overdue' | 'due_today' | 'open' | 'done';
+export type TaskFilter = 'overdue' | 'due_today' | 'open' | 'done' | 'unread' | 'review' | 'favourite' | 'focus' | 'any';
 
 export interface Person {
   id: string;
@@ -38,7 +38,77 @@ export interface TaskCard {
   subtask_count?: number;
   last_activity_at?: string | null;
   created_at?: string;
+  updated_at?: string;
+  parent_task_id?: string | null;
+  parent_name?: string | null;
+  related_type?: string | null;
+  related_id?: string | null;
+  related_name?: string | null;
+  needs_approval?: boolean;
+  track_time?: boolean;
+  time_estimate_minutes?: number | null;
+  /** Seconds recorded by everyone, without timers that are running now. */
+  time_spent?: number;
+  my_timer_since?: string | null;
+  timer_user_ids?: string[];
+  unread_count?: number;
+  favourite?: boolean;
+  muted?: boolean;
+  file_count?: number;
+  is_milestone?: boolean;
+  plan_start?: string | null;
+  plan_end?: string | null;
+  story_points?: number | null;
+  sprint_id?: string | null;
+  in_scrum?: boolean;
+  board_position?: number;
+  flow_id?: string | null;
+  flow_waiting?: boolean;
+  repeats?: boolean;
+  custom?: Record<string, unknown>;
 }
+
+/** What the signed-in person may do with a task (TSK-14). The server checks again. */
+export interface TaskRights {
+  admin: boolean;
+  creator: boolean;
+  responsible: boolean;
+  helper: boolean;
+  head: boolean;
+  edit: boolean;
+  approve: boolean;
+  delete: boolean;
+  work: boolean;
+}
+export interface ChecklistItem {
+  id: string;
+  checklist_id: string;
+  parent_item_id: string | null;
+  text: string;
+  is_done: boolean;
+  is_important: boolean;
+  assignee_id: string | null;
+  position: number;
+}
+export interface TaskFile {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  added_by: string;
+  added_at: string;
+}
+export type LinkKind = 'finish_start' | 'start_start' | 'finish_finish' | 'start_finish';
+export interface LinkedTask {
+  id: string;
+  number: number;
+  title: string;
+  status: TaskStatus;
+  plan_start: string | null;
+  plan_end: string | null;
+  kind: LinkKind;
+}
+export type RemindWho = 'me' | 'responsible' | 'creator' | 'helpers';
 
 export interface TaskDetail extends TaskCard {
   description: string | null;
@@ -51,7 +121,32 @@ export interface TaskDetail extends TaskCard {
   related_id: string | null;
   helper_ids: string[];
   watcher_ids: string[];
-  checklist: { id: string; text: string; is_done: boolean; assignee_id: string | null }[];
+  rights: TaskRights;
+  checklist: ChecklistItem[];
+  checklists: { id: string; name: string; items: ChecklistItem[] }[];
+  files: TaskFile[];
+  results: { id: string; author_id: string; body: string; comment_id: string | null; created_at: string; updated_at: string | null; files: TaskFile[] }[];
+  time_entries: { id: string; user_id: string; source: 'timer' | 'manual'; started_at: string; ended_at: string | null; seconds: number; comment: string | null }[];
+  reminders: { id: string; recipient: RemindWho; remind_at: string | null; before_minutes: number | null; sent_at: string | null }[];
+  waits_for: LinkedTask[];
+  blocks: LinkedTask[];
+  stage_name: string | null;
+  sprint_name: string | null;
+  flow_name: string | null;
+  flow_distribution: 'queue' | 'manual' | 'self' | null;
+  template_id: string | null;
+  template_title: string | null;
+  template_repeat: Repeat | null;
+  allow_deadline_change: boolean;
+  deadline_reason_required: boolean;
+  deadline_max_changes: number | null;
+  deadline_max_date: string | null;
+  deadline_changes: number;
+  skip_weekends: boolean;
+  require_result: boolean;
+  auto_complete: boolean;
+  started_at: string | null;
+  completed_by: string | null;
   subtasks: { id: string; number: number; title: string; status: TaskStatus; responsible_id: string; deadline: string | null; is_overdue: boolean }[];
   comments: { id: string; author_id: string; body: string; mentions: string[]; created_at: string }[];
   history: { id: string; actor_id: string; field: string; old_value: string | null; new_value: string | null; created_at: string }[];
@@ -67,6 +162,10 @@ export interface TaskCounts {
   due_today: number;
   open: number;
   done: number;
+  unread: number;
+  review: number;
+  favourite: number;
+  focus: number;
   total: number;
 }
 
@@ -89,6 +188,124 @@ export interface Project {
   member_ids?: string[];
   members?: { user_id: string; role: string }[];
   stages?: Stage[];
+  goal?: string | null;
+  tags?: string[];
+  start_date?: string | null;
+  archived_at?: string | null;
+  my_role?: ProjectRole | null;
+  owner_id?: string | null;
+  overdue_count?: number;
+  created_at?: string;
+}
+export type ProjectRole = 'owner' | 'moderator' | 'member';
+export type ProjectWho = 'all' | 'moderators' | 'owner';
+export type ProjectAction = 'view' | 'create' | 'move' | 'edit' | 'delete' | 'invite';
+/** One project as its own page gets it (TSK-18). */
+export interface ProjectDetail extends Project {
+  goal: string | null;
+  tags: string[];
+  permissions: Record<ProjectAction, ProjectWho>;
+  can: Record<ProjectAction | 'settings' | 'permissions', boolean>;
+  stages: Stage[];
+  members: { user_id: string; role: ProjectRole }[];
+  open_count: number;
+  done_count: number;
+  overdue_count: number;
+  time_spent: number;
+  chat_id: string | null;
+  in_chat: boolean;
+}
+
+/** When a recurring task makes its next copy (TSK-07). Weekdays: 1 = Monday to 7 = Sunday; nth 5 = the last one of the month. */
+export interface Repeat {
+  kind: 'daily' | 'weekly' | 'monthly' | 'yearly' | 'on_close';
+  every: number;
+  weekdays: number[];
+  day: number | null;
+  nth: number | null;
+  weekday: number | null;
+  month: number | null;
+  time: string;
+  start: string;
+  end_kind: 'never' | 'after' | 'on';
+  end_date: string | null;
+  max_runs: number | null;
+  days_off: 'run' | 'skip' | 'next';
+}
+export interface TaskTemplate {
+  id: string;
+  title: string;
+  data: Record<string, unknown>;
+  repeat: Repeat | null;
+  paused: boolean;
+  next_run_at: string | null;
+  last_error: string | null;
+  runs: number;
+  can_edit: boolean;
+  created_by: string;
+  created_at: string;
+}
+export interface Flow {
+  id: string;
+  name: string;
+  description: string | null;
+  project_id: string | null;
+  project_name: string | null;
+  owner_id: string;
+  distribution: 'queue' | 'manual' | 'self';
+  planned_days: number;
+  min_efficiency: number;
+  active: boolean;
+  member_ids: string[];
+  waiting: number;
+  in_work: number;
+  done: number;
+  efficiency: number | null;
+  avg_hours: number | null;
+  below_limit: boolean;
+  can_edit: boolean;
+  is_member: boolean;
+}
+
+export const LINK_LABEL: Record<LinkKind, string> = {
+  finish_start: 'Starts after the other finishes',
+  start_start: 'Starts together with the other',
+  finish_finish: 'Finishes together with the other',
+  start_finish: 'Finishes after the other starts',
+};
+export const REMIND_LABEL: Record<RemindWho, string> = { me: 'Me', responsible: 'The responsible person', creator: 'The creator', helpers: 'The participants' };
+export const RELATED_LABEL: Record<string, string> = { lead: 'Lead', deal: 'Deal', contact: 'Contact', company: 'Company', invoice: 'Invoice' };
+const RELATED_PATH: Record<string, string> = { lead: '/leads?open=', deal: '/deals/', contact: '/contacts?open=', company: '/contacts?company=', invoice: '/invoices?open=' };
+export const relatedHref = (t: { related_type?: string | null; related_id?: string | null }) => (t.related_type && t.related_id && RELATED_PATH[t.related_type] ? `${RELATED_PATH[t.related_type]}${t.related_id}` : null);
+export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "6h 20m", "45m", "0m". */
+export function hoursText(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const h = Math.floor(m / 60);
+  return h ? `${h}h${m % 60 ? ` ${m % 60}m` : ''}` : `${m}m`;
+}
+/** A calendar day (YYYY-MM-DD) as "04 Dec 2026". */
+export const formatDay = (d: string | null | undefined) => (d ? formatDate(`${d}T12:00:00+05:30`) : '—');
+/** Today in India as YYYY-MM-DD. */
+export const todayIst = () => dayKey(new Date());
+export const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+const ORDINAL = ['', 'first', 'second', 'third', 'fourth', 'last'];
+/** A schedule in one sentence. */
+export function describeRepeat(r: Repeat): string {
+  const n = r.every;
+  const every = (one: string) => (n === 1 ? `Every ${one}` : `Every ${n} ${one}s`);
+  const on = r.nth ? `on the ${ORDINAL[r.nth]} ${WEEKDAYS[(r.weekday ?? 1) - 1]}` : `on day ${r.day}`;
+  const when =
+    r.kind === 'on_close' ? 'As soon as the last one is completed'
+    : r.kind === 'daily' ? every('day')
+    : r.kind === 'weekly' ? `${every('week')} on ${r.weekdays.map((d) => WEEKDAYS[d - 1].slice(0, 3)).join(', ')}`
+    : r.kind === 'monthly' ? `${every('month')} ${on}`
+    : `${every('year')} ${on} of ${MONTHS[(r.month ?? 1) - 1]}`;
+  const end = r.end_kind === 'after' ? `, ${r.max_runs} time${r.max_runs === 1 ? '' : 's'}` : r.end_kind === 'on' ? `, until ${formatDay(r.end_date)}` : '';
+  return `${when}${r.kind === 'on_close' ? '' : ` at ${r.time}`}${end}`;
 }
 
 export { api, ApiError } from './api';
@@ -189,6 +406,37 @@ const HISTORY_FIELD: Record<string, string> = {
   checklist_undone: 'unticked',
   checklist_text: 'edited a checklist item',
   checklist_assignee: 'reassigned the checklist item',
+  checklist_list_added: 'added the checklist',
+  checklist_list_removed: 'removed the checklist',
+  checklist_list_name: 'renamed the checklist',
+  created_by: 'changed the creator',
+  parent_task_id: 'changed the parent task',
+  sprint_id: 'changed the sprint',
+  template_id: 'made it part of a recurring task',
+  needs_approval: 'changed “Needs approval”',
+  require_result: 'changed “Needs a summary”',
+  allow_deadline_change: 'changed who may move the deadline',
+  deadline_reason_required: 'changed “Reason for a new deadline”',
+  deadline_max_changes: 'changed how often the deadline may move',
+  deadline_max_date: 'changed the latest deadline',
+  deadline_reason: 'gave the reason',
+  skip_weekends: 'changed “Skip days off”',
+  auto_complete: 'changed “Complete with its subtasks”',
+  track_time: 'changed time tracking',
+  time_estimate_minutes: 'changed the planned time',
+  is_milestone: 'changed the milestone mark',
+  story_points: 'changed the story points',
+  plan_start: 'changed the planned start',
+  plan_end: 'changed the planned end',
+  depends_on: 'changed the dependencies',
+  custom: 'changed',
+  deleted: 'moved the task to the recycle bin',
+
+};
+
+const WORK_FIELD: Record<string, string> = {
+  result_added: 'added a summary', result_changed: 'changed a summary', result_removed: 'removed a summary', file_added: 'added the file', file_removed: 'removed the file',
+  time_added: 'recorded time', time_changed: 'changed recorded time', time_removed: 'removed recorded time',
 };
 
 /** One readable line for a history entry, e.g. "changed the status: New → In review". */
@@ -198,15 +446,21 @@ export function describeHistory(h: TaskDetail['history'][number], people: Person
     if (v === null || v === '') return 'none';
     if (h.field === 'status') return STATUS_LABEL[v as TaskStatus] ?? v;
     if (h.field === 'priority') return PRIORITY_LABEL[v as TaskPriority] ?? v;
-    if (h.field === 'deadline') return formatDateTime(v);
-    if (h.field === 'responsible_id') return personById(people, v)?.name ?? 'someone';
+    if (h.field === 'deadline' || h.field === 'deadline_max_date') return formatDateTime(v);
+    if (h.field === 'plan_start' || h.field === 'plan_end') return formatDay(v);
+    if (h.field === 'time_estimate_minutes') return hoursText(Number(v) * 60);
+    if (v === 'true' || v === 'false') return v === 'true' ? 'yes' : 'no';
+    if (h.field === 'responsible_id' || h.field === 'created_by') return personById(people, v)?.name ?? 'someone';
     if (h.field === 'helper_ids' || h.field === 'watcher_ids') {
       return v.split(', ').map((id) => personById(people, id)?.name ?? 'someone').join(', ');
     }
     return v;
   };
-  if (h.field === 'created') return label;
-  if (h.field === 'stage_id' || h.field === 'description' || h.field === 'project_id' || h.field.startsWith('related')) return label;
+  if (h.field === 'created' || h.field === 'deleted') return label;
+  if (h.field === 'custom' || h.field === 'deadline_reason') return `${label}: ${h.new_value ?? ''}`;
+  // Texts the server writes itself: a summary, a file, a time record.
+  if (/^(result|file|time)_/.test(h.field) && h.field !== 'time_estimate_minutes') return `${WORK_FIELD[h.field] ?? 'changed'}${h.new_value || h.old_value ? ` “${h.new_value ?? h.old_value}”` : ''}`;
+  if (h.field === 'stage_id' || h.field === 'description' || h.field === 'project_id' || h.field === 'parent_task_id' || h.field === 'template_id' || h.field.startsWith('related')) return label;
   if (h.field === 'checklist_assignee') {
     return `${label} “${h.old_value ?? ''}” to ${h.new_value ? personById(people, h.new_value)?.name ?? 'someone' : 'anyone'}`;
   }

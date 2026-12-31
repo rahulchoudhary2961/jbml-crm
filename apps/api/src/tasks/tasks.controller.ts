@@ -1,19 +1,20 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Post,
-  Put,
-  Query,
-  UseGuards,
-  Request as NestRequest,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Request as NestRequest, Res, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { TasksService } from './tasks.service.js';
-import { ProjectsService } from './projects.service.js';
+import { readBody } from '../documents/raw-body.js';
+import { sendFile } from '../documents/send-file.js';
+import { MAX_FILE_BYTES } from '../documents/storage.js';
+import { DepartmentsService } from './departments.service.js';
+import { FlowsService } from './flows.service.js';
 import { PeopleService } from './people.service.js';
+import { PlanningService } from './planning.service.js';
+import { ProjectsService } from './projects.service.js';
+import { TaskIoService } from './task-io.service.js';
+import { TaskReportsService } from './task-reports.service.js';
+import { TaskTemplatesService } from './task-templates.service.js';
+import { TaskTimerService } from './task-timer.service.js';
+import { TaskWorkService } from './task-work.service.js';
+import { TasksService } from './tasks.service.js';
 
 // The acting user always comes from the session (set by AuthGuard), never from the body.
 const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
@@ -32,146 +33,403 @@ export class PeopleController {
 @Controller('tasks')
 @UseGuards(AuthGuard)
 export class TasksController {
-  constructor(private tasks: TasksService) {}
+  constructor(private tasks: TasksService, private work: TaskWorkService, private io: TaskIoService, private planning: PlanningService, private timer: TaskTimerService) {}
 
   @Get()
-  async list(
-    @NestRequest() req: any,
-    @Query('view') view?: string,
-    @Query('filter') filter?: string,
-    @Query('project_id') projectId?: string,
-    @Query('search') search?: string,
-    @Query('skip') skip?: string,
-    @Query('take') take?: string
-  ) {
-    return this.tasks.listTasks(ctx(req), {
-      view,
-      filter,
-      project_id: projectId,
-      search,
-      skip: skip ? parseInt(skip, 10) || 0 : 0,
-      take: take ? parseInt(take, 10) || 100 : 100,
-    });
+  list(@NestRequest() req: any, @Query() q: Record<string, string>) {
+    return this.tasks.listTasks(ctx(req), q);
   }
-
   @Post()
-  async create(@NestRequest() req: any, @Body() body: any) {
+  create(@NestRequest() req: any, @Body() body: any) {
     return this.tasks.createTask(ctx(req), body);
   }
 
+  // Fixed addresses come before ":id".
+  @Get('defaults')
+  defaults(@NestRequest() req: any) {
+    return this.work.defaults(ctx(req));
+  }
+  @Get('timer')
+  running(@NestRequest() req: any) {
+    return this.work.running(ctx(req));
+  }
+  @Get('export')
+  exportTasks(@NestRequest() req: any, @Query() q: Record<string, string>) {
+    return this.io.exportTasks(ctx(req), q);
+  }
+  @Get('gantt')
+  gantt(@NestRequest() req: any, @Query('project_id') project_id?: string) {
+    return this.planning.gantt(ctx(req), { project_id });
+  }
+  @Post('import')
+  importTasks(@NestRequest() req: any, @Body() body: any) {
+    return this.io.importTasks(ctx(req), body);
+  }
+  @Post('bulk')
+  bulk(@NestRequest() req: any, @Body() body: any) {
+    return this.work.bulk(ctx(req), body);
+  }
+  @Post('read-all')
+  readAll(@NestRequest() req: any) {
+    return this.work.readAll(ctx(req));
+  }
+
   @Get(':id')
-  async get(@NestRequest() req: any, @Param('id') id: string) {
+  get(@NestRequest() req: any, @Param('id') id: string) {
     return this.tasks.getTask(ctx(req), id);
   }
-
   @Put(':id')
-  async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.updateTask(ctx(req), id, body);
   }
-
   @Delete(':id')
-  async remove(@NestRequest() req: any, @Param('id') id: string) {
+  remove(@NestRequest() req: any, @Param('id') id: string) {
     return this.tasks.deleteTask(ctx(req), id);
   }
-
   @Post(':id/move')
-  async move(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  move(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.moveTask(ctx(req), id, body);
   }
-
   @Put(':id/participants')
-  async participants(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  participants(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.setParticipants(ctx(req), id, body);
   }
+  @Put(':id/marks')
+  mark(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.work.mark(ctx(req), id, body);
+  }
+  @Post(':id/comments')
+  comment(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.tasks.addComment(ctx(req), id, body);
+  }
 
+  // Checklists (TSK-15)
+  @Post(':id/checklists')
+  addList(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.tasks.addChecklist(ctx(req), id, body);
+  }
+  @Put(':id/checklists/:listId')
+  updateList(@NestRequest() req: any, @Param('id') id: string, @Param('listId') listId: string, @Body() body: any) {
+    return this.tasks.updateChecklist(ctx(req), id, listId, body);
+  }
+  @Delete(':id/checklists/:listId')
+  deleteList(@NestRequest() req: any, @Param('id') id: string, @Param('listId') listId: string) {
+    return this.tasks.deleteChecklist(ctx(req), id, listId);
+  }
   @Post(':id/checklist')
-  async addChecklist(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  addChecklist(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.addChecklistItem(ctx(req), id, body);
   }
-
   @Put(':id/checklist/:itemId')
-  async updateChecklist(
-    @NestRequest() req: any,
-    @Param('id') id: string,
-    @Param('itemId') itemId: string,
-    @Body() body: any
-  ) {
+  updateChecklist(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string, @Body() body: any) {
     return this.tasks.updateChecklistItem(ctx(req), id, itemId, body);
   }
-
   @Delete(':id/checklist/:itemId')
-  async deleteChecklist(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string) {
+  deleteChecklist(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string) {
     return this.tasks.deleteChecklistItem(ctx(req), id, itemId);
   }
 
-  @Post(':id/comments')
-  async comment(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
-    return this.tasks.addComment(ctx(req), id, body);
+  // Time (TSK-11)
+  @Post(':id/timer')
+  start(@NestRequest() req: any, @Param('id') id: string) {
+    return this.work.startTimer(ctx(req), id);
+  }
+  @Delete(':id/timer')
+  stop(@NestRequest() req: any, @Param('id') id: string) {
+    return this.work.stopTimer(ctx(req), id);
+  }
+  @Post(':id/time')
+  addTime(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.work.addTime(ctx(req), id, body);
+  }
+  @Put(':id/time/:entryId')
+  updateTime(@NestRequest() req: any, @Param('id') id: string, @Param('entryId') entryId: string, @Body() body: any) {
+    return this.work.updateTime(ctx(req), id, entryId, body);
+  }
+  @Delete(':id/time/:entryId')
+  removeTime(@NestRequest() req: any, @Param('id') id: string, @Param('entryId') entryId: string) {
+    return this.work.removeTime(ctx(req), id, entryId);
+  }
+
+  // Status summaries (TSK-13)
+  @Post(':id/results')
+  addResult(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.work.addResult(ctx(req), id, body);
+  }
+  @Put(':id/results/:resultId')
+  updateResult(@NestRequest() req: any, @Param('id') id: string, @Param('resultId') resultId: string, @Body() body: any) {
+    return this.work.updateResult(ctx(req), id, resultId, body);
+  }
+  @Delete(':id/results/:resultId')
+  removeResult(@NestRequest() req: any, @Param('id') id: string, @Param('resultId') resultId: string) {
+    return this.work.removeResult(ctx(req), id, resultId);
+  }
+
+  // Files (TSK-01): the bytes are the request's body (up to 5 MB); the name and type are in the address.
+  @Post(':id/files')
+  async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string; result_id?: string }) {
+    return this.work.addFile(ctx(req), id, q, await readBody(req, MAX_FILE_BYTES));
+  }
+  // Only ever sent as an attachment, so none can open as a page here.
+  @Get(':id/files/:fileId')
+  async file(@NestRequest() req: any, @Param('id') id: string, @Param('fileId') fileId: string, @Res({ passthrough: true }) res: Response) {
+    return sendFile(res, await this.work.readFile(ctx(req), id, fileId));
+  }
+  @Delete(':id/files/:fileId')
+  removeFile(@NestRequest() req: any, @Param('id') id: string, @Param('fileId') fileId: string) {
+    return this.work.removeFile(ctx(req), id, fileId);
+  }
+
+  // Reminders (TSK-08) and dependencies (TSK-09)
+  @Post(':id/reminders')
+  addReminder(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.timer.addReminder(ctx(req), id, body);
+  }
+  @Delete(':id/reminders/:reminderId')
+  removeReminder(@NestRequest() req: any, @Param('id') id: string, @Param('reminderId') reminderId: string) {
+    return this.timer.removeReminder(ctx(req), id, reminderId);
+  }
+  @Post(':id/links')
+  link(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.planning.link(ctx(req), id, body);
+  }
+  @Delete(':id/links/:otherId')
+  unlink(@NestRequest() req: any, @Param('id') id: string, @Param('otherId') otherId: string) {
+    return this.planning.unlink(ctx(req), id, otherId);
+  }
+}
+
+/** Task templates and recurring tasks (TSK-07). */
+@Controller('task-templates')
+@UseGuards(AuthGuard)
+export class TaskTemplatesController {
+  constructor(private templates: TaskTemplatesService) {}
+
+  @Get()
+  list(@NestRequest() req: any, @Query('recurring') recurring?: string) {
+    return this.templates.list(ctx(req), recurring === undefined ? undefined : recurring === '1');
+  }
+  @Post()
+  create(@NestRequest() req: any, @Body() body: any) {
+    return this.templates.create(ctx(req), body);
+  }
+  @Get(':id')
+  get(@NestRequest() req: any, @Param('id') id: string) {
+    return this.templates.get(ctx(req), id);
+  }
+  @Put(':id')
+  update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.templates.update(ctx(req), id, body);
+  }
+  @Delete(':id')
+  remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.templates.remove(ctx(req), id);
+  }
+  @Post(':id/tasks')
+  use(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.templates.use(ctx(req), id, body);
+  }
+}
+
+/** Reports on tasks (TSK-11, TSK-12, TSK-19). */
+@Controller('task-reports')
+@UseGuards(AuthGuard)
+export class TaskReportsController {
+  constructor(private reports: TaskReportsService) {}
+
+  @Get('time')
+  time(@NestRequest() req: any, @Query() q: any) {
+    return this.reports.time(ctx(req), q);
+  }
+  @Get('on-time')
+  onTime(@NestRequest() req: any, @Query() q: any) {
+    return this.reports.onTime(ctx(req), q);
+  }
+  @Get('efficiency')
+  efficiency(@NestRequest() req: any, @Query() q: any) {
+    return this.reports.efficiency(ctx(req), q);
+  }
+  @Get('efficiency/:userId')
+  efficiencyTasks(@NestRequest() req: any, @Param('userId') userId: string, @Query() q: any) {
+    return this.reports.efficiencyTasks(ctx(req), userId, q);
+  }
+}
+
+/** Flows (TSK-20). */
+@Controller('task-flows')
+@UseGuards(AuthGuard)
+export class FlowsController {
+  constructor(private flows: FlowsService) {}
+
+  @Get()
+  list(@NestRequest() req: any) {
+    return this.flows.list(ctx(req));
+  }
+  @Post()
+  create(@NestRequest() req: any, @Body() body: any) {
+    return this.flows.save(ctx(req), null, body);
+  }
+  @Put(':id')
+  update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.flows.save(ctx(req), id, body);
+  }
+  @Delete(':id')
+  remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.flows.remove(ctx(req), id);
+  }
+  @Get(':id/waiting')
+  waiting(@NestRequest() req: any, @Param('id') id: string) {
+    return this.flows.waiting(ctx(req), id);
+  }
+  @Post(':id/tasks/:taskId/give')
+  give(@NestRequest() req: any, @Param('id') id: string, @Param('taskId') taskId: string, @Body() body: any) {
+    return this.flows.give(ctx(req), id, taskId, body);
+  }
+}
+
+/** Departments (ADM-07, small form) and the company's task settings. */
+@Controller('departments')
+@UseGuards(AuthGuard)
+export class DepartmentsController {
+  constructor(private departments: DepartmentsService) {}
+
+  @Get()
+  list(@NestRequest() req: any) {
+    return this.departments.list(ctx(req));
+  }
+  @Post()
+  create(@NestRequest() req: any, @Body() body: any) {
+    return this.departments.save(ctx(req), null, body);
+  }
+  @Post('import')
+  importRows(@NestRequest() req: any, @Body() body: any) {
+    return this.departments.importRows(ctx(req), body);
+  }
+  @Put(':id')
+  update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.departments.save(ctx(req), id, body);
+  }
+  @Delete(':id')
+  remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.departments.remove(ctx(req), id);
+  }
+}
+@Controller('task-settings')
+@UseGuards(AuthGuard)
+export class TaskSettingsController {
+  constructor(private departments: DepartmentsService) {}
+
+  @Get()
+  get(@NestRequest() req: any) {
+    return this.departments.settings(ctx(req));
+  }
+  @Put()
+  save(@NestRequest() req: any, @Body() body: any) {
+    return this.departments.saveSettings(ctx(req), body);
   }
 }
 
 @Controller('projects')
 @UseGuards(AuthGuard)
 export class ProjectsController {
-  constructor(private projects: ProjectsService) {}
+  constructor(private projects: ProjectsService, private planning: PlanningService) {}
 
   @Get()
-  async list(@NestRequest() req: any) {
-    return { projects: await this.projects.listProjects(ctx(req)) };
+  async list(@NestRequest() req: any, @Query() q: any) {
+    return { projects: await this.projects.listProjects(ctx(req), q) };
   }
-
   @Post()
-  async create(@NestRequest() req: any, @Body() body: any) {
+  create(@NestRequest() req: any, @Body() body: any) {
     return this.projects.createProject(ctx(req), body);
   }
-
   @Get(':id')
-  async get(@NestRequest() req: any, @Param('id') id: string) {
+  get(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.getProject(ctx(req), id);
   }
-
   @Put(':id')
-  async update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.projects.updateProject(ctx(req), id, body);
   }
-
   @Delete(':id')
-  async remove(@NestRequest() req: any, @Param('id') id: string) {
+  remove(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.deleteProject(ctx(req), id);
   }
-
   @Get(':id/board')
-  async board(@NestRequest() req: any, @Param('id') id: string) {
+  board(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.getBoard(ctx(req), id);
   }
-
+  @Get(':id/files')
+  files(@NestRequest() req: any, @Param('id') id: string) {
+    return this.projects.files(ctx(req), id);
+  }
+  @Post(':id/join')
+  join(@NestRequest() req: any, @Param('id') id: string) {
+    return this.projects.join(ctx(req), id);
+  }
+  @Post(':id/chat')
+  chat(@NestRequest() req: any, @Param('id') id: string) {
+    return this.projects.openChat(ctx(req), id);
+  }
   @Post(':id/members')
-  async addMember(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  addMember(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.projects.addMember(ctx(req), id, body);
   }
-
+  @Patch(':id/members/:userId')
+  setRole(@NestRequest() req: any, @Param('id') id: string, @Param('userId') userId: string, @Body() body: any) {
+    return this.projects.setRole(ctx(req), id, userId, body);
+  }
   @Delete(':id/members/:userId')
-  async removeMember(@NestRequest() req: any, @Param('id') id: string, @Param('userId') userId: string) {
+  removeMember(@NestRequest() req: any, @Param('id') id: string, @Param('userId') userId: string) {
     return this.projects.removeMember(ctx(req), id, userId);
   }
-
   @Post(':id/stages')
-  async addStage(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+  addStage(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.projects.addStage(ctx(req), id, body);
   }
-
   @Put(':id/stages/:stageId')
-  async updateStage(
-    @NestRequest() req: any,
-    @Param('id') id: string,
-    @Param('stageId') stageId: string,
-    @Body() body: any
-  ) {
+  updateStage(@NestRequest() req: any, @Param('id') id: string, @Param('stageId') stageId: string, @Body() body: any) {
     return this.projects.updateStage(ctx(req), id, stageId, body);
   }
-
   @Delete(':id/stages/:stageId')
-  async deleteStage(@NestRequest() req: any, @Param('id') id: string, @Param('stageId') stageId: string) {
+  deleteStage(@NestRequest() req: any, @Param('id') id: string, @Param('stageId') stageId: string) {
     return this.projects.deleteStage(ctx(req), id, stageId);
+  }
+  @Post(':id/stages/:stageId/rules')
+  addRule(@NestRequest() req: any, @Param('id') id: string, @Param('stageId') stageId: string, @Body() body: any) {
+    return this.projects.addRule(ctx(req), id, stageId, body);
+  }
+  @Delete(':id/rules/:ruleId')
+  removeRule(@NestRequest() req: any, @Param('id') id: string, @Param('ruleId') ruleId: string) {
+    return this.projects.removeRule(ctx(req), id, ruleId);
+  }
+
+  // Scrum (TSK-10)
+  @Get(':id/scrum')
+  scrum(@NestRequest() req: any, @Param('id') id: string) {
+    return this.planning.scrum(ctx(req), id);
+  }
+  @Post(':id/scrum/place')
+  place(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.planning.place(ctx(req), id, body);
+  }
+  @Post(':id/sprints')
+  addSprint(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.planning.saveSprint(ctx(req), id, null, body);
+  }
+  @Put(':id/sprints/:sprintId')
+  updateSprint(@NestRequest() req: any, @Param('id') id: string, @Param('sprintId') sprintId: string, @Body() body: any) {
+    return this.planning.saveSprint(ctx(req), id, sprintId, body);
+  }
+  @Post(':id/sprints/:sprintId/start')
+  startSprint(@NestRequest() req: any, @Param('id') id: string, @Param('sprintId') sprintId: string) {
+    return this.planning.startSprint(ctx(req), id, sprintId);
+  }
+  @Post(':id/sprints/:sprintId/complete')
+  completeSprint(@NestRequest() req: any, @Param('id') id: string, @Param('sprintId') sprintId: string, @Body() body: any) {
+    return this.planning.completeSprint(ctx(req), id, sprintId, body);
+  }
+  @Delete(':id/sprints/:sprintId')
+  removeSprint(@NestRequest() req: any, @Param('id') id: string, @Param('sprintId') sprintId: string) {
+    return this.planning.removeSprint(ctx(req), id, sprintId);
   }
 }

@@ -19,8 +19,15 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Catalog | `/catalog` | CRM-09 | Built on real data: products with HSN/SAC, unit, price and GST rate; CSV import/export |
 | Company profile | `/settings/company` | SET-01 | Built: GSTIN, state, address, bank and UPI details printed on invoices |
 | Analytics | `/analytics` | CRM-17 | Built on real data: invoiced, collected, outstanding, open pipeline, win rate; revenue by month and by rep; pipeline by stage; leads by source; funnel; period/pipeline/owner filters; table view and CSV export |
-| My tasks | `/tasks` | TSK-01, TSK-02 | Built on real data: list, board and calendar; tab and filter counts come from the same query as the list |
-| Kanban board (projects) | `/board` | TSK-03, TSK-04 | Built on real data: projects (private ones members-only via RLS), custom columns, drag and drop logged in task history |
+| My tasks | `/tasks` | TSK-01, TSK-02, TSK-16, TSK-17 | Built on real data (29 Dec 2026): list, board, deadlines and calendar; filters, saved views, group actions, quick add, favourites, mute, focus mode, custom fields, import and export; counts come from the same query as the list |
+| Projects | `/projects`, `/projects/[id]` | TSK-03, TSK-18 | Built on real data: goal, dates, tags, owner, moderators and members, private projects, who may do what, archive, join and leave, project chat, task list and files |
+| Kanban board (projects) | `/board` | TSK-03, TSK-04, TSK-21 | Built on real data: custom columns, drag into order, stage automation (assign, observe, notify, subtask, deadline), rights per project |
+| Gantt | `/gantt` | TSK-09 | Built on real data: drag and resize, keyboard, four kinds of dependency that move what follows, critical path, milestones, team workload. A parent's own dates and links are changed on its task page |
+| Scrum | `/scrum` | TSK-10 | Built on real data: backlog, sprints, story points, sprint board, burndown, velocity. No stand-up or planning poker |
+| Templates and recurring tasks | `/tasks/templates` | TSK-07 | Built on real data: templates, schedules with pause, history of what was made |
+| Flows | `/tasks/flows` | TSK-20 | Built on real data: queue, by the manager, or taken by members; efficiency with a limit |
+| Task reports | `/tasks/reports` | TSK-11, TSK-12, TSK-19 | Built on real data: time, on time, efficiency with the tasks behind it |
+| Departments, task settings | `/settings/departments`, `/settings/tasks` | ADM-07, TSK-08, TSK-13 | Built on real data: departments with a parent, a head and people, import from Excel and CSV, drag and drop of the tree; owners, admins and roles with “Change departments” may edit it (migration 144) |
 | Team | `/settings/team`, `/join` | ADM-01, ADM-03, ADM-04 | Built on real data: invite links, roles, deactivate with hand-over, seats |
 | Dropdown lists | `/settings/lists` | CRM-27 | Built on real data: eight lists, default sources cannot be removed, a rename rewrites every record that holds the value, values records hold that are not in the list can be added in one click. Owner and admins edit. A renamed default value or stage can get its original name back (migration 201, 26 Dec 2026) |
 | Custom fields | `/settings/custom-fields` | ADM-13 | Built on real data: add, edit, reorder and delete fields per kind of record; required on every save or at chosen stages; limited to chosen people (hidden from every reply, not only the form); up to 50 per kind of record |
@@ -29,7 +36,7 @@ Written 3 Dec 2026. Scope and stack come from [ARCHITECTURE.md](ARCHITECTURE.md)
 | Change history | `/settings/history` | ADM-05, ADM-10 | Built on real data: who changed what and when over every record the person may see, by person, kind and dates. Needs the "See the full change history" right |
 | CRM settings | `/settings/crm` | CRM-30 | Built on real data: repeat sales choice (repeat lead, or add the enquiry to the open deal or lead). Everyone reads it; people whose role has the CRM settings right change it; the others see it read-only. Two more ways to treat a known client while repeat leads are off (migration 202, 26 Dec 2026) |
 | Roles and permissions | `/settings/roles` | ADM-05 | Built on real data: starting roles, new roles copied from any role, a table of levels per kind of record, settings rights, who holds each role. Owner and admins only; everyone else sees the no-access state. Also move to stage, edit as observer, own form layout, automation per kind of record, and levels per pipeline and per stage. Select all, clone, compare roles, search, check one person, separate view rights for exceptions and the sales plan (migration 200, 26 Dec 2026) |
-| Task page | `/tasks/[id]` | TSK-05 | Built on real data: checklist, subtasks, comments with @mentions, full change history. No files, timer or dependencies yet |
+| Task page | `/tasks/[id]` | TSK-05, TSK-08, TSK-11, TSK-13 to TSK-15 | Built on real data: approval, status summaries, several checklists, subtasks, files, timer and time by hand, dependencies, reminders (in the app only), deadline rules, @mentions, full history |
 | Messenger | `/messenger` | COL-03, TSK-06 | Built on real data: one-to-one and group chats, threads, @mentions, read receipts, unread counts, mute, edit/delete, create a task from a message. Refreshes every few seconds (no Socket.IO yet); no files or voice notes yet |
 | Billing & plan | `/settings/billing` | ADM-15 | Real plan, seats, admins and pipelines against plan limits (pipeline limit enforced). Paying and changing plans wait for the payment gateway |
 
@@ -86,7 +93,8 @@ Build the NestJS app and the rules every later module depends on.
 - Password rules, idle sign-out, login history (ADM-08)
 - ✓ Invites by copyable link (shared by WhatsApp or email), names at sign-up and join, deactivate with hand-over of open tasks, leads and deals, owner and admins up to the plan limit, seats shown and invites blocked when full, sign-out, company switcher (ADM-01, ADM-03, ADM-04). Migration `012_team.sql`, page `/settings/team`, join page `/join`.
 - Still to do for ADM-01 to ADM-04: invite by phone or CSV, guest and partner kinds of user (ADM-02), buying seats in-app (needs the payment gateway), transferring ownership, sending invite emails (needs an email provider)
-- Roles and permissions framework (ADM-05); departments (ADM-07)
+- Roles and permissions framework (ADM-05)
+- ✓ Departments with a parent, a head and people, import from Excel and drag and drop (ADM-07), and a role switch for who may edit them
 - Company profile settings: timezone, currency, date format (SET-01)
 - Activity log (ADM-10)
 - Shared types client for web (packages/shared)
@@ -207,12 +215,10 @@ Infrastructure:
 - ✓ Migration `011_tasks.sql`; isolation tests in `apps/api/test/tasks-isolation.spec.ts`.
 
 **Remaining:**
-- File attachments on tasks (TSK-01) need S3 file storage.
-- "The owner is notified at once" (TSK-01) and @mention alerts need notifications (COL-12, Phase 4). Mentions are already stored.
-- Create a task from a chat message (TSK-06) needs the real messenger (Phase 4).
+- Reminders and overdue notices by email need an email provider; they come in the app now.
 - People who joined before names were added are named from their email until they set a name.
-- Project permissions (TSK-03, ADM-05): any member of the company can rename or delete a public project through the API. Limit this to the project owner and admins once roles exist.
-- Lists show the first 100 tasks; add paging before large teams use it.
+
+**Done (29 Dec 2026):** files, notifications, project rights, paging, and the rest of the tasks and projects module (TSK-07 to TSK-21). Plan, what is built and what is left out: [TASKS-PLAN.md](TASKS-PLAN.md). Migrations 140 to 143.
 
 **Done when:** the My tasks counts match the lists, and a private project's tasks never show in search for outsiders.
 
@@ -227,7 +233,7 @@ Infrastructure:
 
 **Done (14 Dec 2026):**
 - ✓ Messenger with direct and group chats, threads, @mentions, read receipts, unread counts, mute, edit and delete (COL-03). Chats are private to their members in RLS, so admins cannot read them (ADM-04).
-- ✓ Task from a chat message, linking back to it (TSK-06).
+- ✓ Task from a chat message, linking back to it (TSK-06). From a feed post or an email is still to do: neither exists in the app yet.
 - ✓ In-app notifications: task given to you, added to a task, mentions in tasks and chats, leads and deals given to you, added to a group (COL-12).
 - ✓ Ctrl K search across people, leads, contacts, companies, deals, tasks, invoices and messages, filtered by RLS (COL-13).
 - ✓ Migration `018_chat_notifications.sql`; isolation tests in `apps/api/test/collab-isolation.spec.ts`.
@@ -271,7 +277,7 @@ Added 14 Dec 2026 at the owner's request. Each row is a Bitrix24 area and an ope
 | # | Area | Reference repo | Licence | How we use it | PRD IDs | Status |
 |---|---|---|---|---|---|---|
 | 1 | CRM: leads, deals, contacts | [espocrm/espocrm](https://github.com/espocrm/espocrm) | AGPL-3.0 | Pattern only | CRM-01, 03 to 09, 11, 17 | Done 15 Dec 2026: convert with reuse of existing records, record links, duplicate warnings, related records, saved views, lead board, deal list and bulk actions, stage rules on convert. Clicked through in a real browser (saved views, columns, board drag and keyboard move, bulk stage skip, required close date on convert). Missing: the no-access and limit-reached states, which wait on ADM-05. CRM-13 inbox waits for the WhatsApp and email providers |
-| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to 06 (done), TSK-07, 09, 10, 11, 12 | Tasks and Kanban done; dependencies and Gantt (TSK-09), recurring tasks (TSK-07), time on tasks (TSK-11) next |
+| 2 | Projects: tasks, Gantt, Kanban | [opf/openproject](https://github.com/opf/openproject) | GPL-3.0 | Pattern only | TSK-01 to TSK-12 (done, except TSK-06 from a feed post or an email) | Tasks, Kanban, Gantt, Scrum, recurring tasks and time are built in our own code |
 | 3 | HR and time tracking | [ever-co/gauzy](https://github.com/ever-co/gauzy) | AGPL-3.0 | Pattern only | HR-01 to 07, ADM-07 | Not started |
 | 4 | Team chat | [RocketChat/Rocket.Chat](https://github.com/RocketChat/Rocket.Chat) | MIT (except `ee/` folders) | Pattern only | COL-01 to 04, 10, 12 | Messenger built; Socket.IO, files, voice notes, feed next. Files wait for storage (row 11) |
 | 5 | Video meetings | [jitsi/jitsi-meet](https://github.com/jitsi/jitsi-meet) | Apache-2.0 | Run beside: our own Jitsi container, rooms opened from calendar, chat and deals | COL-05 | Not started |

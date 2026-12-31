@@ -48,5 +48,10 @@ Third pass on 26 Dec 2026, for the document work: every CRM and settings page as
 ## 6. Not planned now
 
 - Price lists (CRM-10), e-invoice (CRM-12), marketing (CRM-16), custom report builder (CRM-18), discount approval (CRM-19), IndiaMART leads (CRM-02).
-- Access by department: the app has no departments yet (ADM-07).
+- Access to CRM records by department. Departments exist now (ADM-07), but only tasks use them.
+
+## 7. Departments (31 Dec 2026)
+
+- Who may edit departments is a role switch (ADM-07), off by default. Apply migration 144 to any other database, including the `deploy/` stack, with the new build.
+- The chart view in the design (screen 18) is not built; the screen shows a list.
 - PDFs that keep the design of an uploaded Word template: they use the standard layout.

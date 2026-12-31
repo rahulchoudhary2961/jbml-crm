@@ -7,7 +7,7 @@ import { formatDateTime, type Person } from './tasks';
 
 export type FieldType = 'text' | 'number' | 'money' | 'date' | 'datetime' | 'boolean' | 'list' | 'multilist' | 'person' | 'record' | 'address' | 'url';
 /** A kind of record, or a company's own record type as 'type:<id>' (CRM-47). */
-export type CustomEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | 'product' | `type:${string}`;
+export type CustomEntity = 'lead' | 'deal' | 'contact' | 'company' | 'quote' | 'invoice' | 'product' | 'task' | `type:${string}`;
 
 /** A company's custom field on one kind of record (ADM-13). Values are stored by `code`. */
 export interface CustomField {
@@ -47,6 +47,7 @@ export const ENTITY_LABEL: Record<CustomEntity, string> = {
   quote: 'Quotes',
   invoice: 'Invoices',
   product: 'Products',
+  task: 'Tasks',
 };
 export const TARGET_LABEL = { contact: 'Contact', company: 'Company', deal: 'Deal', lead: 'Lead' } as const;
 

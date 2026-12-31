@@ -26,6 +26,8 @@ describe('Reports', () => {
   let deals: DealsService, leads: LeadsService;
   let tenant: string, other: string, ann: string, mia: string, raj: string;
   let pipeline: string, s1: string, s2: string, s3: string, otherPipeline: string, o1: string;
+  // A minute early, for a database clock that is a little behind this one.
+  const started = new Date(Date.now() - 60_000);
   const stamp = Date.now();
   const who = (userId: string, t = tenant) => ({ tenantId: t, userId });
   const as = <T>(userId: string, fn: () => Promise<T>) => requestWho.run({ tenantId: tenant, userId }, fn);
@@ -436,6 +438,8 @@ describe('Reports', () => {
 
   describe('reports per person', () => {
     it('counts leads, deals and activities per owner for the period, under the asker\'s scope', async () => {
+      // The tests above make some records by the real clock, which falls inside the fixed month when they run in January 2027.
+      for (const table of ['leads', 'deals']) await admin.query(`UPDATE ${table} SET owner_id = NULL WHERE tenant_id = $1 AND created_at BETWEEN $2 AND now()`, [tenant, started]);
       await admin.query(
         `INSERT INTO crm_activities (tenant_id, lead_id, kind, subject, deadline, responsible_id, created_by, created_at, completed_at)
          SELECT $1, l.id, 'todo', 'Call', $3::timestamptz, $2, $2, $4::timestamptz, $5::timestamptz FROM leads l WHERE l.name = 'L1' AND l.tenant_id = $1`,

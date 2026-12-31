@@ -1,7 +1,7 @@
 type Q = { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> };
 
 /** The kinds of record the recycle bin holds, and the table of each (CRM-29). Only quotes are deleted from the invoices table; invoices are cancelled. */
-export const BIN_TABLES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', item: 'crm_items' } as const;
+export const BIN_TABLES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', quote: 'invoices', item: 'crm_items', task: 'tasks' } as const;
 export type BinType = keyof typeof BIN_TABLES;
 
 /**

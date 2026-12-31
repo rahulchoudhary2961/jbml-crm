@@ -550,7 +550,7 @@ export class AutomationExecutors {
     )).rows.map((r) => r.id as string);
     const open = ids.length ? (await this.q(x).query(`SELECT id FROM tasks WHERE id = ANY($1::uuid[]) AND status <> 'done'`, [ids])).rows.map((r) => r.id as string) : [];
     if (x.test) return { message: `Would end ${open.length} task${open.length === 1 ? '' : 's'}` };
-    for (const id of open) await this.tasks.updateTask(this.ctx(x), id, { status: 'done' });
+    for (const id of open) await this.tasks.updateTask(this.ctx(x), id, { status: 'done' }, { system: true });
     return { message: `Ended ${open.length} task${open.length === 1 ? '' : 's'}` };
   }
 
@@ -562,7 +562,7 @@ export class AutomationExecutors {
     const t = await this.tasks.createTask(this.ctx(x), {
       title, description: x.s.description || undefined, responsible_id: responsible, deadline: deadline.toISOString(),
       related_type: x.entity === 'quote' ? 'invoice' : x.entity, related_id: x.recordId,
-    } as any);
+    } as any, { system: true });
     return { message: `Created the task “${title}”`, result: { task_id: t.id } };
   }
 

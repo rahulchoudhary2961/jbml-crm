@@ -51,6 +51,8 @@ export interface RolesData {
   rights: Record<string, string>;
   /** Which of the rights are about the catalogue and prices; they have a group of their own. */
   catalog_rights?: string[];
+  /** What the role may do with tasks (TSK-14); kept with the other rights. */
+  task_rights?: Record<string, string>;
 }
 
 const YES_NO: [Action, string][] = [['add', 'Add new ones'], ['import', 'Import from a file'], ['export', 'Export to a file']];
@@ -487,6 +489,20 @@ export function RolesView() {
                   ))}
                 </div>
                 <p className="mt-2 text-sm text-ink-500">Without “Set prices on records” a line takes the price of the catalogue, and lines that are not in the catalogue cannot be added.</p>
+              </fieldset>
+            )}
+
+            {data.task_rights && (
+              <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
+                <legend className="px-1 text-base font-medium">Tasks</legend>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {Object.entries(data.task_rights).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2 text-base">
+                      <input type="checkbox" checked={locked || draft.rights[key] === true} onChange={(e) => setRight(key, e.target.checked)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
               </fieldset>
             )}
 

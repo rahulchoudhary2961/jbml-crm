@@ -46,7 +46,7 @@ These are the PRD requirements we build before the first paying customer. Everyt
 |---|---|---|
 | Sign-in and admin | ADM-01, 02, 03, 04, 05, 07, 08, 10, 11, 13, 15; SET-01 | — |
 | CRM | CRM-01, 03, 04, 05, 06, 07, 08, 09, 11, 13, 14, 15, 17, 20 to 47 (full Bitrix24 CRM plan, docs/CRM-PLAN.md, approved 16 Dec 2026; workflows, custom record types and channels added 18 Dec 2026) | — |
-| Tasks | TSK-01, 02, 03, 04, 05, 06 | — |
+| Tasks | TSK-01 to TSK-21 (full Bitrix24 tasks plan, docs/TASKS-PLAN.md, asked for by the owner 26 Dec 2026) | — |
 | Chat and collaboration | COL-03 (messenger), COL-12 (notifications), COL-13 (search) | COL-01 (feed), COL-06 (calendar), COL-08 (drive) |
 | HR | — | HR-01 (directory), HR-03 (clock-in and top-bar timer) |
 | Mobile | Web app works on phones | MOB-01 to MOB-05 (native apps) |
