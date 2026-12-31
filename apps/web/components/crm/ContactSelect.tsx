@@ -13,6 +13,7 @@ export interface ContactChoice {
 }
 interface Found {
   id: string;
+  display_name?: string | null;
   first_name: string;
   last_name: string | null;
   company_name: string | null;
@@ -87,7 +88,7 @@ export function ContactSelect({ value, onChange, disabled, className }: { value:
           {error && <p className="p-2 text-sm text-danger-text">{error}</p>}
           {!error && results.length === 0 && <p className="p-2 text-sm text-ink-500">{foundFor === null ? 'Searching…' : 'No contact matches.'}</p>}
           {results.map((c, i) => {
-            const name = [c.first_name, c.last_name].filter(Boolean).join(' ');
+            const name = c.display_name ?? [c.first_name, c.last_name].filter(Boolean).join(' ');
             return (
                 <button
                   key={c.id}

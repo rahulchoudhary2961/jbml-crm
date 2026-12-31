@@ -177,7 +177,7 @@ export class CompaniesService {
     if (!company) return null;
     const [contacts, deals, invoices, leads, tasks] = await Promise.all([
       this.db.query(
-        `SELECT id, first_name, last_name, title, email, COALESCE(phone, phone_normalized) AS phone, is_primary
+        `SELECT id, first_name, last_name, crm_person_name(first_name, last_name, salutation) AS display_name, title, email, COALESCE(phone, phone_normalized) AS phone, is_primary
          FROM contacts WHERE company_id = $1 ORDER BY is_primary DESC, first_name LIMIT 200`,
         [companyId],
         { tenantId }

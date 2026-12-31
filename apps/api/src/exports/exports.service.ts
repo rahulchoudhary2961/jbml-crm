@@ -77,7 +77,7 @@ export class ExportsService {
         return { rows: r.deals as Row[], total: r.total };
       }));
       header = ['Deal', 'Company', 'Contact', 'Stage', 'Value (₹)', 'Currency', 'Value in currency', 'Win %', 'Owner', 'Expected close', 'Source', 'Status', 'Lost reason', 'Created'];
-      cells = (d) => [d.name, d.company_name, d.contact_name, d.status === 'won' ? (finals.get(d.pipeline_id)?.won_name ?? 'Won') : d.status === 'lost' ? (d.lost_stage_name ?? finals.get(d.pipeline_id)?.lost_name ?? 'Lost') : stages.get(d.stage_id) ?? '', rupees(d.value_inr ?? d.value), d.currency ?? 'INR', inCurrency(d.value, d.currency), d.win_probability === null || d.win_probability === undefined ? '' : Number(d.win_probability), who(d.owner_id), day(d.expected_close_date), d.source, capital(d.status), d.lost_reason, day(d.created_at)];
+      cells = (d) => [d.name, d.company_name, d.contact_full_name, d.status === 'won' ? (finals.get(d.pipeline_id)?.won_name ?? 'Won') : d.status === 'lost' ? (d.lost_stage_name ?? finals.get(d.pipeline_id)?.lost_name ?? 'Lost') : stages.get(d.stage_id) ?? '', rupees(d.value_inr ?? d.value), d.currency ?? 'INR', inCurrency(d.value, d.currency), d.win_probability === null || d.win_probability === undefined ? '' : Number(d.win_probability), who(d.owner_id), day(d.expected_close_date), d.source, capital(d.status), d.lost_reason, day(d.created_at)];
     } else if (k === 'contacts') {
       ({ rows, total } = await pages(async (skip) => {
         const r = await this.contacts.list(ctx, f, { skip, take: PAGE, max: PAGE });

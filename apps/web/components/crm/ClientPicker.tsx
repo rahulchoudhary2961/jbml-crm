@@ -9,6 +9,7 @@ import { ACTIVE_OPTION, usePicker } from './use-picker';
 
 export interface ClientContact {
   id: string;
+  display_name?: string | null;
   first_name: string;
   last_name: string | null;
   email: string | null;
@@ -36,7 +37,7 @@ export interface ClientValue {
   company: { id: string; name: string } | null;
 }
 
-export const contactName = (c: Pick<ClientContact, 'first_name' | 'last_name'>) => [c.first_name, c.last_name].filter(Boolean).join(' ');
+export const contactName = (c: Pick<ClientContact, 'first_name' | 'last_name' | 'display_name'>) => c.display_name ?? [c.first_name, c.last_name].filter(Boolean).join(' ');
 
 /**
  * Bitrix24's "Client" field: search contacts and companies already in the CRM and link one

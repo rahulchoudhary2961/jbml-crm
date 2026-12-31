@@ -43,6 +43,7 @@ export interface Contact {
   id: string;
   company_id: string | null;
   company_name: string | null;
+  display_name?: string | null;
   first_name: string;
   last_name: string | null;
   email: string | null;
@@ -97,7 +98,7 @@ export interface Company {
   can_edit?: boolean;
 }
 
-const fullName = (c: Contact) => [c.first_name, c.last_name].filter(Boolean).join(' ');
+const fullName = (c: Contact) => c.display_name ?? [c.first_name, c.last_name].filter(Boolean).join(' ');
 const initials = (c: Contact) => `${c.first_name[0] ?? ''}${c.last_name?.[0] ?? c.first_name[1] ?? ''}`.toUpperCase();
 
 const PAGE = 50;

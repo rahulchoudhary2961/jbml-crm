@@ -47,7 +47,7 @@ export const DEAL_INR = (a = 'd') => `crm_deal_inr(${a}.value, ${a}.currency, ${
 const DEAL_COLUMNS = `d.id, d.name, d.description, d.pipeline_id, d.stage_id, d.value, d.currency, ${DEAL_INR()} AS value_inr, d.win_probability,
   d.start_date, d.expected_close_date, d.owner_id, d.contact_id, d.status, d.lost_reason, d.lost_stage_id,
   (SELECT ls.name FROM pipeline_lost_stages ls WHERE ls.id = d.lost_stage_id) AS lost_stage_name, d.created_at, d.updated_at,
-  d.status_updated_at, d.source, d.deal_type, d.lead_id, c.first_name || COALESCE(' ' || c.last_name, '') AS contact_name,
+  d.status_updated_at, d.source, d.deal_type, d.lead_id, crm_person_name(c.first_name, c.last_name, c.salutation) AS contact_name, concat_ws(' ', c.first_name, c.last_name) AS contact_full_name,
   COALESCE(d.company_id, c.company_id) AS company_id, co.name AS company_name, co.gstin AS company_gstin,
   COALESCE(c.phone, c.phone_normalized) AS contact_phone, c.email AS contact_email, d.custom, d.repeat_kind, d.attention_at`;
 /** The counters (CRM-32) as flags on each open deal, worked out by the server so the board's chips and filters agree with each other and with the company's window. */
@@ -55,7 +55,7 @@ const DEAL_COUNTER = counterSql('deal', 'd');
 const DEAL_BUCKET = bucketSql('deal', 'd');
 const DEAL_FLAGS = `d.todo_deadlines[1] AS next_deadline, ${DEAL_BUCKET.expr} AS deadline_bucket, ${DEAL_COUNTER.incoming} AS has_incoming, ${DEAL_COUNTER.current} AS is_current, ${DEAL_COUNTER.overdue} AS is_overdue, ${DEAL_COUNTER.idle} AS is_idle`;
 /** A deal's further contacts (CRM-06), in order; the first contact is the deal's own contact_id. Only those the person may see. */
-const EXTRA_CONTACTS = `(SELECT COALESCE(json_agg(json_build_object('id', x.id, 'name', x.first_name || COALESCE(' ' || x.last_name, ''), 'phone', COALESCE(x.phone, x.phone_normalized), 'email', x.email)
+const EXTRA_CONTACTS = `(SELECT COALESCE(json_agg(json_build_object('id', x.id, 'name', crm_person_name(x.first_name, x.last_name, x.salutation), 'phone', COALESCE(x.phone, x.phone_normalized), 'email', x.email)
     ORDER BY dc.position, x.first_name), '[]') FROM deal_contacts dc JOIN contacts x ON x.id = dc.contact_id WHERE dc.deal_id = d.id) AS extra_contacts`;
 /** A deal's company is its own (like an opportunity's account); older deals fall back to the contact's. */
 const DEAL_FROM = `deals d LEFT JOIN contacts c ON c.id = d.contact_id

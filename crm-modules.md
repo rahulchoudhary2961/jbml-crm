@@ -2,7 +2,7 @@
 
 Tested on `feature/crm-docs-parity` with the tasks work merged in. **Built** was checked by reading the code and its API tests, not by clicking through in a browser. **Added** was built after that check, has API tests, and its screens were tried in headless Edge with a throwaway company (a production build of the web app).
 
-**Still not built** (each is marked in its article below): templates for products or services only; customer name format; several own companies with a default seller; detail templates for individuals, proprietors and companies.
+**Still not built** (each is marked in its article below): templates for products or services only; several own companies with a default seller; detail templates for individuals, proprietors and companies.
 
 Article numbers are pages at `helpdesk.bitrix24.com/open/<number>`.
 
@@ -29,7 +29,7 @@ Built: products outside the catalogue (switch), repeat leads, duplicate search a
 **Added:** usual deal length (a new deal without a close date gets one that many days out), and a switch that dates a deal the day it is won or lost. Both are off until set. The usual length does not apply to imported deals (a file's blank stays blank) or to deals made by a recurring schedule (which has its own dates).
 **Added:** default list or board view for leads, deals, and quotes and invoices; choosing which kinds of planned activity a lead's conversion marks done (the rest move to the new record).
 **Added:** relative times on the lead, deal and contact lists; an overdue mark on lead cards goes away after 30, 60 or 90 days (the to-do stays; deal cards show no such mark).
-**Gap, smaller:** customer name format.
+**Added:** customer name format, in CRM settings: "Amit Sharma", "Mr. Sharma" or "Sharma Amit", for leads and contacts on screen. Emails, printed documents, Excel files and the duplicate search keep the full name. Bitrix24 also has a version with a middle name, which we do not store.
 **Added (ADM-10):** an activity log of sign-ins, settings and user changes, exports, deletions and, when switched on, record views with a grouping time. Nobody can edit or delete an entry.
 Left out: SMS, calendar events for calls, sending to outside email addresses, "Sent by" signature, telephony link format, old dropdown lists, rules for Market apps. Recycle bin per type: we keep every type.
 

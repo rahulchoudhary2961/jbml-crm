@@ -103,6 +103,8 @@ export interface Lead {
   /** The client: an existing contact and company, with their names (CRM-28). */
   contact_id?: string | null;
   company_id?: string | null;
+  /** The name as the company writes names (CRM settings). */
+  display_name?: string | null;
   client_contact_name?: string | null;
   client_company_name?: string | null;
   converted_at: string | null;
@@ -1157,7 +1159,7 @@ function LeadsScreen() {
                       className={cn('rounded-md border border-line bg-surface p-2 text-sm shadow-sm', l.status !== 'converted' && 'cursor-grab', dragId === l.id && 'opacity-50')}
                     >
                       <button type="button" onClick={() => setOpenId(l.id)} className="text-left font-medium text-ink hover:underline">
-                        {l.name}
+                        {l.display_name ?? l.name}
                       </button>
                       {cards ? <CardFields setup={cards} record={l} people={people} /> : <p className="text-xs text-ink-500">{[l.company_name, l.phone].filter(Boolean).join(' · ') || '—'}</p>}
                       {sort === 'activity' && l.last_activity_at && <p className="text-xs text-ink-500">Last activity {formatDateTime(l.last_activity_at)}</p>}
@@ -1268,7 +1270,7 @@ function LeadsScreen() {
                           ]}
                         >
                           <button type="button" onClick={() => setOpenId(l.id)} className="text-left font-medium text-ink hover:underline">
-                            {l.name}
+                            {l.display_name ?? l.name}
                           </button>
                         </HoverCard>
                         <p className="text-xs text-ink-500">
@@ -1287,7 +1289,7 @@ function LeadsScreen() {
                       {listColumns.map((c) => leadCell(c, l))}
                       <td className="p-1">
                         <RowMenu
-                          name={l.name}
+                          name={l.display_name ?? l.name}
                           actions={[
                             { label: 'Open', onSelect: () => setOpenId(l.id) },
                             { label: 'Copy lead', onSelect: () => setCopyFrom(l) },
@@ -1701,7 +1703,7 @@ function BulkActionDialog({ kind, onStart, count, people, me, picked, onClose, o
               <label key={l.id} className="flex items-center gap-2 text-base">
                 <input type="radio" name="keep" checked={keep === l.id} onChange={() => setKeep(l.id)} />
                 <span>
-                  {l.name}
+                  {l.display_name ?? l.name}
                   <span className="text-sm text-ink-500"> · {[l.phone, l.email, l.company_name].filter(Boolean).join(' · ') || '—'}</span>
                 </span>
               </label>
@@ -2088,7 +2090,7 @@ function LeadPanel({
   const cust = useCustomFieldNodes('lead', form.custom, (custom) => setForm({ ...form, custom }), form.status);
   const linkBtn = 'inline-flex h-9 items-center rounded-md border border-line px-3 text-base font-medium hover:bg-surface-subtle';
   return (
-    <Modal title={lead.name} onClose={onClose} wide>
+    <Modal title={lead.display_name ?? lead.name} onClose={onClose} wide>
       <div className="flex flex-wrap gap-2">
         {wa ? (
           <>

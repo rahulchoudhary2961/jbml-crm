@@ -194,7 +194,7 @@ export class ItemsService {
       `SELECT l.id, l.created_at,
               CASE WHEN l.contact_id IS NOT NULL THEN 'contact' WHEN l.company_id IS NOT NULL THEN 'company' WHEN l.deal_id IS NOT NULL THEN 'deal' ELSE 'item' END AS kind,
               COALESCE(l.contact_id, l.company_id, l.deal_id, CASE WHEN l.item_id = $1 THEN l.linked_item_id ELSE l.item_id END) AS target_id,
-              COALESCE(c.first_name || COALESCE(' ' || c.last_name, ''), co.name, d.name, oi.title) AS name,
+              COALESCE(crm_person_name(c.first_name, c.last_name, c.salutation), co.name, d.name, oi.title) AS name,
               COALESCE(c.email, co.gstin, d.status, ot.name) AS detail,
               oi.record_type_id AS type_id
          FROM crm_item_links l

@@ -306,11 +306,11 @@ export class CustomFieldsService {
     const text = typeof q === 'string' ? q.trim().slice(0, 100) : '';
     const like = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     const sql: Record<string, string> = {
-      contact: `SELECT id, first_name || COALESCE(' ' || last_name, '') AS name, COALESCE(email, phone) AS detail FROM contacts
+      contact: `SELECT id, crm_person_name(first_name, last_name, salutation) AS name, COALESCE(email, phone) AS detail FROM contacts
                 WHERE $1 = '' OR (first_name || ' ' || COALESCE(last_name, '')) ILIKE $2 OR email ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       company: `SELECT id, name, gstin AS detail FROM companies WHERE $1 = '' OR name ILIKE $2 OR gstin ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       deal: `SELECT id, name, status AS detail FROM deals WHERE $1 = '' OR name ILIKE $2 ORDER BY updated_at DESC LIMIT 8`,
-      lead: `SELECT id, name, COALESCE(phone, email) AS detail FROM leads WHERE $1 = '' OR name ILIKE $2 OR phone ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
+      lead: `SELECT id, crm_lead_name(name, first_name, last_name, salutation, company_name) AS name, COALESCE(phone, email) AS detail FROM leads WHERE $1 = '' OR name ILIKE $2 OR phone ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
     };
     return { results: (await this.tq(tenantId).query(sql[target], [text, like])).rows };
   }
@@ -321,7 +321,7 @@ export class CustomFieldsService {
     const list = (Array.isArray(ids) ? ids : String(ids ?? '').split(',')).filter((i): i is string => typeof i === 'string' && UUID.test(i)).slice(0, 50);
     if (!list.length) return {};
     const table = RECORD_TARGETS[target as keyof typeof RECORD_TARGETS];
-    const label = target === 'contact' ? `first_name || COALESCE(' ' || last_name, '')` : `name`;
+    const label = target === 'contact' ? `crm_person_name(first_name, last_name, salutation)` : target === 'lead' ? `crm_lead_name(name, first_name, last_name, salutation, company_name)` : `name`;
     const r = await this.tq(tenantId).query(`SELECT id, ${label} AS name FROM ${table} WHERE id = ANY($1::uuid[])`, [list]);
     return Object.fromEntries(r.rows.map((x: { id: string; name: string }) => [x.id, x.name]));
   }

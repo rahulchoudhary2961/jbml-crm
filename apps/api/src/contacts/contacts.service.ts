@@ -15,7 +15,7 @@ import { contactMatches, serviceReach } from './duplicates.js';
 const COLUMNS = `p.id, p.company_id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone,
                  p.phone_normalized, p.title, p.department, p.billing_address, p.shipping_address, p.is_primary,
                  p.state_code, p.created_at, p.contact_type, p.salutation, p.source, p.source_description, p.visible_to_all,
-                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, c.name AS company_name`;
+                 p.phones, p.emails, p.custom, p.owner_id, p.include_in_export, c.name AS company_name, crm_person_name(p.first_name, p.last_name, p.salutation) AS display_name`;
 
 type ContactInput = {
   company_id?: string | null;
@@ -105,7 +105,7 @@ export class ContactsService {
     const [contacts, companies] = await Promise.all([
       this.db.query(
         `SELECT p.id, p.first_name, p.last_name, p.email, COALESCE(p.phone, p.phone_normalized) AS phone, p.title,
-                p.salutation, p.phones, p.emails,
+                p.salutation, p.phones, p.emails, crm_person_name(p.first_name, p.last_name, p.salutation) AS display_name,
                 p.company_id, c.name AS company_name
          FROM contacts p LEFT JOIN companies c ON c.id = p.company_id
          WHERE $1 = '' OR (p.first_name || ' ' || COALESCE(p.last_name, '')) ILIKE $2

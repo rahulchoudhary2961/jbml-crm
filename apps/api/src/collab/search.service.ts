@@ -33,11 +33,11 @@ export class SearchService {
       (SELECT 'person' AS type, id::text, COALESCE(full_name, email) AS title, email AS subtitle, '/settings/team' AS link
          FROM tenant_members() WHERE status = 'active' AND (full_name ILIKE $1 OR email ILIKE $1) LIMIT 5)
       UNION ALL
-      (SELECT 'lead', id::text, name, COALESCE(phone, email, source), '/leads?open=' || id
+      (SELECT 'lead', id::text, crm_lead_name(name, first_name, last_name, salutation, company_name), COALESCE(phone, email, source), '/leads?open=' || id
          FROM leads WHERE name ILIKE $1 OR email ILIKE $1 OR gstin ILIKE $1 OR ($2::text IS NOT NULL AND EXISTS (SELECT 1 FROM lead_point_keys k WHERE k.lead_id = leads.id AND k.kind = 'phone' AND k.key LIKE $2))
          ORDER BY created_at DESC LIMIT 5)
       UNION ALL
-      (SELECT 'contact', p.id::text, p.first_name || COALESCE(' ' || p.last_name, ''), COALESCE(c.name, p.phone_normalized, p.email), '/contacts?open=' || p.id
+      (SELECT 'contact', p.id::text, crm_person_name(p.first_name, p.last_name, p.salutation), COALESCE(c.name, p.phone_normalized, p.email), '/contacts?open=' || p.id
          FROM contacts p LEFT JOIN companies c ON c.id = p.company_id
          WHERE p.first_name || ' ' || COALESCE(p.last_name, '') ILIKE $1
             OR EXISTS (SELECT 1 FROM contact_point_keys k WHERE k.contact_id = p.id AND ((k.kind = 'email' AND k.key ILIKE $1) OR ($2::text IS NOT NULL AND k.kind = 'phone' AND k.key LIKE $2))) LIMIT 5)

@@ -56,9 +56,9 @@ export class RecycleBinService implements OnModuleInit, OnModuleDestroy {
     return this.db.transaction(async (client) => {
       await showDeleted(client);
       const all = `
-        SELECT 'lead' AS type, l.id, l.name AS name, COALESCE(l.phone, l.email, l.company_name) AS detail, l.deleted_at, l.deleted_by FROM leads l WHERE l.deleted_at IS NOT NULL
+        SELECT 'lead' AS type, l.id, crm_lead_name(l.name, l.first_name, l.last_name, l.salutation, l.company_name) AS name, COALESCE(l.phone, l.email, l.company_name) AS detail, l.deleted_at, l.deleted_by FROM leads l WHERE l.deleted_at IS NOT NULL
         UNION ALL
-        SELECT 'contact', p.id, p.first_name || COALESCE(' ' || p.last_name, ''), COALESCE(p.email, p.phone), p.deleted_at, p.deleted_by FROM contacts p WHERE p.deleted_at IS NOT NULL
+        SELECT 'contact', p.id, crm_person_name(p.first_name, p.last_name, p.salutation), COALESCE(p.email, p.phone), p.deleted_at, p.deleted_by FROM contacts p WHERE p.deleted_at IS NOT NULL
         UNION ALL
         SELECT 'company', c.id, c.name, COALESCE(c.gstin, c.phone, c.email), c.deleted_at, c.deleted_by FROM companies c WHERE c.deleted_at IS NOT NULL
         UNION ALL

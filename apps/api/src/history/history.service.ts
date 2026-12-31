@@ -22,7 +22,7 @@ export const LINKED = (col: string) =>
         THEN COALESCE((SELECT c.name FROM companies c WHERE c.id = h.${col}::uuid), 'a company you cannot see')
         WHEN h.field IN ('Link added', 'Link removed') AND h.${col} ~ '^(contact|company|deal|item):[0-9a-f-]{36}$'
         THEN COALESCE(CASE split_part(h.${col}, ':', 1)
-               WHEN 'contact' THEN (SELECT 'Contact: ' || c.first_name || COALESCE(' ' || c.last_name, '') FROM contacts c WHERE c.id = split_part(h.${col}, ':', 2)::uuid)
+               WHEN 'contact' THEN (SELECT 'Contact: ' || crm_person_name(c.first_name, c.last_name, c.salutation) FROM contacts c WHERE c.id = split_part(h.${col}, ':', 2)::uuid)
                WHEN 'company' THEN (SELECT 'Company: ' || c.name FROM companies c WHERE c.id = split_part(h.${col}, ':', 2)::uuid)
                WHEN 'deal' THEN (SELECT 'Deal: ' || d.name FROM deals d WHERE d.id = split_part(h.${col}, ':', 2)::uuid)
                ELSE (SELECT t.name || ': ' || i.title FROM crm_items i JOIN crm_record_types t ON t.id = i.record_type_id WHERE i.id = split_part(h.${col}, ':', 2)::uuid) END,

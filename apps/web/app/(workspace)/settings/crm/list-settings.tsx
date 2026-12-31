@@ -12,6 +12,7 @@ export interface ListChoices {
   close_on_convert: string[];
   relative_times: boolean;
   hide_status_days: number | null;
+  name_format: 'first_last' | 'salutation_last' | 'last_first';
 }
 
 const LISTS = [['default_lead_view', 'Leads'], ['default_deal_view', 'Deals'], ['default_invoice_view', 'Quotes and invoices']] as const;
@@ -30,8 +31,8 @@ export function ListSettings({ data, canEdit, onSaved }: { data: ListChoices; ca
     once(async () => {
       setNotice(null);
       try {
-        const { default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days } = f;
-        const body = { default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days };
+        const { default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days, name_format } = f;
+        const body = { default_lead_view, default_deal_view, default_invoice_view, close_on_convert, relative_times, hide_status_days, name_format };
         await api('/crm-settings', { method: 'PUT', body });
         onSaved(body);
         setNotice({ ok: true, text: 'Saved.' });
@@ -79,6 +80,15 @@ export function ListSettings({ data, canEdit, onSaved }: { data: ListChoices; ca
             <option value="90">90 days</option>
           </select>
         </label>
+        <label className="flex max-w-xs flex-col gap-1">
+          <span className="text-sm font-medium text-ink-700">How names of leads and contacts are written</span>
+          <select className="h-9 rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring" value={f.name_format} onChange={(e) => change({ name_format: e.target.value as ListChoices['name_format'] })}>
+            <option value="first_last">First name, last name: Amit Sharma</option>
+            <option value="salutation_last">Salutation, last name: Mr. Sharma</option>
+            <option value="last_first">Last name, first name: Sharma Amit</option>
+          </select>
+        </label>
+        <p className="text-sm text-ink-500">Only what you see on screen changes. Emails, printed documents and Excel files keep the full name. Someone without a salutation or last name also keeps it.</p>
       </fieldset>
       {notice && (
         <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-sm text-success-strong' : 'text-sm text-danger-text'}>

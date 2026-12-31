@@ -85,11 +85,11 @@ export function NewDocumentDialog({ start, onClose, onCreated }: { start: Docume
         companyId ??= d.company_id ?? undefined;
       }
       const [person, firm] = await Promise.all([
-        contactId ? api<{ id: string; first_name: string; last_name: string | null }>(`/contacts/${contactId}`) : null,
+        contactId ? api<{ id: string; display_name?: string | null; first_name: string; last_name: string | null }>(`/contacts/${contactId}`) : null,
         companyId ? api<{ id: string; name: string }>(`/companies/${companyId}`) : null,
       ]);
       if (!live) return;
-      if (person) setContact({ id: person.id, name: [person.first_name, person.last_name].filter(Boolean).join(' ') });
+      if (person) setContact({ id: person.id, name: person.display_name ?? [person.first_name, person.last_name].filter(Boolean).join(' ') });
       if (firm) setCompany({ id: firm.id, name: firm.name });
       setStartError('');
       setStarting(false);

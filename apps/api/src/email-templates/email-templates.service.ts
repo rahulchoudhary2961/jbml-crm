@@ -130,9 +130,9 @@ export class EmailTemplatesService {
     const text = typeof q === 'string' ? q.trim().slice(0, 100) : '';
     const like = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     const sql: Record<RecordType, string> = {
-      lead: `SELECT id, name, COALESCE(phone, email) AS detail FROM leads WHERE $1 = '' OR name ILIKE $2 OR phone ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
+      lead: `SELECT id, crm_lead_name(name, first_name, last_name, salutation, company_name) AS name, COALESCE(phone, email) AS detail FROM leads WHERE $1 = '' OR name ILIKE $2 OR phone ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       deal: `SELECT id, name, status AS detail FROM deals WHERE $1 = '' OR name ILIKE $2 ORDER BY updated_at DESC LIMIT 8`,
-      contact: `SELECT id, concat_ws(' ', first_name, last_name) AS name, COALESCE(email, phone) AS detail FROM contacts WHERE $1 = '' OR concat_ws(' ', first_name, last_name) ILIKE $2 OR email ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
+      contact: `SELECT id, crm_person_name(first_name, last_name, salutation) AS name, COALESCE(email, phone) AS detail FROM contacts WHERE $1 = '' OR concat_ws(' ', first_name, last_name) ILIKE $2 OR email ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       company: `SELECT id, name, COALESCE(gstin, phone, email) AS detail FROM companies WHERE $1 = '' OR name ILIKE $2 OR gstin ILIKE $2 ORDER BY created_at DESC LIMIT 8`,
       quote: `SELECT id, invoice_number AS name, status AS detail FROM invoices WHERE invoice_type = 'quote' AND ($1 = '' OR invoice_number ILIKE $2) ORDER BY created_at DESC LIMIT 8`,
       invoice: `SELECT id, invoice_number AS name, status AS detail FROM invoices WHERE invoice_type <> 'quote' AND ($1 = '' OR invoice_number ILIKE $2) ORDER BY created_at DESC LIMIT 8`,

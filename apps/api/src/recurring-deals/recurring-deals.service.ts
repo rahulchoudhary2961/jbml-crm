@@ -24,7 +24,7 @@ const SELECT = `SELECT t.id, t.name, t.description, t.pipeline_id, p.name AS pip
     ${SAME_AS_DEAL} AS same_as_deal, t.owner_id,
     t.contact_id, t.company_id, t.source, t.deal_type, t.custom, t.source_deal_id, t.every, t.unit, t.start_date::text AS start_date,
     t.end_kind, t.max_runs, t.end_date::text AS end_date, t.wait_days, t.duration_days, t.status,
-    (SELECT COALESCE(json_agg(json_build_object('id', c.id, 'name', c.first_name || COALESCE(' ' || c.last_name, '')) ORDER BY x.n), '[]')
+    (SELECT COALESCE(json_agg(json_build_object('id', c.id, 'name', crm_person_name(c.first_name, c.last_name, c.salutation)) ORDER BY x.n), '[]')
        FROM unnest(t.extra_contact_ids) WITH ORDINALITY AS x(id, n) JOIN contacts c ON c.id = x.id) AS extra_contacts,
     (SELECT count(*)::int FROM deal_recurring_runs r WHERE r.template_id = t.id AND r.manual) AS made_by_hand, t.last_error, t.created_at, t.updated_at,
     (SELECT count(*)::int FROM deal_recurring_runs r WHERE r.template_id = t.id) AS runs_done,

@@ -79,7 +79,7 @@ export class ChangeHistoryService {
       sources.push(
         `SELECT h.id, CASE WHEN h.contact_id IS NOT NULL THEN 'contact' WHEN h.company_id IS NOT NULL THEN 'company' WHEN h.item_id IS NOT NULL THEN 'item' ELSE i.invoice_type::text END,
                 COALESCE(h.contact_id, h.company_id, h.invoice_id, h.item_id),
-                CASE WHEN c.id IS NOT NULL THEN concat_ws(' ', c.first_name, c.last_name) ELSE COALESCE(co.name, i.invoice_number, it.title)::text END,
+                CASE WHEN c.id IS NOT NULL THEN crm_person_name(c.first_name, c.last_name, c.salutation) ELSE COALESCE(co.name, i.invoice_number, it.title)::text END,
                 COALESCE(c.deleted_at, co.deleted_at, i.deleted_at, it.deleted_at) IS NOT NULL, it.record_type_id, h.kind, h.field, h.old_value, h.new_value, h.body, h.user_id, h.created_at, ${none}
            FROM crm_history h
            LEFT JOIN contacts c ON c.id = h.contact_id LEFT JOIN companies co ON co.id = h.company_id

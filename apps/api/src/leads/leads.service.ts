@@ -27,7 +27,8 @@ const LEAD_COLUMNS = `id, tenant_id, name, email, phone, source, status, gstin, 
 /** How a lead that is no longer there is named in the result of a group action. */
 export const GONE = { name: 'A lead that is no longer in your list', reason: 'Deleted, or not yours to see any more' };
 /** The names of the lead’s client (CRM-28), for a query over leads aliased l. */
-const CLIENT_SQL = `(SELECT trim(p.first_name || ' ' || COALESCE(p.last_name, '')) FROM contacts p WHERE p.id = l.contact_id) AS client_contact_name,
+const CLIENT_SQL = `crm_lead_name(l.name, l.first_name, l.last_name, l.salutation, l.company_name) AS display_name,
+  (SELECT crm_person_name(p.first_name, p.last_name, p.salutation) FROM contacts p WHERE p.id = l.contact_id) AS client_contact_name,
   (SELECT c.name FROM companies c WHERE c.id = l.company_id) AS client_company_name`;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Plain text fields a lead can carry (EspoCRM's accountName, title, website, address city). */

@@ -7,8 +7,8 @@ import { ContactSelect, type ContactChoice } from './ContactSelect';
 
 /** Everyone at a company, for "linking a company links its contacts" (CRM-06). Up to 50, those the person may see. */
 export async function contactsOfCompany(companyId: string): Promise<ContactChoice[]> {
-  const r = await api<{ contacts: { id: string; first_name: string; last_name: string | null }[] }>(`/companies/${companyId}/related`);
-  return r.contacts.slice(0, 50).map((c) => ({ id: c.id, name: [c.first_name, c.last_name].filter(Boolean).join(' ') }));
+  const r = await api<{ contacts: { id: string; display_name?: string | null; first_name: string; last_name: string | null }[] }>(`/companies/${companyId}/related`);
+  return r.contacts.slice(0, 50).map((c) => ({ id: c.id, name: c.display_name ?? [c.first_name, c.last_name].filter(Boolean).join(' ') }));
 }
 /** The two lists as one, each contact once, in order. */
 export const joinContacts = (a: ContactChoice[], b: ContactChoice[]) => [...a, ...b.filter((x) => !a.some((y) => y.id === x.id))].slice(0, 50);

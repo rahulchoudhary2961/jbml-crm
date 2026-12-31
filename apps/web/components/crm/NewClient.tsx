@@ -12,10 +12,11 @@ type Kind = 'contact' | 'company';
 interface Match {
   id: string;
   name?: string;
+  display_name?: string | null;
   first_name?: string;
   last_name?: string | null;
 }
-const nameOf = (m: Match) => m.name ?? [m.first_name, m.last_name].filter(Boolean).join(' ');
+const nameOf = (m: Match) => m.display_name ?? m.name ?? [m.first_name, m.last_name].filter(Boolean).join(' ');
 
 /**
  * A new contact or company made inside another form (CRM-06, CRM-28): only what is needed to find them again, and the fields the company says

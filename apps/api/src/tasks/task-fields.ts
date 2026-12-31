@@ -7,9 +7,9 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const RELATED_TABLES = { lead: 'leads', deal: 'deals', contact: 'contacts', company: 'companies', invoice: 'invoices' } as const;
 /** SQL for the name of a linked record, in the person's own scope: a record out of reach has none. */
 export const RELATED_NAME = `CASE t.related_type
-  WHEN 'lead' THEN (SELECT x.name FROM leads x WHERE x.id = t.related_id)
+  WHEN 'lead' THEN (SELECT crm_lead_name(x.name, x.first_name, x.last_name, x.salutation, x.company_name) FROM leads x WHERE x.id = t.related_id)
   WHEN 'deal' THEN (SELECT x.name FROM deals x WHERE x.id = t.related_id)
-  WHEN 'contact' THEN (SELECT concat_ws(' ', x.first_name, x.last_name) FROM contacts x WHERE x.id = t.related_id)
+  WHEN 'contact' THEN (SELECT crm_person_name(x.first_name, x.last_name, x.salutation) FROM contacts x WHERE x.id = t.related_id)
   WHEN 'company' THEN (SELECT x.name FROM companies x WHERE x.id = t.related_id)
   WHEN 'invoice' THEN (SELECT x.invoice_number FROM invoices x WHERE x.id = t.related_id) END`;
 

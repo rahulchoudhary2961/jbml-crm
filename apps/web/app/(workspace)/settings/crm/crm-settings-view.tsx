@@ -29,6 +29,7 @@ interface CrmSettings {
   default_invoice_view: 'list' | 'board';
   close_on_convert: string[];
   relative_times: boolean;
+  name_format: 'first_last' | 'salutation_last' | 'last_first';
   hide_status_days: number | null;
 }
 

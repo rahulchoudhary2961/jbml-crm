@@ -18,7 +18,7 @@ const ACCESS: Record<WorkflowEntity, 'lead' | 'deal' | 'contact' | 'company' | '
 };
 /** What each kind of record is called on screen, from its row x. */
 const NAME_SQL: Record<WorkflowEntity, string> = {
-  lead: 'x.name', deal: 'x.name', contact: `concat_ws(' ', x.first_name, x.last_name)`, company: 'x.name', quote: 'x.invoice_number', invoice: 'x.invoice_number',
+  lead: 'crm_lead_name(x.name, x.first_name, x.last_name, x.salutation, x.company_name)', deal: 'x.name', contact: `crm_person_name(x.first_name, x.last_name, x.salutation)`, company: 'x.name', quote: 'x.invoice_number', invoice: 'x.invoice_number',
 };
 /** A company's own field. Its name means nothing once the field is removed, or in another company. */
 const isCustom = (key: string) => /^custom\.cf_[0-9a-f]{10}(@time)?$/.test(key);
