@@ -99,8 +99,8 @@ describe('Projects, lists and reports', () => {
   });
 
   it('two tasks sent to a flow at once go to two different people (TSK-20)', async () => {
-    await expect(k.flows.save(k.as('dev'), null, { name: 'Repairs', member_ids: [k.id.dev] })).rejects.toMatchObject({ status: 403 });
     const f = await k.flows.save(k.as('boss'), null, { name: 'Repairs', owner_id: k.id.hina, member_ids: [k.id.dev, k.id.omar], planned_days: 2 });
+    await expect(k.flows.save(k.as('dev'), f.id, { name: 'Mine' })).rejects.toMatchObject({ status: 403 });
     const sent = await Promise.all([1, 2].map((n) => k.tasks.createTask(k.as('carol'), { title: `Fix ${n}`, flow_id: f.id })));
     expect(new Set(sent.map((t) => t.responsible_id))).toEqual(new Set([k.id.dev, k.id.omar]));
     expect(sent[0].deadline).toBeTruthy();
@@ -119,7 +119,7 @@ describe('Projects, lists and reports', () => {
 
   it('counts match the list for every view and filter, and group actions name what they could not change (TSK-16)', async () => {
     const mine = await make({ title: 'Visit Sharma', tags: ['Site'], deadline: inDays(-1), checklist: ['Measure kitchen'] });
-    const theirs = await k.tasks.createTask(k.as('omar'), { title: 'Not yours' });
+    const theirs = await k.tasks.createTask(k.as('omar'), { title: 'Not yours', watcher_ids: [k.id.carol] });
     await k.tasks.addComment(k.as('dev'), mine.id, { body: 'on it' });
     for (const who of ['carol', 'dev'] as const) for (const view of ['responsible', 'assisting', 'created', 'following', 'all']) for (const filter of ['overdue', 'due_today', 'open', 'done', 'unread', 'review', 'favourite', 'focus']) {
       const r = await k.tasks.listTasks(k.as(who), { view, filter });
@@ -158,7 +158,7 @@ describe('Projects, lists and reports', () => {
     const csv = (await k.io.exportTasks(k.as('carol'), { view: 'all', search: 'From a sheet' })).csv!;
     expect(csv).toContain('From a sheet');
     expect(csv).toMatch(/31[ -]Dec[ -]2026/);
-    const undo = await k.role({ tasks_export: false }, 'dev');
+    const undo = await k.employee({ tasks_export: false });
     await expect(k.io.exportTasks(k.as('dev'), {})).rejects.toMatchObject({ status: 403 });
     await undo();
   });

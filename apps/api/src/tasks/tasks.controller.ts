@@ -10,6 +10,7 @@ import { PeopleService } from './people.service.js';
 import { PlanningService } from './planning.service.js';
 import { ProjectsService } from './projects.service.js';
 import { TaskIoService } from './task-io.service.js';
+import { TaskRolesService } from './task-roles.service.js';
 import { TaskReportsService } from './task-reports.service.js';
 import { TaskTemplatesService } from './task-templates.service.js';
 import { TaskTimerService } from './task-timer.service.js';
@@ -196,6 +197,30 @@ export class TasksController {
   @Delete(':id/links/:otherId')
   unlink(@NestRequest() req: any, @Param('id') id: string, @Param('otherId') otherId: string) {
     return this.planning.unlink(ctx(req), id, otherId);
+  }
+}
+
+/** Access permissions of tasks (TSK-14). */
+@Controller('task-roles')
+@UseGuards(AuthGuard)
+export class TaskRolesController {
+  constructor(private roles: TaskRolesService) {}
+
+  @Get()
+  list(@NestRequest() req: any) {
+    return this.roles.list(ctx(req));
+  }
+  @Post()
+  create(@NestRequest() req: any, @Body() body: any) {
+    return this.roles.create(ctx(req), body);
+  }
+  @Put(':id')
+  update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.roles.update(ctx(req), id, body);
+  }
+  @Delete(':id')
+  remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.roles.remove(ctx(req), id);
   }
 }
 

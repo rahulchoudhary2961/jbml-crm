@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ACTIONS, CATALOG_RIGHTS, ENTITIES, LEVELS, RIGHTS, STAGED, STAGE_ACTIONS, VIEW_OF, switchesOf, type Action, type Entity, type Level, type Staged, type Switch } from '../common/access.js';
-import { TASK_SWITCHES } from '../tasks/task-access.js';
+import { TASK_RIGHTS, TASK_SWITCHES } from '../tasks/task-access.js';
 import { DatabaseService } from '../database/database.service.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -50,7 +50,7 @@ export class AccessService {
     const levels: Record<string, Record<string, Level>> = {};
     for (const r of rows) (levels[r.entity] ??= {})[r.action] = r.level;
     const rights = (await this.db.query(`SELECT r AS right_name, crm_right(r) AS ok FROM unnest($1::text[]) r`, [Object.keys(RIGHTS)], ctx)).rows;
-    const tasks = (await this.db.query(`SELECT r, task_right(r, d) AS ok FROM unnest($1::text[], $2::boolean[]) x(r, d)`, [Object.keys(TASK_SWITCHES), Object.values(TASK_SWITCHES).map((t) => t.default)], ctx)).rows;
+    const tasks = (await this.db.query(`SELECT r, task_right(r, false) AS ok FROM unnest($1::text[]) r`, [[...Object.keys(TASK_SWITCHES), ...Object.keys(TASK_RIGHTS)]], ctx)).rows;
     return {
       role: (member?.role as string) ?? 'member',
       levels,

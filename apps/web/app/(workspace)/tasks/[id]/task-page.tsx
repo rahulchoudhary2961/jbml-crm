@@ -112,7 +112,7 @@ export function TaskPage({ id }: { id: string }) {
   const review = task.status === 'review';
   const name = (uid: string | null | undefined) => personById(people, uid)?.name ?? 'Someone';
   const mayDate = r.edit || (r.responsible && task.allow_deadline_change);
-  const mayPass = r.edit || r.responsible;
+  const mayPass = r.pass;
   const following = task.watcher_ids.includes(me);
   const cards = { task, people, me, run, busy };
   const onError = (text: string) => setNotice({ text, bad: true });
@@ -128,7 +128,7 @@ export function TaskPage({ id }: { id: string }) {
     return ok;
   };
   const complete = () => {
-    if (task.require_result && !task.results.length) return setDialog('complete');
+    if (task.require_result && !task.results.length && !r.no_summary) return setDialog('complete');
     void status('done');
   };
   const timer = async () => {
@@ -166,7 +166,7 @@ export function TaskPage({ id }: { id: string }) {
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
       <nav aria-label="Breadcrumb" className="text-sm text-ink-500">
-        {task.project_id ? <Link href={`/board?project=${task.project_id}`} className="text-primary hover:underline">{task.project_name ?? 'Project'}</Link> : <Link href="/tasks" className="text-primary hover:underline">My tasks</Link>}
+        {task.project_id && task.project_name ? <Link href={`/board?project=${task.project_id}`} className="text-primary hover:underline">{task.project_name ?? 'Project'}</Link> : <Link href="/tasks" className="text-primary hover:underline">My tasks</Link>}
         {task.parent_task_id && <> / <Link href={`/tasks/${task.parent_task_id}`} className="text-primary hover:underline">Task #{task.parent_number ?? '…'}</Link></>}
         {' / '}Task #{task.number}
       </nav>
@@ -326,7 +326,7 @@ export function TaskPage({ id }: { id: string }) {
               <Row label="Participants">{task.helper_ids.length ? task.helper_ids.map(name).join(', ') : '—'}</Row>
               <Row label="Observers">
                 <span className="mr-2">{task.watcher_ids.length ? task.watcher_ids.map(name).join(', ') : '—'}</span>
-                {mayPass && <Button size="sm" onClick={() => setDialog('people')}>Change people</Button>}
+                {r.people && <Button size="sm" onClick={() => setDialog('people')}>Change people</Button>}
               </Row>
               <Row label="Deadline">
                 <span className="mr-2">{task.deadline ? formatDateTime(task.deadline) : 'None'}</span>
@@ -347,7 +347,7 @@ export function TaskPage({ id }: { id: string }) {
                 ) : PRIORITY_LABEL[task.priority]}
               </Row>
               <Row label="Project">
-                {task.parent_task_id || !r.edit ? (task.project_id ? <Link href={`/projects/${task.project_id}`} className="text-primary hover:underline">{task.project_name ?? 'Project'}</Link> : '—') : (
+                {task.parent_task_id || !r.edit ? (task.project_id && !task.project_name ? 'A private project' : task.project_id ? <Link href={`/projects/${task.project_id}`} className="text-primary hover:underline">{task.project_name ?? 'Project'}</Link> : '—') : (
                   <select className={fieldClass} value={task.project_id ?? ''} disabled={busy} onChange={(e) => void update({ project_id: e.target.value || null })} aria-label="Project">
                     <option value="">No project</option>
                     {task.project_id && !projects.some((p) => p.id === task.project_id) && <option value={task.project_id}>{task.project_name ?? 'This project'}</option>}

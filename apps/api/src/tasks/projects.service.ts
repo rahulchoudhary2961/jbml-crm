@@ -149,20 +149,11 @@ export class ProjectsService {
       const start = row.start_date !== undefined ? row.start_date : cur.start_date;
       const end = row.due_date !== undefined ? row.due_date : cur.due_date;
       if (start && end && end < start) throw new BadRequestException('The project ends before it starts');
-      if (row.is_private === true && !cur.is_private) await this.assertInside(client, projectId);
       const cols = Object.keys(row);
       if (cols.length) await client.query(`UPDATE projects SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [projectId, ...Object.values(row)]);
       if (row.name) await client.query(`UPDATE chats SET name = $2 WHERE project_id = $1`, [projectId, (row.name as string).slice(0, 100)]);
       return this.loadProject(client, projectId);
     }, ctx);
-  }
-
-  /** A project becomes private only when everyone with an open task in it is a member, or they would lose their work from sight. */
-  private async assertInside(client: PoolClient, projectId: string) {
-    const out = await withCompanyWide(client, () => client.query(
-      `SELECT DISTINCT COALESCE(m.full_name, m.email) AS name FROM tasks t JOIN tenant_members() m ON m.id = t.responsible_id AND m.status = 'active'
-        WHERE t.project_id = $1 AND t.status <> 'done' AND NOT EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = $1 AND x.user_id = t.responsible_id) ORDER BY 1`, [projectId]));
-    if (out.rows.length) throw new BadRequestException(`Add these people to the project first, they have open tasks in it: ${out.rows.map((r) => r.name).join(', ')}`);
   }
 
   /** Deletes the project for good. Its tasks go with it, so it must be empty of open ones; archiving keeps everything. */

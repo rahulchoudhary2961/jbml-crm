@@ -4,7 +4,7 @@ import { istParts } from '../automation/timing.js';
 import { DatabaseService } from '../database/database.service.js';
 import { cleanRepeat } from './recurrence.js';
 import { schedule, startOnClose, taskFromTemplate, yesterday } from './recurrence-runs.js';
-import { openTask, UUID, type Ctx } from './task-access.js';
+import { openTask, requireTaskRight, UUID, type Ctx } from './task-access.js';
 import { cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanTitle } from './task-fields.js';
 import { TasksService } from './tasks.service.js';
 
@@ -51,11 +51,12 @@ export class TaskTemplatesService {
   async list(ctx: Ctx, recurring?: boolean) {
     const r = await this.db.query(
       `SELECT t.*, (SELECT count(*) FROM task_template_runs x WHERE x.template_id = t.id AND x.task_id IS NOT NULL)::int AS runs,
-              (t.created_by = $1 OR task_right('task_templates', false)) AS can_edit
-         FROM task_templates t WHERE ($2::boolean IS NULL OR (t.repeat IS NOT NULL) = $2) ORDER BY lower(t.title), t.created_at`,
-      [ctx.userId, recurring ?? null], ctx
+              COALESCE(task_template_level(t.id, t.created_by) = 'full', false) AS can_edit, (task_template_level(t.id, t.created_by) = 'full' OR task_right('tpl_delete', false)) AS can_delete
+         FROM task_templates t WHERE ($1::boolean IS NULL OR (t.repeat IS NOT NULL) = $1) ORDER BY lower(t.title), t.created_at`,
+      [recurring ?? null], ctx
     );
-    return { templates: r.rows };
+    const may = await this.db.query(`SELECT task_right('tpl_create', false) AS ok`, [], ctx);
+    return { templates: r.rows, can_create: may.rows[0].ok as boolean };
   }
 
   async get(ctx: Ctx, id: string) {
@@ -72,6 +73,7 @@ export class TaskTemplatesService {
   async create(ctx: Ctx, body: { title?: unknown; data?: unknown; repeat?: unknown; from_task_id?: string }) {
     const repeat = cleanRepeat(body?.repeat, istParts(new Date()).date);
     return this.db.transaction(async (client) => {
+      await requireTaskRight(client, 'tpl_create', 'create task templates');
       if ((await client.query(`SELECT count(*)::int AS n FROM task_templates`)).rows[0].n >= MAX_TEMPLATES) throw new BadRequestException(`A company can have at most ${MAX_TEMPLATES} templates. Delete one first.`);
       const src = body?.from_task_id ? await this.tasks.loadTask(client, (await openTask(client, body.from_task_id)).id, ctx) : null;
       const data = cleanData(src ? this.dataOf(src) : body?.data);
@@ -124,8 +126,8 @@ export class TaskTemplatesService {
 
   async remove(ctx: Ctx, id: string) {
     return this.db.transaction(async (client) => {
-      await this.load(client, id, true);
-      await client.query(`DELETE FROM task_templates WHERE id = $1`, [id]);
+      await this.load(client, id);
+      if (!(await client.query(`DELETE FROM task_templates WHERE id = $1`, [id])).rowCount) throw new ForbiddenException("You cannot delete someone else's template");
       return { deleted: true };
     }, ctx);
   }

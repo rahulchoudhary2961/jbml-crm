@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -50,24 +50,14 @@ export class PeopleService {
   }
 
   /**
-   * Everyone on a task in a private project must be able to see that project
-   * (its creator or a member); otherwise they'd be given a task they cannot open.
+   * Who may be given work (TSK-14): by the rights for the person's own department and for others; fellow members of the project always.
+   * Someone outside a private project sees the task they are given and nothing else of it.
    */
-  async assertProjectAccess(client: PoolClient, projectId: string | null, ids: (string | null | undefined)[]) {
+  async assertMayAssign(client: PoolClient, projectId: string | null, ids: (string | null | undefined)[]) {
     const wanted = [...new Set(ids.filter((id): id is string => !!id))];
-    if (!projectId || wanted.length === 0) return;
-    const result = await client.query(
-      `SELECT u.id FROM unnest($2::uuid[]) AS u(id)
-       JOIN projects p ON p.id = $1 AND p.is_private
-       WHERE u.id <> p.created_by
-         AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.id)`,
-      [projectId, wanted]
-    );
-    if (result.rows.length > 0) {
-      throw new BadRequestException(
-        'This is a private project. Add these people to the project before giving them the task.'
-      );
-    }
+    if (!wanted.length) return;
+    const no = (await client.query(`SELECT COALESCE(m.full_name, m.email) AS name FROM tenant_members() m WHERE m.id = ANY($1::uuid[]) AND NOT task_can_assign(m.id, $2) ORDER BY 1`, [wanted, projectId])).rows;
+    if (no.length) throw new ForbiddenException(`You do not have permission to assign tasks to ${no.map((r) => r.name).join(', ')}`);
   }
 
   /** Throws 400 unless every id belongs to someone in the current company. */

@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg';
 import { withCompanyWide } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { PeopleService } from './people.service.js';
-import { openTask, requireProject, taskRight, UUID, type Ctx } from './task-access.js';
+import { openTask, requireProject, isAdmin, taskRight, UUID, type Ctx } from './task-access.js';
 import { cleanId, cleanIds, cleanInt, cleanText, oneOf } from './task-fields.js';
 import { TasksService } from './tasks.service.js';
 
@@ -27,14 +27,14 @@ export class FlowsService {
              FROM tasks t CROSS JOIN LATERAL (SELECT t.status <> 'done' OR t.completed_at > now() - interval '30 days' AS recent,
                   EXISTS (SELECT 1 FROM task_overdues o WHERE o.task_id = t.id) OR COALESCE(t.status <> 'done' AND t.deadline < now(), false) AS late) x WHERE t.flow_id = f.id) n
         WHERE $1::uuid IS NULL OR f.id = $1 ORDER BY f.active DESC, lower(f.name)`, [id ?? null]));
-    const manage = await taskRight(client, 'task_flows');
+    const manage = await isAdmin(client);
     const visible = new Set((await client.query(`SELECT id FROM projects`)).rows.map((p) => p.id as string));
     return {
       flows: r.rows.map(({ is_private: _p, ...f }) => ({
         ...f, project_name: visible.has(f.project_id) ? f.project_name : null, can_edit: manage || f.owner_id === ctx.userId, is_member: f.member_ids.includes(ctx.userId),
         below_limit: f.efficiency !== null && f.efficiency < f.min_efficiency,
       })),
-      can_create: manage,
+      can_create: await taskRight(client, 'task_flows'),
     };
   }
 
@@ -46,7 +46,7 @@ export class FlowsService {
     return this.db.transaction(async (client) => {
       const cur = id ? (await client.query(`SELECT * FROM task_flows WHERE id = $1 FOR UPDATE`, [cleanId(id, 'Flow')])).rows[0] : null;
       if (id && !cur) throw new NotFoundException('Flow not found');
-      if (!(await taskRight(client, 'task_flows')) && cur?.owner_id !== ctx.userId) throw new ForbiddenException(id ? 'You do not have permission to change this flow' : 'You do not have permission to create flows');
+      if (id ? cur?.owner_id !== ctx.userId && !(await isAdmin(client)) : !(await taskRight(client, 'task_flows'))) throw new ForbiddenException(id ? 'You do not have permission to change this flow' : 'You do not have permission to create flows');
       const v = <T>(k: string, clean: (x: unknown) => T, otherwise: T): T => (body?.[k] !== undefined ? clean(body[k]) : cur ? cur[k] : otherwise);
       const row = {
         name: v('name', (x) => cleanText(x, 'The name', 100), null), description: v('description', (x) => cleanText(x, 'The description', 2000), null),
@@ -86,7 +86,7 @@ export class FlowsService {
     return this.db.transaction(async (client) => {
       const f = UUID.test(id) ? (await client.query(`SELECT owner_id FROM task_flows WHERE id = $1 FOR UPDATE`, [id])).rows[0] : null;
       if (!f) throw new NotFoundException('Flow not found');
-      if (!(await taskRight(client, 'task_flows')) && f.owner_id !== ctx.userId) throw new ForbiddenException('You do not have permission to delete this flow');
+      if (f.owner_id !== ctx.userId && !(await isAdmin(client))) throw new ForbiddenException('You do not have permission to delete this flow');
       const n = (await withCompanyWide(client, () => client.query(`SELECT count(*)::int AS n FROM tasks WHERE flow_id = $1 AND flow_waiting AND status <> 'done'`, [id]))).rows[0].n as number;
       if (n) throw new BadRequestException(`${n} ${n === 1 ? 'task is' : 'tasks are'} still waiting in this flow. Give ${n === 1 ? 'it' : 'them'} out first, or switch the flow off.`);
       await client.query(`DELETE FROM task_flows WHERE id = $1`, [id]);
@@ -107,7 +107,7 @@ export class FlowsService {
       if (!f) throw new NotFoundException('Flow not found');
       const members = (await client.query(`SELECT user_id FROM task_flow_members WHERE flow_id = $1`, [flowId])).rows.map((r) => r.user_id as string);
       const to = cleanId(body?.user_id, 'user_id') ?? ctx.userId;
-      const manager = f.owner_id === ctx.userId || (await taskRight(client, 'task_flows'));
+      const manager = f.owner_id === ctx.userId || (await isAdmin(client));
       if (!manager && (f.distribution !== 'self' || to !== ctx.userId || !members.includes(ctx.userId))) throw new ForbiddenException(f.distribution === 'self' ? 'Only people in this flow can take its tasks' : 'The manager of the flow gives out its tasks');
       if (!members.includes(to)) throw new BadRequestException('Choose someone in the flow');
       const t = await openTask(client, taskId, true);

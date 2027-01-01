@@ -91,7 +91,12 @@ describe('Task control and rights', () => {
 
   it('refuses people without the right, plainly, and lets heads of department and roles in (TSK-14)', async () => {
     const t = await make();
-    for (const change of [{ title: 'Mine' }, { status: 'done' }, { responsible_id: k.id.omar }]) await expect(k.tasks.updateTask(k.as('omar'), t.id, change)).rejects.toMatchObject({ status: 403 });
+    const followed = await make({ watcher_ids: [k.id.hina] });
+    for (const change of [{ title: 'Mine' }, { status: 'done' }, { responsible_id: k.id.omar }]) {
+      // A colleague's task is not there for them (231); following it shows it, and still changes nothing.
+      await expect(k.tasks.updateTask(k.as('omar'), t.id, change)).rejects.toMatchObject({ status: 404 });
+      await expect(k.tasks.updateTask(k.as('hina'), followed.id, change)).rejects.toMatchObject({ status: 403 });
+    }
     await expect(k.tasks.deleteTask(k.as('dev'), t.id)).rejects.toMatchObject({ status: 403 });
     await expect(k.tasks.updateTask(k.as('dev'), t.id, { title: 'Mine' })).rejects.toThrow(/permission/);
     // The assignee tags it and passes it on, and stays as a helper.
@@ -101,14 +106,13 @@ describe('Task control and rights', () => {
     await expect(k.departments.save(k.as('carol'), null, { name: 'Sales' })).rejects.toMatchObject({ status: 403 });
     await k.departments.save(k.as('boss'), null, { name: 'Sales', head_id: k.id.hina, member_ids: [k.id.omar] });
     expect(await k.tasks.updateTask(k.as('hina'), t.id, { title: 'From the head' })).toMatchObject({ title: 'From the head' });
-    const undo = await k.role({ tasks_edit: true }, 'dev');
+    const undo = await k.role({ dept_view: true, dept_edit: true }, 'dev');
     const u = await make({ responsible_id: k.id.carol }, 'carol');
     expect(await k.tasks.updateTask(k.as('dev'), u.id, { title: 'By role' })).toMatchObject({ title: 'By role' });
     await undo();
   });
 
-  it('a role that hides other people’s tasks leaves a person their own, their department’s and their projects’', async () => {
-    const undo = await k.role({ tasks_view: false }, 'dev', 'hina');
+  it('without a view right a person has their own tasks and their department’s and projects’', async () => {
     const secret = await make({ responsible_id: k.id.carol, title: 'Not for dev' });
     const mine = await make({ responsible_id: k.id.carol, helper_ids: [k.id.dev] });
     const omars = await make({ responsible_id: k.id.omar });
@@ -119,7 +123,6 @@ describe('Task control and rights', () => {
     // Hina heads Omar's department (from the test before).
     expect(await seen('hina')).toContain(omars.id);
     expect(await seen('hina')).not.toContain(secret.id);
-    await undo();
   });
 
   it('a deleted task goes to the recycle bin with its subtasks and comes back with comments and history (TSK-14)', async () => {
@@ -162,11 +165,11 @@ describe('Task control and rights', () => {
     await k.work.startTimer(k.as('dev'), a.id);
     expect(await k.work.startTimer(k.as('dev'), b.id)).toMatchObject({ status: 'in_progress', track_time: true, timer_user_ids: [k.id.dev] });
     expect((await k.tasks.getTask(k.as('dev'), a.id)).timer_user_ids).toEqual([]);
-    await expect(k.work.startTimer(k.as('omar'), a.id)).rejects.toMatchObject({ status: 403 });
+    await expect(k.work.startTimer(k.as('omar'), a.id)).rejects.toMatchObject({ status: 404 });
     await k.tasks.updateTask(k.as('carol'), b.id, { status: 'done' });
     expect((await k.work.running(k.as('dev'))).timer).toBeNull();
     const e = (await k.work.addTime(k.as('dev'), a.id, { minutes: 90, comment: 'site' })).time_entries.find((x: any) => x.source === 'manual');
-    await expect(k.work.removeTime(k.as('omar'), a.id, e.id)).rejects.toMatchObject({ status: 403 });
+    await expect(k.work.removeTime(k.as('omar'), a.id, e.id)).rejects.toMatchObject({ status: 404 });
 
     const p = await k.projects.createProject(k.as('carol'), { name: 'Private', is_private: true, member_ids: [k.id.dev] });
     const s = await make({ project_id: p.id });

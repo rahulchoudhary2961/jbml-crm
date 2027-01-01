@@ -494,7 +494,7 @@ export function RolesView() {
 
             {data.task_rights && (
               <fieldset className="rounded-lg border border-line bg-surface p-3" disabled={locked}>
-                <legend className="px-1 text-base font-medium">Tasks</legend>
+                <legend className="px-1 text-base font-medium">Company structure</legend>
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   {Object.entries(data.task_rights).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2 text-base">
@@ -503,6 +503,7 @@ export function RolesView() {
                     </label>
                   ))}
                 </div>
+                <p className="mt-2 text-sm text-ink-500">What people may do with tasks is set under <Link href="/tasks/access" className="text-primary hover:underline">Tasks, Access permissions</Link>.</p>
               </fieldset>
             )}
 

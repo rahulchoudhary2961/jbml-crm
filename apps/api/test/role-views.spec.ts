@@ -106,9 +106,9 @@ describe('Roles: separate view rights and effective access', () => {
     expect(e.levels.lead).toMatchObject({ read: 'all', add: 'all', edit: 'own', delete: 'none' });
     expect(e.stages.lead.new).toMatchObject({ edit: 'all' });
     expect(e.pipelines[pipeline].read).toBe('shared');
-    // The same as what raj is told about himself.
+    // The same as what raj is told about himself, where his task roles (231) are added.
     const own = await as(raj, () => access.me(ctx(raj)));
-    expect(own.rights).toEqual(e.rights);
+    expect(own.rights).toMatchObject(e.rights);
   });
 
   it('says so for the owner and for someone on the default role', async () => {

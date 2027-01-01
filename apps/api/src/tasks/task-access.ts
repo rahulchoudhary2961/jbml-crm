@@ -4,8 +4,8 @@ export type Q = { query: (sql: string, params?: any[]) => Promise<{ rows: any[];
 export type Ctx = { tenantId: string; userId: string };
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** What a person may do with one task (task_rights() in migration 140). */
-export type TaskRights = Record<'admin' | 'creator' | 'responsible' | 'helper' | 'head' | 'edit' | 'approve' | 'delete' | 'work', boolean>;
+/** What a person may do with one task (task_rights() in migration 231). */
+export type TaskRights = Record<'admin' | 'creator' | 'responsible' | 'helper' | 'head' | 'edit' | 'approve' | 'delete' | 'work' | 'pass' | 'delegate' | 'people' | 'checklist_edit' | 'checklist_add' | 'no_summary', boolean>;
 
 export async function taskRights(client: Q, taskId: string): Promise<TaskRights> {
   return (await client.query(`SELECT task_rights($1) AS r`, [taskId])).rows[0].r as TaskRights;
@@ -26,27 +26,47 @@ export async function taskFor(client: Q, taskId: string, need: (keyof TaskRights
   return { task, rights };
 }
 
-/** A yes-or-no task right from the person's roles; one nobody has set takes its default. */
+export async function isAdmin(client: Q): Promise<boolean> {
+  return (await client.query(`SELECT task_is_admin() AS ok`)).rows[0].ok === true;
+}
+
+/** A yes-or-no right from the person's task roles. */
 export async function taskRight(client: Q, right: TaskSwitch): Promise<boolean> {
-  return (await client.query(`SELECT task_right($1, $2) AS ok`, [right, TASK_SWITCHES[right].default])).rows[0].ok === true;
+  return (await client.query(`SELECT task_right($1, false) AS ok`, [right])).rows[0].ok === true;
 }
 export async function requireTaskRight(client: Q, right: TaskSwitch, what: string) {
   if (!(await taskRight(client, right))) throw new ForbiddenException(`You do not have permission to ${what}`);
 }
 
-/** The task rights a role can switch (TSK-14), with what they are when nobody has set them. The database holds the same defaults where it needs them. */
+/** What a task role allows (TSK-14), in the groups the "Access permissions" page shows. */
+export const TASK_RIGHT_GROUPS = [
+  { section: 'Tasks', title: 'For assignees', rights: {
+    assignee_edit: 'Edit task', assignee_delegate: 'Delegate task', assignee_participants: 'Add participants', assignee_change: 'Change assignee',
+    assignee_checklist_edit: 'Edit checklist', assignee_checklist_add: 'Add new checklist items' } },
+  { section: 'Tasks', title: 'For creators', rights: { creator_edit_done: 'Edit completed task', creator_delete: 'Delete task' } },
+  { section: 'Tasks', title: 'In their own department', rights: {
+    dept_assign: "Assign tasks to their department's employees", dept_assign_head: "Assign tasks to their department's head", dept_view: 'View all tasks in their department',
+    dept_edit: 'Edit available tasks', dept_edit_done: 'Edit available completed tasks', dept_delete: 'Delete available tasks' } },
+  { section: 'Tasks', title: 'In other departments', rights: {
+    other_assign_head: "Assign tasks to other departments' heads", other_assign: "Assign tasks to other departments' employees", other_view: 'View all tasks in other departments',
+    other_edit: 'Edit available tasks', other_edit_done: 'Edit available completed tasks', other_delete: 'Delete available tasks' } },
+  { section: 'Tasks', title: 'General', rights: { tasks_export: 'Export accessible tasks', tasks_import: 'Import tasks' } },
+  { section: 'Task templates', title: 'Task templates', rights: {
+    tpl_create: 'Create task templates', tpl_dept_view: 'View all templates in their department', tpl_other_view: 'View all templates in other departments',
+    tpl_dept_edit: 'Edit templates in their department', tpl_other_edit: 'Edit templates in other departments', tpl_delete: 'Delete templates they can see' } },
+  { section: 'Flows', title: 'Flows', rights: { task_flows: 'Create flows' } },
+  { section: 'Automation rules', title: 'Automation rules', rights: { task_automation: 'Configure automation rules' } },
+  { section: 'Access permissions', title: 'Access permissions', rights: { task_access: 'Change access permissions' } },
+] as const;
+type Keys<T> = T extends { rights: infer R } ? keyof R : never;
+export type TaskRightKey = Keys<(typeof TASK_RIGHT_GROUPS)[number]>;
+export const TASK_RIGHTS = Object.assign({}, ...TASK_RIGHT_GROUPS.map((g) => g.rights)) as Record<TaskRightKey, string>;
+
+/** The one right about people and work that stays with the CRM roles: the company's structure is not only for tasks (144). */
 export const TASK_SWITCHES = {
-  tasks_view: { label: "See all of the company's tasks", default: true },
-  tasks_edit: { label: 'Change every task they can see', default: false },
-  tasks_assignee_edit: { label: 'Change all details of tasks given to them', default: false },
-  tasks_delete: { label: 'Delete every task they can see', default: false },
-  tasks_export: { label: 'Export tasks', default: true },
-  tasks_import: { label: 'Import tasks', default: true },
-  task_templates: { label: "Change other people's task templates", default: false },
-  task_flows: { label: 'Create and change flows', default: false },
   departments_edit: { label: "Change departments, their heads and people (a head can change their people's tasks)", default: false },
 } as const;
-export type TaskSwitch = keyof typeof TASK_SWITCHES;
+export type TaskSwitch = keyof typeof TASK_SWITCHES | TaskRightKey;
 
 /** Whether the person may do something in a project: view, create, move, edit, delete, invite, settings, permissions. */
 export async function projectCan(client: Q, projectId: string, action: string): Promise<boolean> {

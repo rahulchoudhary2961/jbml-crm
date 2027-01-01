@@ -79,6 +79,15 @@ export interface TaskRights {
   approve: boolean;
   delete: boolean;
   work: boolean;
+  /** Give the task to someone else, and whether they then stay as a participant. */
+  pass: boolean;
+  delegate: boolean;
+  /** Change who takes part. */
+  people: boolean;
+  checklist_edit: boolean;
+  checklist_add: boolean;
+  /** Not asked for a required status summary. */
+  no_summary: boolean;
 }
 export interface ChecklistItem {
   id: string;
@@ -89,6 +98,7 @@ export interface ChecklistItem {
   is_important: boolean;
   assignee_id: string | null;
   position: number;
+  created_by?: string;
 }
 export interface TaskFile {
   id: string;
@@ -242,6 +252,7 @@ export interface TaskTemplate {
   last_error: string | null;
   runs: number;
   can_edit: boolean;
+  can_delete: boolean;
   created_by: string;
   created_at: string;
 }

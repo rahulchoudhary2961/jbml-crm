@@ -8,6 +8,7 @@ const sections = [
   { href: '/settings/team', title: 'Team', text: 'Invite people, change roles, deactivate leavers and see seats used.' },
   { href: '/settings/roles', title: 'Roles and permissions', text: 'Choose what each role may view, edit, move to another stage, delete, import and export, and which settings it may change.' },
   { href: '/settings/departments', title: 'Departments', text: 'Who works where and who heads it. Overdue tasks are reported to the head.' },
+  { href: '/tasks/access', title: 'Task permissions', text: 'Who can see, change, assign and delete tasks, templates and flows: roles for people, departments and projects.' },
   { href: '/settings/tasks', title: 'Task settings', text: 'The usual deadline of a new task, and when an overdue one goes to the department head.' },
   { href: '/settings/history', title: 'Change history', text: 'Who changed what and when, over all your records. Filter by person, kind of record and dates.' },
   { href: '/settings/activity-log', title: 'Activity log', text: 'Sign-ins, settings changes, exports and deletions. For the owner and admins; nobody can edit it.' },

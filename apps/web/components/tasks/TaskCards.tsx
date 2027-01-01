@@ -40,30 +40,30 @@ const canWork = (t: TaskDetail) => t.rights.work || t.rights.edit;
 
 // ---- checklists (TSK-15) ------------------------------------------------------------------------------------------------------------
 
-export function ChecklistCards({ task, people, run, busy }: CardProps) {
+export function ChecklistCards({ task, people, me, run, busy }: CardProps) {
   const add = () => void run(() => api(`/tasks/${task.id}/checklists`, { method: 'POST', body: {} }));
   if (!task.checklists.length) {
     return (
       <section className={panelClass} aria-labelledby="check-h">
-        <CardHead id="check-h" title="Checklist">{canWork(task) && <Button size="sm" disabled={busy} onClick={add}>+ Checklist</Button>}</CardHead>
+        <CardHead id="check-h" title="Checklist">{task.rights.checklist_add && <Button size="sm" disabled={busy} onClick={add}>+ Checklist</Button>}</CardHead>
         <p className="text-base text-ink-500">No checklist yet. Use one for the small steps that need no owner or deadline of their own.</p>
       </section>
     );
   }
   return (
     <>
-      {task.checklists.map((l, i) => <OneList key={l.id} task={task} people={people} run={run} busy={busy} list={l} index={i} />)}
-      {canWork(task) && <Button size="sm" className="self-start" disabled={busy} onClick={add}>+ Another checklist</Button>}
+      {task.checklists.map((l, i) => <OneList key={l.id} task={task} people={people} me={me} run={run} busy={busy} list={l} index={i} />)}
+      {task.rights.checklist_add && <Button size="sm" className="self-start" disabled={busy} onClick={add}>+ Another checklist</Button>}
     </>
   );
 }
 
-function OneList({ task, people, run, busy, list, index }: Omit<CardProps, 'me'> & { list: TaskDetail['checklists'][number]; index: number }) {
+function OneList({ task, people, me, run, busy, list, index }: CardProps & { list: TaskDetail['checklists'][number]; index: number }) {
   const [text, setText] = useState('');
   const [under, setUnder] = useState<string | null>(null);
   const [hide, setHide] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
-  const may = canWork(task);
+  const { checklist_edit: mayEdit, checklist_add: mayAdd } = task.rights;
   const done = list.items.filter((i) => i.is_done).length;
   const tops = list.items.filter((i) => !i.parent_item_id);
   const url = `/tasks/${task.id}/checklists/${list.id}`;
@@ -71,20 +71,20 @@ function OneList({ task, people, run, busy, list, index }: Omit<CardProps, 'me'>
     if (text.trim() && (await run(() => api(`/tasks/${task.id}/checklist`, { method: 'POST', body: { text, checklist_id: list.id, parent_item_id: under ?? undefined } })))) setText('');
   };
   const row = (item: ChecklistItem, siblings: ChecklistItem[]) =>
-    hide && item.is_done ? null : <Item key={item.id} item={item} siblings={siblings} task={task} people={people} run={run} busy={busy} may={may} onSub={item.parent_item_id ? undefined : () => setUnder(item.id)} />;
+    hide && item.is_done ? null : <Item key={item.id} item={item} siblings={siblings} task={task} people={people} run={run} busy={busy} tick={canWork(task)} may={mayEdit || (mayAdd && item.created_by === me)} onSub={item.parent_item_id || !mayAdd ? undefined : () => setUnder(item.id)} />;
   return (
     <section className={panelClass} aria-labelledby={`check-${list.id}`}>
       <CardHead id={`check-${list.id}`} title={`${list.name} · ${done} of ${list.items.length}`}>
         {done > 0 && <Button size="sm" variant="ghost" aria-pressed={hide} onClick={() => setHide(!hide)}>{hide ? 'Show completed' : 'Hide completed'}</Button>}
-        {may && (
+        {(mayEdit || mayAdd) && (
           <RowMenu
             name={list.name}
             actions={[
-              { label: 'Rename', onSelect: () => setNaming(list.name) },
-              { label: 'Copy, all open', onSelect: () => void run(() => api(`/tasks/${task.id}/checklists`, { method: 'POST', body: { copy_of: list.id } })) },
-              ...(index > 0 ? [{ label: 'Move up', onSelect: () => void run(() => api(url, { method: 'PUT', body: { position: index - 1 } })) }] : []),
-              ...(index < task.checklists.length - 1 ? [{ label: 'Move down', onSelect: () => void run(() => api(url, { method: 'PUT', body: { position: index + 1 } })) }] : []),
-              ...(task.rights.edit || task.rights.responsible ? [{ label: 'Delete', danger: true, onSelect: async () => { if (await confirmAction(`Delete the checklist “${list.name}” with its items?`)) void run(() => api(url, { method: 'DELETE' })); } }] : []),
+              ...(mayEdit ? [{ label: 'Rename', onSelect: () => setNaming(list.name) }] : []),
+              ...(mayAdd ? [{ label: 'Copy, all open', onSelect: () => void run(() => api(`/tasks/${task.id}/checklists`, { method: 'POST', body: { copy_of: list.id } })) }] : []),
+              ...(mayEdit && index > 0 ? [{ label: 'Move up', onSelect: () => void run(() => api(url, { method: 'PUT', body: { position: index - 1 } })) }] : []),
+              ...(mayEdit && index < task.checklists.length - 1 ? [{ label: 'Move down', onSelect: () => void run(() => api(url, { method: 'PUT', body: { position: index + 1 } })) }] : []),
+              ...(mayEdit ? [{ label: 'Delete', danger: true, onSelect: async () => { if (await confirmAction(`Delete the checklist “${list.name}” with its items?`)) void run(() => api(url, { method: 'DELETE' })); } }] : []),
             ]}
           />
         )}
@@ -103,7 +103,7 @@ function OneList({ task, people, run, busy, list, index }: Omit<CardProps, 'me'>
           return [row(t, tops), ...subs.map((s) => row(s, subs))];
         })}
       </ul>
-      {may && (
+      {mayAdd && (
         <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           {under && (
             <span className="inline-flex w-full items-center gap-1 text-sm text-ink-500">
@@ -119,14 +119,14 @@ function OneList({ task, people, run, busy, list, index }: Omit<CardProps, 'me'>
   );
 }
 
-function Item({ item, siblings, task, people, run, busy, may, onSub }: Omit<CardProps, 'me'> & { item: ChecklistItem; siblings: ChecklistItem[]; may: boolean; onSub?: () => void }) {
+function Item({ item, siblings, task, people, run, busy, tick, may, onSub }: Omit<CardProps, 'me'> & { item: ChecklistItem; siblings: ChecklistItem[]; tick: boolean; may: boolean; onSub?: () => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const url = `/tasks/${task.id}/checklist/${item.id}`;
   const put = (body: Record<string, unknown>) => run(() => api(url, { method: 'PUT', body }));
   const at = siblings.indexOf(item);
   return (
     <li className={cn('flex flex-wrap items-center gap-2 py-2', item.parent_item_id && 'pl-6')}>
-      <input type="checkbox" className="h-4 w-4 shrink-0" disabled={!may || busy} checked={item.is_done} aria-label={item.text} onChange={() => void put({ is_done: !item.is_done })} />
+      <input type="checkbox" className="h-4 w-4 shrink-0" disabled={!(tick || may) || busy} checked={item.is_done} aria-label={item.text} onChange={() => void put({ is_done: !item.is_done })} />
       {editing !== null ? (
         <form className="flex min-w-0 flex-1 gap-2" onSubmit={async (e) => { e.preventDefault(); if (editing.trim() && (await put({ text: editing }))) setEditing(null); }}>
           <input autoFocus aria-label="Text of the item" className={fieldClass} maxLength={1000} value={editing} onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setEditing(null)} />

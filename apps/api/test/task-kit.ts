@@ -10,6 +10,7 @@ import { PlanningService } from '../src/tasks/planning.service.js';
 import { ProjectsService } from '../src/tasks/projects.service.js';
 import { TaskIoService } from '../src/tasks/task-io.service.js';
 import { TaskReportsService } from '../src/tasks/task-reports.service.js';
+import { TaskRolesService } from '../src/tasks/task-roles.service.js';
 import { TaskTemplatesService } from '../src/tasks/task-templates.service.js';
 import { TaskTimerService } from '../src/tasks/task-timer.service.js';
 import { TaskWorkService } from '../src/tasks/task-work.service.js';
@@ -49,15 +50,29 @@ export async function taskKit(tag: string) {
     departments: new DepartmentsService(db, people),
     io: new TaskIoService(db, tasks, new CustomFieldsService(db)),
     fields: new CustomFieldsService(db),
+    roles: new TaskRolesService(db),
     as: (n: Name) => ({ tenantId: tenant, userId: id[n] }),
     bob: { tenantId: other, userId: id.bob },
     /** What a person was told, newest first. */
     told: async (n: Name) => (await admin.query(`SELECT type, title, link FROM notifications WHERE user_id = $1 ORDER BY created_at DESC`, [id[n]])).rows as { type: string; title: string; link: string }[],
-    /** Gives the members of the company, except the owner, a role with these task rights. */
+    /** Gives these people a task role with these rights. Roles only add: what everyone has is taken away with `employee`. */
     async role(rights: Record<string, boolean>, ...names: Name[]) {
+      const r = (await admin.query(`INSERT INTO task_roles (tenant_id, name, rights) VALUES ($1, $2, $3) RETURNING id`, [tenant, `Role ${Math.random()}`, JSON.stringify(rights)])).rows[0].id as string;
+      for (const n of names) await admin.query(`INSERT INTO task_role_members (tenant_id, role_id, user_id) VALUES ($1, $2, $3)`, [tenant, r, id[n]]);
+      return () => admin.query(`DELETE FROM task_roles WHERE id = $1`, [r]);
+    },
+    /** A CRM role, for the one right that stayed there: changing departments. */
+    async crmRole(rights: Record<string, boolean>, ...names: Name[]) {
       const r = (await admin.query(`INSERT INTO crm_roles (tenant_id, name, rights) VALUES ($1, $2, $3) RETURNING id`, [tenant, `Role ${Math.random()}`, JSON.stringify(rights)])).rows[0].id as string;
       for (const n of names) await admin.query(`INSERT INTO crm_role_members (tenant_id, role_id, user_id) VALUES ($1, $2, $3)`, [tenant, r, id[n]]);
       return () => admin.query(`DELETE FROM crm_roles WHERE id = $1`, [r]);
+    },
+    /** Changes what every employee may do, and gives back how to undo it. */
+    async employee(rights: Record<string, boolean>) {
+      const was = (await admin.query(`SELECT rights FROM task_roles WHERE tenant_id = $1 AND system_key = 'employee'`, [tenant])).rows[0].rights;
+      const put = (r: object) => admin.query(`UPDATE task_roles SET rights = $2 WHERE tenant_id = $1 AND system_key = 'employee'`, [tenant, JSON.stringify(r)]);
+      await put({ ...was, ...rights });
+      return () => put(was);
     },
     async end() {
       await admin.query(`DELETE FROM tenants WHERE id IN ($1, $2)`, [tenant, other]);

@@ -87,7 +87,7 @@ describe('departments from a sheet, and moving them (ADM-07)', () => {
     expect((await write(`UPDATE departments SET name = 'Sneaky'`)).rowCount).toBe(0);
     expect((await write('DELETE FROM departments')).rowCount).toBe(0);
 
-    const take = await k.role({ departments_edit: true }, 'carol');
+    const take = await k.crmRole({ departments_edit: true }, 'carol');
     try {
       expect(await run([{ name: 'North', under: 'Sales', people: 'Dev Test' }], 'carol')).toMatchObject({ created: 1, errors: [] });
       const made = (await k.departments.save(k.as('carol'), null, { name: 'South' })).departments.find((d: any) => d.name === 'South');

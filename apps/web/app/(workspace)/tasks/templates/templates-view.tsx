@@ -19,7 +19,7 @@ interface Run { run_key: string; created_at: string; id: string | null; number: 
 export function TemplatesView() {
   const router = useRouter();
   const recurring = useSearchParams().get('tab') === 'recurring';
-  const [data, setData] = useState<{ recurring: boolean; list: TaskTemplate[] } | null>(null);
+  const [data, setData] = useState<{ recurring: boolean; list: TaskTemplate[]; may: boolean } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
   const [edit, setEdit] = useState<TaskTemplate | 'new' | null>(null);
@@ -28,7 +28,8 @@ export function TemplatesView() {
   const { people, me, projects } = useTaskBasics();
   const load = useCallback(async () => {
     try {
-      setData({ recurring, list: (await api<{ templates: TaskTemplate[] }>(`/task-templates?recurring=${recurring ? 1 : 0}`)).templates });
+      const r = await api<{ templates: TaskTemplate[]; can_create: boolean }>(`/task-templates?recurring=${recurring ? 1 : 0}`);
+      setData({ recurring, list: r.templates, may: r.can_create });
       setError(null);
     } catch (err) {
       setError(err);
@@ -48,7 +49,7 @@ export function TemplatesView() {
     }
     await load();
   });
-  const create = <Button variant="primary" onClick={() => setEdit('new')}>{recurring ? 'New recurring task' : 'New template'}</Button>;
+  const create = data?.may && <Button variant="primary" onClick={() => setEdit('new')}>{recurring ? 'New recurring task' : 'New template'}</Button>;
   const list = data?.recurring === recurring ? data.list : null;
 
   return (
@@ -80,7 +81,7 @@ export function TemplatesView() {
                     <Button size="sm" disabled={busy} onClick={() => void act(async () => { const n = await api<TaskDetail>(`/task-templates/${t.id}/tasks`, { method: 'POST', body: {} }); router.push(`/tasks/${n.id}`); })}>{t.repeat ? 'Make one now' : 'Create a task'}</Button>
                     <RowMenu name={t.title} actions={[
                       ...(t.repeat ? [{ label: 'Tasks made so far', onSelect: () => setHistory(t) }] : []),
-                      ...(t.can_edit ? [{ label: 'Edit', onSelect: () => setEdit(t) }, { label: 'Delete', danger: true, onSelect: async () => { if (await confirmAction(`Delete “${t.title}”? Tasks already made from it stay.`)) void act(() => api(`/task-templates/${t.id}`, { method: 'DELETE' })); } }] : [{ label: 'Tasks made so far', onSelect: () => setHistory(t) }].slice(t.repeat ? 1 : 0)),
+                      ...(t.can_edit ? [{ label: 'Edit', onSelect: () => setEdit(t) }] : []), ...(t.can_delete ? [{ label: 'Delete', danger: true, onSelect: async () => { if (await confirmAction(`Delete “${t.title}”? Tasks already made from it stay.`)) void act(() => api(`/task-templates/${t.id}`, { method: 'DELETE' })); } }] : [{ label: 'Tasks made so far', onSelect: () => setHistory(t) }].slice(t.repeat ? 1 : 0)),
                     ]} />
                   </div>
                 </li>

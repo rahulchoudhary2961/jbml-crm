@@ -27,7 +27,9 @@ describe('Task planning', () => {
     await k.tasks.updateTask(k.as('dev'), c[1].id, { status: 'done' });
     expect(await copies(t.id)).toHaveLength(2);
     // A one-off from the template is no part of the series.
+    const see = await k.role({ tpl_dept_view: true }, 'omar');
     await k.templates.use(k.as('omar'), t.id, { title: 'Extra count' });
+    await see();
     expect(await copies(t.id)).toHaveLength(2);
   });
 
@@ -50,7 +52,7 @@ describe('Task planning', () => {
     await k.timer.sweep(new Date(), k.tenant);
     expect((await k.templates.get(k.as('carol'), t.id)).last_error).toMatch(/active member/);
     expect((await k.told('carol')).some((n) => n.type === 'task_repeat_failed')).toBe(true);
-    await expect(k.templates.update(k.as('dev'), t.id, { title: 'Mine' })).rejects.toMatchObject({ status: 403 });
+    await expect(k.templates.update(k.as('dev'), t.id, { title: 'Mine' })).rejects.toMatchObject({ status: 404 });
     await expect(k.templates.get(k.bob, t.id)).rejects.toMatchObject({ status: 404 });
     await k.templates.remove(k.as('carol'), t.id);
   });
@@ -106,7 +108,7 @@ describe('Task planning', () => {
     expect(day(await k.tasks.getTask(k.as('carol'), c.id))).toEqual(['2027-03-07', '2027-03-07']);
     const g = await k.planning.gantt(k.as('dev'), {});
     expect(g.links).toHaveLength(2);
-    await expect(k.planning.link(k.as('omar'), c.id, { task_id: a.id })).rejects.toMatchObject({ status: 403 });
+    await expect(k.planning.link(k.as('omar'), c.id, { task_id: a.id })).rejects.toMatchObject({ status: 404 });
   });
 
   it('counts this week’s planned hours per person', async () => {

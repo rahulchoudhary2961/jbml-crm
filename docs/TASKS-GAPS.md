@@ -12,13 +12,13 @@ State: **have** before this work · **gap** to build · **built** in this work.
 
 | What the documents say | State |
 |---|---|
-| Three standard roles: Full access, Supervisor (heads, automatic), Employee (everyone, automatic); create, clone, rename, delete | gap |
-| A role is given to a person, a department, a project or a predefined group; several roles: the most permissive wins | gap |
-| Employees do not see colleagues' tasks; heads always see, edit and delegate their people's tasks | gap (everyone saw everything) |
-| Assignee rights: edit, delegate, add participant, change assignee, edit checklist, add checklist items | gap (one switch) |
-| Creator rights: edit completed task, delete | gap |
-| Own department and other departments: assign to employees, assign to heads, view, edit, edit completed, delete | gap |
-| Export, import; templates create, view, edit, delete; create flows; automation rules; manage permissions | gap (partly) |
+| Three standard roles: Full access, Supervisor (heads, automatic), Employee (everyone, automatic); create, clone, rename, delete | built |
+| A role is given to a person, a department, a project or a predefined group; several roles: the most permissive wins | built |
+| Employees do not see colleagues' tasks; heads always see, edit and delegate their people's tasks | built |
+| Assignee rights: edit, delegate, add participant, change assignee, edit checklist, add checklist items | built |
+| Creator rights: edit completed task, delete | built |
+| Own department and other departments: assign to employees, assign to heads, view, edit, edit completed, delete | built |
+| Export, import; templates create, view, edit, delete; create flows; automation rules; manage permissions | built |
 
 ## B. A task (TSK-01, 08, 13, 15): 25865519, 25876799, 25844487
 
