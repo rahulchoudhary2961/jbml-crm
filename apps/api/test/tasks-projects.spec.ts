@@ -35,7 +35,10 @@ describe('Projects, lists and reports', () => {
     await k.projects.setRole(k.as('carol'), p.id, k.id.hina, { role: 'owner' });
     await k.tasks.updateTask(k.as('hina'), other.id, { responsible_id: k.id.hina });
     expect(await k.projects.removeMember(k.as('carol'), p.id, k.id.carol)).toEqual({ left: true });
-    await expect(k.projects.removeMember(k.as('dev'), p.id, k.id.dev)).rejects.toThrow(/1 open task/);
+    // Whoever leaves with an open task keeps that one task (25977611), and nothing else of the private project.
+    expect(await k.projects.removeMember(k.as('dev'), p.id, k.id.dev)).toEqual({ left: true });
+    expect((await k.tasks.getTask(k.as('dev'), t.id)).id).toBe(t.id);
+    await expect(k.projects.getProject(k.as('dev'), p.id)).rejects.toMatchObject({ status: 404 });
   });
 
   it('joins, leaves, archives, and keeps the chat the same as the project (TSK-18)', async () => {

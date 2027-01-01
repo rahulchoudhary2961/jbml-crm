@@ -20,12 +20,21 @@ const DEFAULT_STAGES = [
 ] as const;
 
 /** What a project lets its people do, and who may when nobody has chosen (TSK-18). project_can() holds the same defaults. */
-export const PROJECT_ACTIONS = { view: 'all', create: 'all', move: 'all', edit: 'moderators', delete: 'moderators', invite: 'moderators' } as const;
+export const PROJECT_ACTIONS = {
+  view_own: 'all', view: 'all', move: 'all', create: 'all', edit: 'moderators', delete: 'moderators', invite: 'moderators', write: 'all',
+  post_view: 'all', post_premod: 'all', post_create: 'all', post_hide: 'moderators', post_moderate: 'moderators',
+  comment_view: 'all', comment_premod: 'all', comment_create: 'all', comment_moderate: 'moderators',
+  calendar_view: 'all', calendar_add: 'all', calendar_edit: 'moderators', files_view: 'all', files_add: 'all', files_delete: 'moderators',
+} as const;
+/** What the main chat can tell about. All of it is on until someone switches it off. */
+export const PROJECT_NEWS = ['members', 'task_created', 'task_done', 'meetings', 'posts'] as const;
+const TOOLS = ['chat', 'tasks', 'files', 'calendar', 'feed'] as const;
 const WHO = ['all', 'moderators', 'owner'] as const;
 const ASKED = [...Object.keys(PROJECT_ACTIONS), 'settings', 'permissions'];
 type Loaded = { can: Record<string, boolean>; members: { user_id: string; role: string }[]; stages: { id: string; name: string; status: string; position: number }[] };
 export type ProjectBody = {
   name?: unknown; description?: unknown; goal?: unknown; is_private?: unknown; start_date?: unknown; due_date?: unknown; tags?: unknown; permissions?: unknown; member_ids?: unknown; moderator_ids?: unknown; archived?: unknown;
+  owner_id?: unknown; department_ids?: unknown; project_ids?: unknown; default_tool?: unknown; history_for_new?: unknown; notify?: unknown; auto_delete_hours?: unknown;
 };
 
 function cleanName(value: unknown, what = 'name'): string {
@@ -51,7 +60,7 @@ export class ProjectsService {
   async listProjects(ctx: Ctx, q: { archived?: string; mine?: string; search?: string } = {}) {
     const search = typeof q.search === 'string' && q.search.trim() ? `%${q.search.trim().slice(0, 100).replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
     const result = await this.db.query(
-      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.created_by, p.created_at,
+      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.created_by, p.created_at, p.avatar_file_id AS avatar_id,
               n.task_count, n.open_count, n.overdue_count, me.role AS my_role, (SELECT m.user_id FROM project_members m WHERE m.project_id = p.id AND m.role = 'owner') AS owner_id,
               COALESCE((SELECT array_agg(m.user_id ORDER BY m.role = 'owner' DESC) FROM project_members m WHERE m.project_id = p.id), '{}') AS member_ids
        FROM projects p LEFT JOIN project_members me ON me.project_id = p.id AND me.user_id = $1
@@ -76,6 +85,14 @@ export class ProjectsService {
     if (body.due_date !== undefined) out.due_date = cleanDay(body.due_date, 'due_date');
     if (body.tags !== undefined) out.tags = cleanTags(body.tags);
     if (body.archived !== undefined) out.archived_at = bool(body.archived, 'archived') ? new Date() : null;
+    if (body.default_tool !== undefined) out.default_tool = oneOf(body.default_tool, TOOLS, 'default_tool');
+    if (body.history_for_new !== undefined) out.history_for_new = bool(body.history_for_new, 'history_for_new');
+    if (body.notify !== undefined) {
+      const n = Object.entries((body.notify ?? {}) as Record<string, unknown>);
+      for (const [k] of n) oneOf(k, PROJECT_NEWS, 'notify');
+      out.notify = JSON.stringify(Object.fromEntries(n.map(([k, v]) => [k, bool(v, k)])));
+    }
+    // null puts every permission back to its original value.
     if (body.permissions !== undefined) {
       const p: Record<string, string> = {};
       for (const [k, v] of Object.entries((body.permissions ?? {}) as Record<string, unknown>)) {
@@ -90,9 +107,13 @@ export class ProjectsService {
   async createProject(ctx: Ctx, body: ProjectBody) {
     const row = this.clean({ ...body, name: body?.name ?? '', archived: undefined });
     if (row.start_date && row.due_date && (row.due_date as string) < (row.start_date as string)) throw new BadRequestException('The project ends before it starts');
-    const moderators = cleanIds(body?.moderator_ids, 'moderator_ids').filter((u) => u !== ctx.userId);
-    const members = [...new Set([ctx.userId, ...moderators, ...cleanIds(body?.member_ids, 'member_ids')])];
+    const hours = cleanInt(body?.auto_delete_hours, 'The time until messages are deleted', 1, 8760);
+    const owner = cleanId(body?.owner_id, 'owner_id') ?? ctx.userId;
+    const moderators = cleanIds(body?.moderator_ids, 'moderator_ids').filter((u) => u !== owner);
     return this.db.transaction(async (client) => {
+      const { ids, departments } = await this.chosen(client, body);
+      // Whoever makes a project for a colleague stays in it as a member.
+      const members = [...new Set([owner, ctx.userId, ...moderators, ...ids])];
       await this.people.assertMembers(client, members);
       // The id is made here, not with RETURNING: a new private project is only visible
       // to its members, and the member rows don't exist yet inside the INSERT.
@@ -100,7 +121,10 @@ export class ProjectsService {
       Object.assign(row, { id, tenant_id: ctx.tenantId, created_by: ctx.userId });
       const cols = Object.keys(row);
       await client.query(`INSERT INTO projects (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row));
-      for (const u of members) await this.putMember(client, ctx, id, u, u === ctx.userId ? 'owner' : moderators.includes(u) ? 'moderator' : 'member');
+      // The person asking comes first: what follows is only open to people of the project.
+      for (const u of [ctx.userId, ...members.filter((m) => m !== ctx.userId)]) await this.putMember(client, ctx, id, u, u === owner ? 'owner' : moderators.includes(u) ? 'moderator' : 'member');
+      await this.follow(client, ctx, id, departments);
+      if (hours) await client.query(`UPDATE chats SET auto_delete_hours = $2 WHERE project_id = $1 AND project_main`, [id, hours]);
       for (const [i, stage] of DEFAULT_STAGES.entries()) {
         await client.query(`INSERT INTO project_stages (tenant_id, project_id, name, status, position) VALUES ($1, $2, $3, $4, $5)`, [ctx.tenantId, id, stage.name, stage.status, i]);
       }
@@ -109,14 +133,33 @@ export class ProjectsService {
     }, ctx);
   }
 
+  /** The people a form names one by one, as whole departments and as the people of another project. */
+  private async chosen(client: PoolClient, body: { member_ids?: unknown; department_ids?: unknown; project_ids?: unknown }) {
+    const departments = cleanIds(body?.department_ids, 'department_ids');
+    const groups = cleanIds(body?.project_ids, 'project_ids');
+    const ids = new Set(cleanIds(body?.member_ids, 'member_ids'));
+    for (const d of departments) {
+      if (!(await client.query(`SELECT 1 FROM departments WHERE id = $1`, [d])).rows.length) throw new BadRequestException('That department is not there any more');
+      for (const r of (await client.query(`SELECT department_people($1) AS id`, [d])).rows) ids.add(r.id);
+    }
+    if (groups.length) for (const r of (await client.query(`SELECT m.user_id FROM project_members m JOIN tenant_members() t ON t.id = m.user_id AND t.status = 'active' WHERE m.project_id = ANY($1::uuid[])`, [groups])).rows) ids.add(r.user_id);
+    return { ids: [...ids], departments };
+  }
+  /** Whoever joins one of these departments later joins the project too. */
+  private async follow(client: PoolClient, ctx: Ctx, projectId: string, departments: string[]) {
+    for (const d of departments) await client.query(`INSERT INTO project_departments (tenant_id, project_id, department_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [ctx.tenantId, projectId, d]);
+  }
+
   private async putMember(client: PoolClient, ctx: Ctx, projectId: string, userId: string, role: string) {
     await client.query(`INSERT INTO project_members (tenant_id, project_id, user_id, role) VALUES ($1, $2, $3, $4)`, [ctx.tenantId, projectId, userId, role]);
   }
 
   private async loadProject(client: PoolClient, projectId: string): Promise<Record<string, any> & Loaded> {
     const project = UUID.test(projectId) ? (await client.query(
-      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.permissions, p.created_by, p.created_at, c.id AS chat_id, is_chat_member(c.id) AS in_chat
-         FROM projects p LEFT JOIN chats c ON c.project_id = p.id WHERE p.id = $1`, [projectId]
+      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.permissions, p.created_by, p.created_at, p.avatar_file_id AS avatar_id, p.default_tool, p.history_for_new, p.notify, project_chat(p.id) AS chat_id, is_chat_member(project_chat(p.id)) AS in_chat,
+              (SELECT c.auto_delete_hours FROM chats c WHERE c.id = project_chat(p.id)) AS auto_delete_hours,
+              COALESCE((SELECT json_agg(json_build_object('id', d.id, 'name', d.name) ORDER BY d.name) FROM project_departments x JOIN departments d ON d.id = x.department_id WHERE x.project_id = p.id), '[]') AS departments
+         FROM projects p WHERE p.id = $1`, [projectId]
     )).rows[0] : null;
     if (!project) throw new NotFoundException('Project not found');
     const q = async (sql: string, params: unknown[] = [projectId]) => (await client.query(sql, params)).rows;
@@ -124,6 +167,7 @@ export class ProjectsService {
     return {
       ...project,
       permissions: { ...PROJECT_ACTIONS, ...project.permissions },
+      notify: { ...Object.fromEntries(PROJECT_NEWS.map((n) => [n, true])), ...project.notify },
       can: Object.fromEntries(can) as Record<string, boolean>,
       stages: await q(`SELECT id, name, status, position FROM project_stages WHERE project_id = $1 ORDER BY position, created_at`) as { id: string; name: string; status: string; position: number }[],
       members: await q(`SELECT user_id, role FROM project_members WHERE project_id = $1 ORDER BY array_position(ARRAY['owner','moderator','member'], role)`) as { user_id: string; role: string }[],
@@ -138,21 +182,46 @@ export class ProjectsService {
   }
 
   async updateProject(ctx: Ctx, projectId: string, body: ProjectBody) {
-    const known = ['name', 'description', 'goal', 'is_private', 'start_date', 'due_date', 'tags', 'permissions', 'archived'];
+    const known = ['name', 'description', 'goal', 'is_private', 'start_date', 'due_date', 'tags', 'permissions', 'archived', 'owner_id', 'default_tool', 'history_for_new', 'notify', 'auto_delete_hours'];
     const unknown = Object.keys(body ?? {}).filter((k) => !known.includes(k));
     if (unknown.length) throw new BadRequestException(`Unknown field(s): ${unknown.join(', ')}`);
     const row = this.clean(body ?? {});
+    const owner = cleanId(body?.owner_id, 'owner_id');
     return this.db.transaction(async (client) => {
       await requireProject(client, projectId, 'settings', 'change this project');
-      if (['permissions', 'archived_at', 'is_private'].some((k) => k in row)) await requireProject(client, projectId, 'permissions', 'do that. Only the owner of the project can');
+      if (['permissions', 'archived_at', 'is_private', 'default_tool'].some((k) => k in row)) await requireProject(client, projectId, 'permissions', 'do that. Only the owner of the project can');
       const cur = (await client.query(`SELECT * FROM projects WHERE id = $1 FOR UPDATE`, [projectId])).rows[0];
       const start = row.start_date !== undefined ? row.start_date : cur.start_date;
       const end = row.due_date !== undefined ? row.due_date : cur.due_date;
       if (start && end && end < start) throw new BadRequestException('The project ends before it starts');
       const cols = Object.keys(row);
       if (cols.length) await client.query(`UPDATE projects SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [projectId, ...Object.values(row)]);
-      if (row.name) await client.query(`UPDATE chats SET name = $2 WHERE project_id = $1`, [projectId, (row.name as string).slice(0, 100)]);
+      if (body?.auto_delete_hours !== undefined) await client.query(`SELECT chat_set_auto_delete(project_chat($1), $2)`, [projectId, cleanInt(body.auto_delete_hours, 'The time until messages are deleted', 1, 8760)]);
+      if (owner) await this.handOver(client, ctx, projectId, owner);
       return this.loadProject(client, projectId);
+    }, ctx);
+  }
+
+  /** Another owner, who joins the project if they were not in it. The one before becomes a moderator (24633004). */
+  private async handOver(client: PoolClient, ctx: Ctx, projectId: string, userId: string) {
+    const was = (await client.query(`SELECT user_id FROM project_members WHERE project_id = $1 AND role = 'owner'`, [projectId])).rows[0]?.user_id;
+    if (was === userId) return;
+    await this.people.assertMembers(client, [userId]);
+    if (!(await client.query(`SELECT project_hand_over($1, $2) AS ok`, [projectId, userId])).rows[0].ok) throw new ForbiddenException('Only the owner, a moderator or an admin can choose another owner');
+    const name = (await client.query(`SELECT name FROM projects WHERE id = $1`, [projectId])).rows[0]?.name;
+    await this.notifications.notify(ctx, [userId], { type: 'project_owner', title: name ? `You are now the owner of the project: ${name}` : 'You are now the owner of a project', link: `/projects/${projectId}` }, client);
+  }
+
+  /** For an admin: private projects they are not in, by name and owner, so that one whose owner has left can get another. */
+  async closed(ctx: Ctx) {
+    return { projects: (await this.db.query(`SELECT * FROM projects_closed()`, [], ctx)).rows };
+  }
+  async setOwner(ctx: Ctx, projectId: string, body: { user_id?: unknown }) {
+    const userId = cleanId(body?.user_id, 'user_id');
+    if (!userId || !UUID.test(projectId)) throw new BadRequestException('Choose the new owner');
+    return this.db.transaction(async (client) => {
+      await this.handOver(client, ctx, projectId, userId);
+      return { owner_id: userId };
     }, ctx);
   }
 
@@ -169,14 +238,16 @@ export class ProjectsService {
 
   // ---- members --------------------------------------------------------------------------------------------------------------------
 
-  async addMember(ctx: Ctx, projectId: string, body: { user_id?: string; user_ids?: string[]; role?: string }) {
-    const ids = body?.user_ids ? cleanIds(body.user_ids, 'user_ids') : [cleanId(body?.user_id, 'user_id')].filter((x): x is string => !!x);
-    if (!ids.length) throw new BadRequestException('user_id is required');
+  async addMember(ctx: Ctx, projectId: string, body: { user_id?: string; user_ids?: string[]; department_ids?: unknown; project_ids?: unknown; role?: string }) {
+    const named = body?.user_ids ? cleanIds(body.user_ids, 'user_ids') : [cleanId(body?.user_id, 'user_id')].filter((x): x is string => !!x);
     const role = oneOf(body?.role ?? 'member', ['member', 'moderator'] as const, 'role');
     return this.db.transaction(async (client) => {
       await requireProject(client, projectId, 'invite', 'add people to this project');
       if (role === 'moderator') await requireProject(client, projectId, 'permissions', 'name moderators. Only the owner can');
+      const { ids, departments } = await this.chosen(client, { member_ids: named, department_ids: body?.department_ids, project_ids: body?.project_ids });
+      if (!ids.length && !departments.length) throw new BadRequestException('Choose who to add');
       await this.people.assertMembers(client, ids);
+      await this.follow(client, ctx, projectId, departments);
       const have = new Set((await client.query(`SELECT user_id FROM project_members WHERE project_id = $1`, [projectId])).rows.map((r) => r.user_id as string));
       const fresh = ids.filter((u) => !have.has(u));
       for (const u of fresh) await this.putMember(client, ctx, projectId, u, role);
@@ -186,23 +257,18 @@ export class ProjectsService {
     }, ctx);
   }
 
-  /** Names a moderator or takes the part away; naming another owner hands the project over. Only the owner does either. */
+  /** Names a moderator or takes the part away, which is for the owner; a moderator or an admin may hand the project over as well. */
   async setRole(ctx: Ctx, projectId: string, userId: string, body: { role?: string }) {
     const role = oneOf(body?.role, ['owner', 'moderator', 'member'] as const, 'role');
     return this.db.transaction(async (client) => {
-      await requireProject(client, projectId, 'permissions', 'change parts in this project. Only its owner can');
+      await requireProject(client, projectId, role === 'owner' ? 'settings' : 'permissions', 'change parts in this project. Only its owner can');
       const rows = (await client.query(`SELECT user_id, role FROM project_members WHERE project_id = $1 FOR UPDATE`, [projectId])).rows;
       const cur = rows.find((r) => r.user_id === userId);
       if (!cur) throw new BadRequestException('Add this person to the project first');
       if (cur.role === 'owner' && role !== 'owner') throw new BadRequestException('Choose another owner instead');
-      if (role === 'owner' && cur.role !== 'owner') {
-        await this.people.assertMembers(client, [userId]);
-        await client.query(`UPDATE project_members SET role = 'moderator' WHERE project_id = $1 AND role = 'owner'`, [projectId]);
-      }
-      await client.query(`UPDATE project_members SET role = $3 WHERE project_id = $1 AND user_id = $2`, [projectId, userId, role]);
-      const p = await this.loadProject(client, projectId);
-      if (role === 'owner') await this.notifications.notify(ctx, [userId], { type: 'project_owner', title: `You are now the owner of the project: ${p.name}`, link: `/projects/${projectId}` }, client);
-      return p;
+      if (role === 'owner') await this.handOver(client, ctx, projectId, userId);
+      else await client.query(`UPDATE project_members SET role = $3 WHERE project_id = $1 AND user_id = $2`, [projectId, userId, role]);
+      return this.loadProject(client, projectId);
     }, ctx);
   }
 
@@ -217,10 +283,7 @@ export class ProjectsService {
         if (!project.can.settings) throw new ForbiddenException('You do not have permission to remove people from this project');
         if (m.role === 'moderator' && !project.can.permissions) throw new ForbiddenException('Only the owner can remove a moderator');
       }
-      if (project.is_private) {
-        const n = (await withCompanyWide(client, () => client.query(`SELECT count(*)::int AS n FROM tasks WHERE project_id = $1 AND responsible_id = $2 AND status <> 'done'`, [projectId, userId]))).rows[0].n as number;
-        if (n) throw new BadRequestException(`${userId === ctx.userId ? 'You have' : 'This person has'} ${n} open ${n === 1 ? 'task' : 'tasks'} in this private project. Give ${n === 1 ? 'it' : 'them'} to someone else first.`);
-      }
+      // Their tasks here stay theirs: whoever takes part in a task sees that task, and no more of a private project.
       await client.query(`DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, [projectId, userId]);
       if (userId === ctx.userId && project.is_private) return { left: true };
       return this.loadProject(client, projectId);
@@ -237,20 +300,11 @@ export class ProjectsService {
     }, ctx);
   }
 
-  /** The project's group chat, made the first time a member opens it. The database keeps its members the same as the project's. */
+  /** The main chat. Every project has one; the database keeps its people the same as the project's. */
   async openChat(ctx: Ctx, projectId: string) {
-    return this.db.transaction(async (client) => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`project-chat:${projectId}`]);
-      const p = await this.loadProject(client, projectId);
-      if (!p.members.some((m) => m.user_id === ctx.userId)) throw new ForbiddenException('Join the project to open its chat');
-      const have = (await withCompanyWide(client, () => client.query(`SELECT project_chat($1) AS id`, [projectId]))).rows[0].id as string | null;
-      if (have) return { id: have };
-      const id = randomUUID();
-      await client.query(`INSERT INTO chats (id, tenant_id, kind, name, created_by, project_id) VALUES ($1, $2, 'group', $3, $4, $5)`, [id, ctx.tenantId, p.name.slice(0, 100), ctx.userId, projectId]);
-      await client.query(`INSERT INTO chat_members (tenant_id, chat_id, user_id) VALUES ($1, $2, $3)`, [ctx.tenantId, id, ctx.userId]);
-      await client.query(`INSERT INTO chat_members (tenant_id, chat_id, user_id) SELECT $1, $2, user_id FROM project_members WHERE project_id = $3 ON CONFLICT DO NOTHING`, [ctx.tenantId, id, projectId]);
-      return { id };
-    }, ctx);
+    const p = await this.getProject(ctx, projectId);
+    if (!p.in_chat) throw new ForbiddenException('Join the project to open its chat');
+    return { id: p.chat_id as string };
   }
 
   /** Files of all the project's tasks that the person can see. */

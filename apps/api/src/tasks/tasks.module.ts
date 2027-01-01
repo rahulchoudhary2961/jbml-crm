@@ -10,6 +10,7 @@ import { FlowsService } from './flows.service.js';
 import { PeopleService } from './people.service.js';
 import { PlannerService } from './planner.service.js';
 import { PlanningService } from './planning.service.js';
+import { ProjectChatsService } from './project-chats.service.js';
 import { ProjectsService } from './projects.service.js';
 import { RecordTasksService } from './record-tasks.service.js';
 import { TaskChatService } from './task-chat.service.js';
@@ -26,7 +27,7 @@ import { TasksService } from './tasks.service.js';
 @Module({
   imports: [DatabaseModule, AuthModule, NotificationsModule],
   providers: [
-    TasksService, ProjectsService, PeopleService, RecordTasksService, TaskWorkService, TaskTemplatesService, TaskTimerService, PlannerService, TaskChatService, PlanningService, TaskReportsService, TaskRolesService, FlowsService, DepartmentsService, TaskIoService,
+    TasksService, ProjectsService, ProjectChatsService, PeopleService, RecordTasksService, TaskWorkService, TaskTemplatesService, TaskTimerService, PlannerService, TaskChatService, PlanningService, TaskReportsService, TaskRolesService, FlowsService, DepartmentsService, TaskIoService,
     CustomFieldsService, { provide: ReportMailer, useClass: OutboxReportMailer }, { provide: FileStorage, useClass: PostgresFileStorage },
   ],
   controllers: [PeopleController, TasksController, TaskBoardController, TaskChatsController, TaskTemplatesController, TaskRolesController, TaskReportsController, FlowsController, DepartmentsController, TaskSettingsController, ProjectsController],

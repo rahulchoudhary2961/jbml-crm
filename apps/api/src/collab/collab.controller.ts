@@ -32,8 +32,8 @@ export class CollabController {
   }
 
   @Get('chats/:id/messages')
-  messages(@NestRequest() req: any, @Param('id') id: string) {
-    return this.chat.getMessages(ctx(req), id);
+  messages(@NestRequest() req: any, @Param('id') id: string, @Query() q: { before?: string }) {
+    return this.chat.getMessages(ctx(req), id, q);
   }
 
   @Post('chats/:id/messages')
@@ -49,6 +49,11 @@ export class CollabController {
   @Put('chats/:id/mute')
   mute(@NestRequest() req: any, @Param('id') id: string, @Body() body: { muted?: boolean }) {
     return this.chat.setMuted(ctx(req), id, !!body?.muted);
+  }
+
+  @Put('chats/:id/auto-delete')
+  autoDelete(@NestRequest() req: any, @Param('id') id: string, @Body() body: { hours?: unknown }) {
+    return this.chat.setAutoDelete(ctx(req), id, body);
   }
 
   @Post('chats/:id/members')

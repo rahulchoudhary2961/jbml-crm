@@ -9,6 +9,7 @@ import { FlowsService } from './flows.service.js';
 import { PeopleService } from './people.service.js';
 import { PlannerService } from './planner.service.js';
 import { PlanningService } from './planning.service.js';
+import { MAX_PICTURE_BYTES, ProjectChatsService } from './project-chats.service.js';
 import { ProjectsService } from './projects.service.js';
 import { TaskChatService } from './task-chat.service.js';
 import { TaskIoService } from './task-io.service.js';
@@ -437,7 +438,7 @@ export class TaskSettingsController {
 @Controller('projects')
 @UseGuards(AuthGuard)
 export class ProjectsController {
-  constructor(private projects: ProjectsService, private planning: PlanningService) {}
+  constructor(private projects: ProjectsService, private chats: ProjectChatsService, private planning: PlanningService) {}
 
   @Get()
   async list(@NestRequest() req: any, @Query() q: any) {
@@ -446,6 +447,42 @@ export class ProjectsController {
   @Post()
   create(@NestRequest() req: any, @Body() body: any) {
     return this.projects.createProject(ctx(req), body);
+  }
+  @Get('closed')
+  closed(@NestRequest() req: any) {
+    return this.projects.closed(ctx(req));
+  }
+  @Put(':id/owner')
+  owner(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.projects.setOwner(ctx(req), id, body);
+  }
+  @Get(':id/chats')
+  chatList(@NestRequest() req: any, @Param('id') id: string) {
+    return this.chats.list(ctx(req), id);
+  }
+  @Post(':id/chats')
+  newChat(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.chats.create(ctx(req), id, body);
+  }
+  @Get(':id/chats/movable')
+  movable(@NestRequest() req: any, @Param('id') id: string) {
+    return this.chats.movable(ctx(req), id);
+  }
+  @Post(':id/chats/move')
+  moveChat(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.chats.move(ctx(req), id, body);
+  }
+  @Get(':id/picture')
+  async picture(@NestRequest() req: any, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
+    return sendFile(res, await this.chats.picture(ctx(req), id), true);
+  }
+  @Put(':id/picture')
+  async setPicture(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string) {
+    return this.chats.setPicture(ctx(req), id, await readBody(req, MAX_PICTURE_BYTES));
+  }
+  @Delete(':id/picture')
+  removePicture(@NestRequest() req: any, @Param('id') id: string) {
+    return this.chats.removePicture(ctx(req), id);
   }
   @Get(':id')
   get(@NestRequest() req: any, @Param('id') id: string) {

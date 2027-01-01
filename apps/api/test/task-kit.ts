@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { ChatService } from '../src/collab/chat.service.js';
 import { NotificationsService } from '../src/collab/notifications.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
 import { DatabaseService } from '../src/database/database.service.js';
@@ -9,6 +10,7 @@ import { FlowsService } from '../src/tasks/flows.service.js';
 import { PeopleService } from '../src/tasks/people.service.js';
 import { PlannerService } from '../src/tasks/planner.service.js';
 import { PlanningService } from '../src/tasks/planning.service.js';
+import { ProjectChatsService } from '../src/tasks/project-chats.service.js';
 import { ProjectsService } from '../src/tasks/projects.service.js';
 import { TaskChatService } from '../src/tasks/task-chat.service.js';
 import { TaskIoService } from '../src/tasks/task-io.service.js';
@@ -44,6 +46,8 @@ export async function taskKit(tag: string) {
   return {
     admin, db, tenant, other, id, tasks,
     projects: new ProjectsService(db, people, tasks, notifications),
+    rooms: new ProjectChatsService(db, people, notifications, new PostgresFileStorage(db)),
+    messenger: new ChatService(db, people, tasks, notifications),
     work: new TaskWorkService(db, new PostgresFileStorage(db), tasks),
     templates: new TaskTemplatesService(db, tasks, new PostgresFileStorage(db)),
     timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db)),

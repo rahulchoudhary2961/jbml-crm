@@ -33,6 +33,8 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async sweep(now = new Date(), only?: string) {
+    // Messages past the time their chat gives them (25417622), in every company. Nobody can read them from that moment anyway.
+    await this.db.query(`SELECT messages_sweep()`, [], { system: true });
     const due = (await this.db.query(`SELECT tenant_id FROM task_timer_tenants($1)`, [now.toISOString()], { system: true })).rows.map((r) => r.tenant_id as string);
     for (const tenantId of due) {
       if (only && tenantId !== only) continue;

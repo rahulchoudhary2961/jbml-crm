@@ -92,9 +92,9 @@ export class TaskChatService {
   }
 
   /** Every task the person takes part in as a chat, the newest message or change first, with what is new in each. */
-  list(ctx: Ctx, q: { search?: string; skip?: string; unread?: string } = {}) {
+  list(ctx: Ctx, q: { search?: string; skip?: string; unread?: string; project_id?: string } = {}) {
     return this.db.transaction(async (client) => {
-      const r = await listTasks(client, ctx, { view: 'involved', filter: q.unread === '1' ? 'unread' : 'any', search: q.search, skip: q.skip, take: 40, sort: 'updated', dir: 'desc' });
+      const r = await listTasks(client, ctx, { view: 'involved', filter: q.unread === '1' ? 'unread' : 'any', search: q.search, project_id: q.project_id, skip: q.skip, take: 40, sort: 'updated', dir: 'desc' });
       const last = new Map((await client.query(
         `SELECT t.id, x.* FROM unnest($1::uuid[]) t(id) CROSS JOIN LATERAL (
            SELECT * FROM (SELECT 'message' AS kind, author_id AS who, CASE WHEN deleted_at IS NULL THEN left(body, 200) END AS body, NULL AS field, NULL AS old_value, NULL AS new_value, created_at FROM task_comments WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) m
