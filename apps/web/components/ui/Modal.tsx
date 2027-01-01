@@ -49,7 +49,7 @@ export function Modal({
         <h2 className="text-lg font-semibold">{title}</h2>
         <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close" title="Close (Esc)" leadingIcon={<X size={16} />} className="px-1" />
       </div>
-      <div data-modal-body className="flex max-h-[75vh] flex-col gap-3 overflow-y-auto px-5 py-4 [&>*]:shrink-0">{children}</div>
+      <div data-modal-body className="relative flex max-h-[75vh] flex-col gap-3 overflow-y-auto px-5 py-4 [&>*]:shrink-0">{children}</div>
     </dialog>
   );
 }
