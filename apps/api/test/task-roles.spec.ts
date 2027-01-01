@@ -129,16 +129,17 @@ describe('Task access permissions', () => {
     await k.tasks.setParticipants(k.as('dev'), t.id, { helper_ids: [k.id.hina] });
 
     const item = t.checklists[0].items[0].id;
-    off = await k.employee({ assignee_checklist_edit: false });
+    // Checklists are the creator's; a role lets the assignee add to them, or change them.
+    await expect(k.tasks.addChecklistItem(k.as('dev'), t.id, { text: 'Third' })).rejects.toMatchObject(no);
+    off = await k.employee({ assignee_checklist_add: true });
     await k.tasks.updateChecklistItem(k.as('dev'), t.id, item, { is_done: true });
     await expect(k.tasks.updateChecklistItem(k.as('dev'), t.id, item, { text: 'x' })).rejects.toThrow(/you added/);
     await expect(k.tasks.deleteChecklist(k.as('dev'), t.id, t.checklists[0].id)).rejects.toMatchObject(no);
     const mine = (await k.tasks.addChecklistItem(k.as('dev'), t.id, { text: 'Second' })).checklist.find((i: any) => i.text === 'Second');
     await k.tasks.updateChecklistItem(k.as('dev'), t.id, mine.id, { text: 'Second, better' });
     await off();
-    off = await k.employee({ assignee_checklist_edit: false, assignee_checklist_add: false });
-    await expect(k.tasks.addChecklistItem(k.as('dev'), t.id, { text: 'Third' })).rejects.toMatchObject(no);
-    await k.tasks.updateChecklistItem(k.as('dev'), t.id, item, { is_done: false });
+    off = await k.employee({ assignee_checklist_edit: true });
+    await k.tasks.updateChecklistItem(k.as('dev'), t.id, item, { text: 'First, changed', is_done: false });
     await off();
 
     // Changing the assignee without the right to delegate hands the task over completely.

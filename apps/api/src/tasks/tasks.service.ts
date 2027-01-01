@@ -10,8 +10,8 @@ import { takeFromFlow } from './flow-queue.js';
 import { PeopleService } from './people.service.js';
 import { runOnClose } from './recurrence-runs.js';
 import { runStageRules } from './stage-rules.js';
-import { openTask, projectCan, taskFor, taskRights, UUID, type Ctx, type TaskRights } from './task-access.js';
-import { cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanText, FIELD_KEYS, historyValue, MAX_CHECKLISTS, MAX_ITEMS, oneOf, RELATED_TABLES, TASK_STATUSES, type ChecklistInput, type TaskStatus } from './task-fields.js';
+import { isAdmin, openTask, projectCan, taskFor, taskRights, UUID, type Ctx, type TaskRights } from './task-access.js';
+import { checklistPeople, cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanText, FIELD_KEYS, historyValue, MAX_CHECKLISTS, MAX_ITEMS, oneOf, RELATED_TABLES, TASK_STATUSES, nestItems, type ChecklistInput, type ChecklistItemInput, type TaskStatus } from './task-fields.js';
 import { CARD_COLUMNS, CARD_FROM, IS_OVERDUE, listTasks, type ListQuery } from './task-list.js';
 import { nextTaskNumber } from './task-number.js';
 import { nextWorkingDay } from './working-days.js';
@@ -23,6 +23,10 @@ export interface CreateTaskInput {
   title: string;
   description?: string | null;
   responsible_id?: string;
+  /** Several assignees: one task for each, linked with the others. */
+  responsible_ids?: string[];
+  /** On whose behalf. Only an admin may then give it to someone other than themselves. */
+  created_by?: string;
   helper_ids?: string[];
   watcher_ids?: string[];
   deadline?: string | null;
@@ -48,8 +52,10 @@ export type UpdateTaskInput = Partial<CreateTaskInput> & { created_by?: string; 
 /** system: the work of a rule, a workflow or the timer, which is not asked for rights, approval, a summary or required fields. */
 export type TaskOpts = { system?: boolean; enforceCustom?: boolean; templateId?: string };
 
-const CREATE_KEYS = new Set([...FIELD_KEYS, 'responsible_id', 'helper_ids', 'watcher_ids', 'status', 'project_id', 'stage_id', 'parent_task_id', 'source_message_id', 'related_type', 'related_id', 'checklist', 'checklists', 'custom', 'flow_id', 'sprint_id']);
+const CREATE_KEYS = new Set([...FIELD_KEYS, 'responsible_id', 'created_by', 'helper_ids', 'watcher_ids', 'status', 'project_id', 'stage_id', 'parent_task_id', 'source_message_id', 'related_type', 'related_id', 'checklist', 'checklists', 'custom', 'flow_id', 'sprint_id']);
 const UPDATE_KEYS = new Set([...FIELD_KEYS, 'status', 'responsible_id', 'project_id', 'parent_task_id', 'related_type', 'related_id', 'custom', 'created_by', 'sprint_id', 'deadline_reason']);
+/** One task each, so a slip of the hand does not fill the list. */
+const MAX_ASSIGNEES = 50;
 const NAMES: Record<string, string> = { created_by: 'the creator', project_id: 'the project', related_id: 'the linked record', parent_task_id: 'the parent task' };
 
 /** Tasks (TSK-01 to TSK-06, TSK-13 to TSK-15). Every change of status, from any screen, goes through changeStatus. */
@@ -129,9 +135,22 @@ export class TasksService {
 
   async createTask(ctx: Ctx, input: CreateTaskInput, opts: TaskOpts = {}) {
     return this.db.transaction(async (client) => {
-      const id = await this.createIn(client, ctx, input, opts);
-      return this.loadTask(client, id, ctx);
+      const ids = await this.createFor(client, input, (body) => this.createIn(client, ctx, body, opts));
+      const task = await this.loadTask(client, ids[0], ctx);
+      return ids.length > 1 ? { ...task, created_ids: ids } : task;
     }, ctx);
+  }
+
+  /** One task, or one for each of several assignees (25865519): every one is whole, and they show each other as linked tasks. */
+  async createFor(client: PoolClient, input: CreateTaskInput, make: (body: CreateTaskInput) => Promise<string>): Promise<string[]> {
+    const { responsible_ids, ...body } = input ?? ({} as CreateTaskInput);
+    const many = cleanIds(responsible_ids, 'responsible_ids');
+    if (many.length > MAX_ASSIGNEES) throw new BadRequestException(`Choose at most ${MAX_ASSIGNEES} assignees`);
+    if (many.length < 2 || body.flow_id) return [await make(many.length && !body.flow_id ? { ...body, responsible_id: many[0] } : body)];
+    const ids: string[] = [];
+    for (const responsible_id of many) ids.push(await make({ ...body, responsible_id, helper_ids: (body.helper_ids ?? []).filter((u) => u !== responsible_id) }));
+    await withCompanyWide(client, () => client.query(`UPDATE tasks SET group_key = $2 WHERE id = ANY($1::uuid[])`, [ids, ids[0]]));
+    return ids;
   }
 
   /** Makes a task inside the caller's transaction and returns its id. */
@@ -142,8 +161,11 @@ export class TasksService {
     const row: Record<string, unknown> = cleanFields({ ...body, title: body.title ?? '' });
     let status: TaskStatus = oneOf(body.status ?? 'new', TASK_STATUSES, 'status');
     let helpers = cleanIds(body.helper_ids, 'helper_ids');
-    const watchers = cleanIds(body.watcher_ids, 'watcher_ids');
+    let watchers = cleanIds(body.watcher_ids, 'watcher_ids');
     const checklists = cleanChecklists(body.checklist, body.checklists);
+    const named = checklistPeople(checklists);
+    helpers = [...new Set([...helpers, ...named.helpers])];
+    watchers = [...new Set([...watchers, ...named.watchers])];
     let responsible = cleanId(body.responsible_id, 'responsible_id') ?? ctx.userId;
     let projectId = cleanId(body.project_id, 'project_id');
     const parentId = cleanId(body.parent_task_id, 'parent_task_id');
@@ -156,14 +178,28 @@ export class TasksService {
       row.flow_id = flow.id;
       row.flow_waiting = flow.waiting;
     }
+    const creator = opts.system ? ctx.userId : (cleanId(body.created_by, 'created_by') ?? ctx.userId);
+    // Whoever names another creator takes the task on themselves; only an admin sets it for someone else on that person's behalf.
+    if (creator !== ctx.userId && !(await isAdmin(client))) {
+      if (flow) throw new ForbiddenException('Only an admin can send a task to a flow for someone else');
+      responsible = ctx.userId;
+    }
     helpers = helpers.filter((u) => u !== responsible);
-    await this.people.assertMembers(client, [responsible, ...helpers, ...watchers, ...checklists.flatMap((l) => l.items.flatMap((i) => [i.assignee_id, ...i.items.map((s) => s.assignee_id)]))]);
+    await this.people.assertMembers(client, [responsible, creator, ...helpers, ...watchers]);
+    const sourceId = cleanId(body.source_message_id, 'source_message_id');
+    if (sourceId) {
+      // The chat a task was made in follows it: everyone in it who has no other part observes.
+      const chat = await client.query(`SELECT c.user_id FROM messages m JOIN chat_members c ON c.chat_id = m.chat_id JOIN tenant_members() p ON p.id = c.user_id AND p.status = 'active' WHERE m.id = $1`, [sourceId]);
+      watchers = [...new Set([...watchers, ...chat.rows.map((r) => r.user_id as string).filter((u) => ![responsible, creator, ...helpers].includes(u))])];
+    }
     await this.assertRelated(client, body.related_type ?? null, body.related_id ?? null);
     if (parentId) {
       // A subtask lives in its parent's project.
       const parent = await openTask(client, parentId);
       projectId = projectId ?? parent.project_id;
     }
+    // One part each: who helps does not also observe.
+    watchers = watchers.filter((u) => u !== responsible && !helpers.includes(u));
     if (projectId && !flow) await this.assertProject(client, projectId, opts.system);
     if (!flow && !opts.system) await this.people.assertMayAssign(client, projectId, [responsible, ...helpers]);
     if (body.sprint_id) {
@@ -183,8 +219,8 @@ export class TasksService {
 
     Object.assign(row, {
       tenant_id: ctx.tenantId, number: await nextTaskNumber(client, ctx.tenantId), project_id: projectId, stage_id: stageId, parent_task_id: parentId,
-      status, responsible_id: responsible, created_by: ctx.userId, related_type: body.related_type ?? null, related_id: body.related_id ?? null,
-      source_message_id: cleanId(body.source_message_id, 'source_message_id'), custom: JSON.stringify(custom.custom), template_id: opts.templateId ?? null,
+      status, responsible_id: responsible, created_by: creator, related_type: body.related_type ?? null, related_id: body.related_id ?? null,
+      source_message_id: sourceId, custom: JSON.stringify(custom.custom), template_id: opts.templateId ?? null,
     });
     if (status === 'done') Object.assign(row, { completed_at: new Date(), completed_by: ctx.userId });
     if (status === 'in_progress') row.started_at = new Date();
@@ -205,7 +241,7 @@ export class TasksService {
       await this.addHistory(client, ctx, id, 'created', null, row.title);
       // The owner is notified at once (TSK-01); helpers and watchers too.
       await this.tell(client, ctx, id, [responsible], 'task_assigned', flow?.waiting ? `New task in the flow “${flow.name}”: ${row.title as string}` : `New task for you: ${row.title as string}`);
-      await this.tell(client, ctx, id, [...helpers, ...watchers].filter((u) => u !== responsible), 'task_added', `You were added to the task: ${row.title as string}`);
+      await this.tell(client, ctx, id, [...helpers, ...watchers, creator].filter((u) => u !== responsible), 'task_added', `You were added to the task: ${row.title as string}`);
       if (stageId && !parentId) await runStageRules(this, client, ctx, id, stageId);
       return id;
     });
@@ -215,18 +251,17 @@ export class TasksService {
     if (!lists.length) return;
     const from = (await client.query(`SELECT COALESCE(max(position) + 1, 0) AS n FROM task_checklists WHERE task_id = $1`, [taskId])).rows[0].n as number;
     for (const [i, l] of lists.entries()) {
-      const listId = (await client.query(`INSERT INTO task_checklists (tenant_id, task_id, name, position) VALUES ($1, $2, $3, $4) RETURNING id`, [ctx.tenantId, taskId, l.name, from + i])).rows[0].id as string;
+      const listId = (await client.query(`INSERT INTO task_checklists (tenant_id, task_id, name, position, numbered, helper_ids, watcher_ids) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [ctx.tenantId, taskId, l.name, from + i, l.numbered, l.helper_ids, l.watcher_ids])).rows[0].id as string;
       let pos = 0;
-      const put = async (it: Omit<ChecklistInput['items'][number], 'items'>, parent: string | null) =>
-        (await client.query(
-          `INSERT INTO task_checklist_items (tenant_id, task_id, checklist_id, parent_item_id, text, is_done, is_important, assignee_id, position, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-          [ctx.tenantId, taskId, listId, parent, it.text, it.is_done, it.is_important, it.assignee_id, pos++, ctx.userId]
+      const put = async (it: ChecklistItemInput, parent: string | null): Promise<void> => {
+        const id = (await client.query(
+          `INSERT INTO task_checklist_items (tenant_id, task_id, checklist_id, parent_item_id, text, is_done, is_important, helper_ids, watcher_ids, position, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+          [ctx.tenantId, taskId, listId, parent, it.text, it.is_done, it.is_important, it.helper_ids, it.watcher_ids, pos++, ctx.userId]
         )).rows[0].id as string;
-      for (const it of l.items) {
-        const id = await put(it, null);
         for (const sub of it.items) await put(sub, id);
-      }
+      };
+      for (const it of l.items) await put(it, null);
     }
   }
 
@@ -258,9 +293,9 @@ export class TasksService {
     // One after the other: they share one connection.
     const all = async (sql: string) => (await client.query(sql, [taskId])).rows;
     const participants = await all(`SELECT user_id, role FROM task_participants WHERE task_id = $1`);
-    const lists = await all(`SELECT id, name, position FROM task_checklists WHERE task_id = $1 ORDER BY position, created_at`);
-    const items = await all(`SELECT id, checklist_id, parent_item_id, text, is_done, is_important, assignee_id, position, created_by FROM task_checklist_items WHERE task_id = $1 ORDER BY position, created_at`);
-    const files = await all(`SELECT id, result_id, name, content_type AS type, size_bytes AS size, created_by AS added_by, created_at AS added_at FROM task_files WHERE task_id = $1 ORDER BY created_at`);
+    const lists = await all(`SELECT id, name, position, numbered, helper_ids, watcher_ids FROM task_checklists WHERE task_id = $1 ORDER BY position, created_at`);
+    const items = await all(`SELECT id, checklist_id, parent_item_id, text, is_done, is_important, helper_ids, watcher_ids, position, created_by FROM task_checklist_items WHERE task_id = $1 ORDER BY position, created_at`);
+    const files = await all(`SELECT id, result_id, checklist_item_id, name, content_type AS type, size_bytes AS size, created_by AS added_by, created_at AS added_at FROM task_files WHERE task_id = $1 ORDER BY created_at`);
     const results = await all(`SELECT id, author_id, body, comment_id, created_at, updated_at FROM task_results WHERE task_id = $1 ORDER BY created_at`);
     return {
       ...task,
@@ -272,10 +307,12 @@ export class TasksService {
       subtasks: await all(`SELECT id, number, title, status, responsible_id, deadline, ${IS_OVERDUE} AS is_overdue FROM tasks t WHERE parent_task_id = $1 ORDER BY created_at`),
       comments: await all(`SELECT id, author_id, body, mentions, created_at FROM task_comments WHERE task_id = $1 ORDER BY created_at`),
       history: await all(`SELECT id, actor_id, field, old_value, new_value, created_at FROM task_history WHERE task_id = $1 ORDER BY created_at DESC LIMIT 200`),
-      files: files.filter((f) => !f.result_id),
+      files: files.filter((f) => !f.result_id && !f.checklist_item_id),
+      item_files: files.filter((f) => f.checklist_item_id),
+      same_tasks: await all(`SELECT t.id, t.number, t.title, t.status, t.responsible_id, t.deadline FROM tasks t WHERE t.group_key = (SELECT group_key FROM tasks WHERE id = $1) AND t.id <> $1 ORDER BY t.number`),
       results: results.map((r) => ({ ...r, files: files.filter((f) => f.result_id === r.id) })),
       time_entries: await all(`SELECT id, user_id, source, started_at, ended_at, seconds, comment FROM task_time_entries WHERE task_id = $1 ORDER BY started_at DESC LIMIT 200`),
-      reminders: await all(`SELECT id, recipient, remind_at, before_minutes, sent_at FROM task_reminders WHERE task_id = $1 ORDER BY created_at`),
+      reminders: await all(`SELECT id, recipient, channel, remind_at, before_minutes, sent_at FROM task_reminders WHERE task_id = $1 ORDER BY created_at`),
       waits_for: await all(`SELECT t.id, t.number, t.title, t.status, t.plan_start, t.plan_end, d.kind FROM task_dependencies d JOIN tasks t ON t.id = d.predecessor_id WHERE d.successor_id = $1 ORDER BY t.number`),
       blocks: await all(`SELECT t.id, t.number, t.title, t.status, t.plan_start, t.plan_end, d.kind FROM task_dependencies d JOIN tasks t ON t.id = d.successor_id WHERE d.predecessor_id = $1 ORDER BY t.number`),
     };
@@ -573,15 +610,14 @@ export class TasksService {
       if (count >= MAX_CHECKLISTS) throw new BadRequestException(`A task can have at most ${MAX_CHECKLISTS} checklists`);
       const from = body?.copy_of ? await this.checklistRow(client, taskId, body.copy_of) : null;
       const name = cleanText(body?.name, 'The checklist name', 200) ?? (from ? `${from.name as string} (copy)`.slice(0, 200) : count ? `Checklist ${count + 1}` : 'Checklist');
-      let items: ChecklistInput['items'] = [];
+      let items: ChecklistItemInput[] = [];
       if (from) {
         // A copy has the same items, all open.
         const rows = (await client.query(`SELECT * FROM task_checklist_items WHERE checklist_id = $1 ORDER BY position, created_at`, [from.id])).rows;
-        const plain = (r: any) => ({ text: r.text, is_done: false, is_important: r.is_important, assignee_id: r.assignee_id });
-        items = rows.filter((r) => !r.parent_item_id).map((r) => ({ ...plain(r), items: rows.filter((s) => s.parent_item_id === r.id).map(plain) }));
+        items = nestItems(rows);
         await this.assertItemRoom(client, taskId, rows.length);
       }
-      await this.insertChecklists(client, ctx, taskId, [{ name, items }]);
+      await this.insertChecklists(client, ctx, taskId, [{ name, items, numbered: from?.numbered ?? false, helper_ids: from?.helper_ids ?? [], watcher_ids: from?.watcher_ids ?? [] }]);
       await this.addHistory(client, ctx, taskId, 'checklist_list_added', null, name);
     });
   }
@@ -591,7 +627,7 @@ export class TasksService {
     if (n + more > MAX_ITEMS) throw new BadRequestException(`A task can have at most ${MAX_ITEMS} checklist items`);
   }
 
-  async updateChecklist(ctx: Ctx, taskId: string, listId: string, body: { name?: string; position?: number }) {
+  async updateChecklist(ctx: Ctx, taskId: string, listId: string, body: { name?: string; position?: number; numbered?: boolean; helper_ids?: string[]; watcher_ids?: string[] }) {
     return this.onTask(ctx, taskId, ['checklist_edit'], 'change the checklists of this task', async (client) => {
       const l = await this.checklistRow(client, taskId, listId);
       if (body?.name !== undefined) {
@@ -600,6 +636,11 @@ export class TasksService {
         await client.query(`UPDATE task_checklists SET name = $2 WHERE id = $1`, [listId, name]);
         if (name !== l.name) await this.addHistory(client, ctx, taskId, 'checklist_list_name', l.name, name);
       }
+      if (body?.numbered !== undefined) {
+        if (typeof body.numbered !== 'boolean') throw new BadRequestException('numbered must be true or false');
+        await client.query(`UPDATE task_checklists SET numbered = $2 WHERE id = $1`, [listId, body.numbered]);
+      }
+      await this.setChecklistPeople(client, ctx, taskId, 'task_checklists', l, l.name, body);
       if (body?.position !== undefined) {
         const to = cleanInt(body.position, 'position', 0, 1000) ?? 0;
         const ids = (await client.query(`SELECT id FROM task_checklists WHERE task_id = $1 AND id <> $2 ORDER BY position, created_at`, [taskId, listId])).rows.map((r) => r.id as string);
@@ -617,51 +658,66 @@ export class TasksService {
     });
   }
 
-  async addChecklistItem(ctx: Ctx, taskId: string, body: { text?: string; assignee_id?: string | null; checklist_id?: string; parent_item_id?: string | null; is_important?: boolean }) {
+  async addChecklistItem(ctx: Ctx, taskId: string, body: { text?: string; assignee_id?: string | null; helper_ids?: string[]; watcher_ids?: string[]; checklist_id?: string; parent_item_id?: string | null; is_important?: boolean }) {
     const text = cleanText(body?.text, 'A checklist item', 1000);
     if (!text) throw new BadRequestException('text is required');
     return this.onTask(ctx, taskId, ['checklist_add'], 'add checklist items to this task', async (client) => {
-      await this.people.assertMembers(client, [body.assignee_id]);
       await this.assertItemRoom(client, taskId, 1);
       let listId = body.checklist_id ? ((await this.checklistRow(client, taskId, body.checklist_id)).id as string) : null;
       let parentId: string | null = null;
       if (body.parent_item_id) {
-        const p = UUID.test(body.parent_item_id) ? (await client.query(`SELECT id, checklist_id, parent_item_id FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [body.parent_item_id, taskId])).rows[0] : null;
+        const p = UUID.test(body.parent_item_id) ? (await client.query(`SELECT id, checklist_id FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [body.parent_item_id, taskId])).rows[0] : null;
         if (!p) throw new BadRequestException('Checklist item not found');
-        // One level of sub-items: under a sub-item means beside it.
-        parentId = p.parent_item_id ?? p.id;
+        parentId = p.id;
         listId = p.checklist_id;
       }
       listId ??= (await client.query(`SELECT id FROM task_checklists WHERE task_id = $1 ORDER BY position, created_at LIMIT 1`, [taskId])).rows[0]?.id ?? null;
       listId ??= (await client.query(`INSERT INTO task_checklists (tenant_id, task_id, name) VALUES ($1, $2, 'Checklist') RETURNING id`, [ctx.tenantId, taskId])).rows[0].id as string;
-      await client.query(
-        `INSERT INTO task_checklist_items (tenant_id, task_id, checklist_id, parent_item_id, text, assignee_id, is_important, created_by, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT max(position) + 1 FROM task_checklist_items WHERE task_id = $2), 0))`,
-        [ctx.tenantId, taskId, listId, parentId, text, body.assignee_id || null, body.is_important === true, ctx.userId]
-      );
+      const item = (await client.query(
+        `INSERT INTO task_checklist_items (tenant_id, task_id, checklist_id, parent_item_id, text, is_important, created_by, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT max(position) + 1 FROM task_checklist_items WHERE task_id = $2), 0)) RETURNING *`,
+        [ctx.tenantId, taskId, listId, parentId, text, body.is_important === true, ctx.userId]
+      )).rows[0];
       await this.addHistory(client, ctx, taskId, 'checklist_added', null, text);
-      // Someone given an item has to find the task among theirs.
-      if (body.assignee_id) await this.joinAsHelper(client, ctx, taskId, body.assignee_id);
+      await this.setChecklistPeople(client, ctx, taskId, 'task_checklist_items', item, text, body);
     });
   }
 
-  private async joinAsHelper(client: PoolClient, ctx: Ctx, taskId: string, userId: string) {
+  /** Participants and observers of one item or of a whole list. They join the task in the same role, so they find it among theirs. */
+  private async setChecklistPeople(client: PoolClient, ctx: Ctx, taskId: string, table: 'task_checklists' | 'task_checklist_items', row: Record<string, any>, label: string, body: { assignee_id?: string | null; helper_ids?: string[]; watcher_ids?: string[] }) {
+    const given = { helper_ids: body?.helper_ids ?? (body?.assignee_id === undefined ? undefined : body.assignee_id ? [body.assignee_id] : []), watcher_ids: body?.watcher_ids };
+    for (const key of ['helper_ids', 'watcher_ids'] as const) {
+      if (given[key] === undefined) continue;
+      const ids = cleanIds(given[key], key);
+      const added = ids.filter((u) => !(row[key] as string[]).includes(u));
+      if (!added.length && ids.length === row[key].length) continue;
+      await this.people.assertMembers(client, added);
+      await client.query(`UPDATE ${table} SET ${key} = $2 WHERE id = $1`, [row.id, ids]);
+      await this.addHistory(client, ctx, taskId, 'checklist_people', label, ids);
+      for (const u of added) await this.join(client, ctx, taskId, u, key === 'helper_ids' ? 'helper' : 'watcher');
+    }
+  }
+
+  private async join(client: PoolClient, ctx: Ctx, taskId: string, userId: string, role: 'helper' | 'watcher') {
     const task = await openTask(client, taskId);
     if (task.responsible_id === userId) return;
-    await this.people.assertMayAssign(client, task.project_id, [userId]);
-    const added = await client.query(`INSERT INTO task_participants (tenant_id, task_id, user_id, role) VALUES ($1, $2, $3, 'helper') ON CONFLICT DO NOTHING RETURNING user_id`, [ctx.tenantId, taskId, userId]);
+    if (role === 'helper') await this.people.assertMayAssign(client, task.project_id, [userId]);
+    const added = await client.query(`INSERT INTO task_participants (tenant_id, task_id, user_id, role) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING user_id`, [ctx.tenantId, taskId, userId, role]);
     await this.tell(client, ctx, taskId, [userId], 'task_added', added.rows.length ? `You were added to the task: ${task.title}` : `You have a checklist item in: ${task.title}`);
   }
 
   async updateChecklistItem(
     ctx: Ctx, taskId: string, itemId: string,
-    body: { text?: string; is_done?: boolean; is_important?: boolean; assignee_id?: string | null; checklist_id?: string; position?: number; parent_item_id?: string | null }
+    body: { text?: string; is_done?: boolean; is_important?: boolean; assignee_id?: string | null; helper_ids?: string[]; watcher_ids?: string[]; checklist_id?: string; position?: number; parent_item_id?: string | null }
   ) {
     return this.onTask(ctx, taskId, ['work', 'checklist_edit'], 'change the checklists of this task', async (client, _task, rights) => {
       const item = UUID.test(itemId) ? (await client.query(`SELECT * FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [itemId, taskId])).rows[0] : null;
       if (!item) throw new BadRequestException('Checklist item not found');
       // Anyone who works on the task ticks items; the rest takes the right to edit, or to have added the item oneself.
       if (Object.keys(body ?? {}).some((k) => k !== 'is_done')) this.mayEditItem(ctx, rights, item);
+      const under = async () => (await client.query(
+        `WITH RECURSIVE d AS (SELECT id FROM task_checklist_items WHERE parent_item_id = $1 UNION SELECT i.id FROM d JOIN task_checklist_items i ON i.parent_item_id = d.id) SELECT id FROM d`, [itemId]
+      )).rows.map((r) => r.id as string);
       const set = (col: string, v: unknown, ids = [itemId]) => client.query(`UPDATE task_checklist_items SET ${col} = $2 WHERE id = ANY($1::uuid[])`, [ids, v]);
       if (body?.text !== undefined) {
         const text = cleanText(body.text, 'A checklist item', 1000);
@@ -679,28 +735,21 @@ export class TasksService {
         if (typeof body.is_done !== 'boolean') throw new BadRequestException('is_done must be true or false');
         if (body.is_done !== item.is_done) {
           // Ticking an item ticks what is under it.
-          const under = body.is_done ? (await client.query(`SELECT id FROM task_checklist_items WHERE parent_item_id = $1`, [itemId])).rows.map((r) => r.id as string) : [];
-          await set('is_done', body.is_done, [itemId, ...under]);
+          await set('is_done', body.is_done, [itemId, ...(body.is_done ? await under() : [])]);
           await this.addHistory(client, ctx, taskId, body.is_done ? 'checklist_done' : 'checklist_undone', null, item.text);
         }
       }
-      if (body?.assignee_id !== undefined && (body.assignee_id || null) !== item.assignee_id) {
-        const who = cleanId(body.assignee_id, 'assignee_id');
-        await this.people.assertMembers(client, [who]);
-        await set('assignee_id', who);
-        await this.addHistory(client, ctx, taskId, 'checklist_assignee', item.text, who);
-        if (who) await this.joinAsHelper(client, ctx, taskId, who);
-      }
+      await this.setChecklistPeople(client, ctx, taskId, 'task_checklist_items', item, item.text, body);
       if (body?.checklist_id !== undefined && body.checklist_id !== item.checklist_id) {
         await this.checklistRow(client, taskId, body.checklist_id);
-        await client.query(`UPDATE task_checklist_items SET checklist_id = $2 WHERE id = $1 OR parent_item_id = $1`, [itemId, body.checklist_id]);
+        await set('checklist_id', body.checklist_id, [itemId, ...(await under())]);
         await set('parent_item_id', null);
       } else if (body?.parent_item_id !== undefined) {
         const parent = cleanId(body.parent_item_id, 'parent_item_id');
         if (parent) {
-          const ok = await client.query(`SELECT 1 FROM task_checklist_items WHERE id = $1 AND checklist_id = $2 AND parent_item_id IS NULL AND id <> $3`, [parent, item.checklist_id, itemId]);
-          const has = await client.query(`SELECT 1 FROM task_checklist_items WHERE parent_item_id = $1`, [itemId]);
-          if (!ok.rows.length || has.rows.length) throw new BadRequestException('Checklists have one level of sub-items');
+          const ok = await client.query(`SELECT 1 FROM task_checklist_items WHERE id = $1 AND checklist_id = $2`, [parent, item.checklist_id]);
+          if (!ok.rows.length) throw new BadRequestException('Checklist item not found');
+          if (parent === itemId || (await under()).includes(parent)) throw new BadRequestException('An item cannot go under itself');
         }
         await set('parent_item_id', parent);
       }

@@ -25,3 +25,20 @@ export async function inWorkingDays(client: Q, days: number, from = new Date()):
   for (let i = 0; i < days; i++) d = workingDayFrom(addDays(d, 1), t);
   return istToUtc(d, t.schedule.end).toISOString();
 }
+
+/** The last working day on or before a date, but not before `from`: with none left, `from` itself. */
+export function workingDayUntil(date: string, from: string, t: Time): string {
+  for (let d = date; d > from; d = addDays(d, -1)) if (isWorking(d, t)) return d;
+  return from;
+}
+/** The quick choices for a deadline (25441190), each at the end of the working day: today, tomorrow, late this week, in a week, late this month; and late next week. */
+export async function deadlinePresets(client: Q, now = new Date()) {
+  const t = await companyTime(client);
+  const today = istParts(now).date;
+  const dow = new Date(`${today}T00:00:00Z`).getUTCDay() || 7;
+  const sunday = addDays(today, 7 - dow);
+  const [y, m] = today.split('-').map(Number);
+  const month = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const at = (d: string) => istToUtc(d, t.schedule.end).toISOString();
+  return { today: at(today), tomorrow: at(addDays(today, 1)), this_week: at(workingDayUntil(sunday, today, t)), in_a_week: at(addDays(today, 7)), next_week: at(workingDayUntil(addDays(sunday, 7), addDays(sunday, 1), t)), this_month: at(workingDayUntil(month, today, t)) };
+}

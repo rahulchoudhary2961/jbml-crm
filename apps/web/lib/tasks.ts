@@ -96,7 +96,8 @@ export interface ChecklistItem {
   text: string;
   is_done: boolean;
   is_important: boolean;
-  assignee_id: string | null;
+  helper_ids: string[];
+  watcher_ids: string[];
   position: number;
   created_by?: string;
 }
@@ -107,6 +108,7 @@ export interface TaskFile {
   size: number;
   added_by: string;
   added_at: string;
+  checklist_item_id?: string | null;
 }
 export type LinkKind = 'finish_start' | 'start_start' | 'finish_finish' | 'start_finish';
 export interface LinkedTask {
@@ -133,11 +135,16 @@ export interface TaskDetail extends TaskCard {
   watcher_ids: string[];
   rights: TaskRights;
   checklist: ChecklistItem[];
-  checklists: { id: string; name: string; items: ChecklistItem[] }[];
+  checklists: { id: string; name: string; numbered: boolean; helper_ids: string[]; watcher_ids: string[]; items: ChecklistItem[] }[];
   files: TaskFile[];
+  item_files: TaskFile[];
+  /** The same task given to other people at the same time. */
+  same_tasks: { id: string; number: number; title: string; status: TaskStatus; responsible_id: string; deadline: string | null }[];
+  /** Only in the answer to making several at once. */
+  created_ids?: string[];
   results: { id: string; author_id: string; body: string; comment_id: string | null; created_at: string; updated_at: string | null; files: TaskFile[] }[];
   time_entries: { id: string; user_id: string; source: 'timer' | 'manual'; started_at: string; ended_at: string | null; seconds: number; comment: string | null }[];
-  reminders: { id: string; recipient: RemindWho; remind_at: string | null; before_minutes: number | null; sent_at: string | null }[];
+  reminders: { id: string; recipient: RemindWho; channel: 'app' | 'email'; remind_at: string | null; before_minutes: number | null; sent_at: string | null }[];
   waits_for: LinkedTask[];
   blocks: LinkedTask[];
   stage_name: string | null;
@@ -417,6 +424,7 @@ const HISTORY_FIELD: Record<string, string> = {
   checklist_undone: 'unticked',
   checklist_text: 'edited a checklist item',
   checklist_assignee: 'reassigned the checklist item',
+  checklist_people: 'changed the people of',
   checklist_list_added: 'added the checklist',
   checklist_list_removed: 'removed the checklist',
   checklist_list_name: 'renamed the checklist',
@@ -475,6 +483,7 @@ export function describeHistory(h: TaskDetail['history'][number], people: Person
   if (h.field === 'checklist_assignee') {
     return `${label} “${h.old_value ?? ''}” to ${h.new_value ? personById(people, h.new_value)?.name ?? 'someone' : 'anyone'}`;
   }
+  if (h.field === 'checklist_people') return `${label} “${h.old_value ?? ''}”: ${h.new_value ? h.new_value.split(', ').map((id) => personById(people, id)?.name ?? 'someone').join(', ') : 'nobody'}`;
   if (h.field.startsWith('checklist_')) {
     return `${label} “${h.new_value ?? h.old_value ?? ''}”`;
   }

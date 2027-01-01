@@ -1,6 +1,8 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { DatabaseService } from '../database/database.service.js';
+import { ReportMailer } from '../reports/mailer.js';
+import { webAddress } from '../documents/public-link.js';
 import { runDue } from './recurrence-runs.js';
 import { openTask, UUID, type Ctx } from './task-access.js';
 import { cleanInt, cleanMoment } from './task-fields.js';
@@ -16,7 +18,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
 
-  constructor(private db: DatabaseService, private tasks: TasksService, private notifications: NotificationsService) {}
+  constructor(private db: DatabaseService, private tasks: TasksService, private notifications: NotificationsService, @Optional() @Inject(ReportMailer) private mailer?: ReportMailer) {}
 
   onModuleInit() {
     this.timer = setInterval(() => {
@@ -53,19 +55,38 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async remind(tenantId: string, at: string, sys: { tenantId: string; system: boolean }) {
+    const mail: { to: string[]; title: string; taskId: string; deadline: string | null }[] = [];
     await this.db.transaction(async (client) => {
       const r = await client.query(
-        `SELECT r.id, r.recipient, r.created_by, r.task_id, t.title, t.deadline, t.responsible_id, t.created_by AS creator_id FROM task_reminders r JOIN tasks t ON t.id = r.task_id
+        `SELECT r.id, r.channel, r.recipient, r.created_by, r.task_id, t.title, t.deadline, t.responsible_id, t.created_by AS creator_id FROM task_reminders r JOIN tasks t ON t.id = r.task_id
           WHERE r.sent_at IS NULL AND t.status <> 'done' AND COALESCE(r.remind_at, t.deadline - make_interval(mins => r.before_minutes)) <= $1 LIMIT 500 FOR UPDATE OF r SKIP LOCKED`,
         [at]
       );
       for (const m of r.rows) {
         const to = m.recipient === 'me' ? [m.created_by] : m.recipient === 'responsible' ? [m.responsible_id] : m.recipient === 'creator' ? [m.creator_id]
           : (await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1 AND role = 'helper'`, [m.task_id])).rows.map((x) => x.user_id as string);
-        await this.notifications.notify({ tenantId }, to, { type: 'task_reminder', title: `Reminder: ${m.title}`, link: `/tasks/${m.task_id}` }, client);
+        if (m.channel === 'email' && this.mailer) mail.push({ to, title: m.title, taskId: m.task_id, deadline: m.deadline });
+        else await this.notifications.notify({ tenantId }, to, { type: 'task_reminder', title: `Reminder: ${m.title}`, link: `/tasks/${m.task_id}` }, client);
         await client.query(`UPDATE task_reminders SET sent_at = $2 WHERE id = $1`, [m.id, at]);
       }
     }, sys);
+    for (const m of mail) await this.email(tenantId, m, sys);
+  }
+
+  /** A reminder by email, through the app's one way out for emails. When it cannot be handed over, the person is told in the app instead. */
+  private async email(tenantId: string, m: { to: string[]; title: string; taskId: string; deadline: string | null }, sys: { tenantId: string; system: boolean }) {
+    const people = (await this.db.query(`SELECT id, email FROM tenant_members() WHERE id = ANY($1::uuid[]) AND status = 'active'`, [m.to], sys)).rows;
+    const safe = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+    const due = m.deadline ? `<p>Deadline: ${new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(m.deadline))} IST</p>` : '';
+    const url = `${webAddress()}/tasks/${m.taskId}`;
+    for (const p of people) {
+      try {
+        await this.mailer!.send({ tenantId, toUserId: p.id, to: p.email, subject: `Reminder: ${m.title}`.slice(0, 200), html: `<p>${safe(m.title)}</p>${due}<p><a href="${safe(url)}">Open the task</a></p>` });
+      } catch (err) {
+        this.log.warn(`Reminder email: ${err instanceof Error ? err.message : err}`);
+        await this.db.transaction((client) => this.notifications.notify({ tenantId }, [p.id], { type: 'task_reminder', title: `Reminder: ${m.title}`, link: `/tasks/${m.taskId}` }, client), sys);
+      }
+    }
   }
 
   private async overdue(tenantId: string, now: Date, sys: { tenantId: string; system: boolean }) {
@@ -106,9 +127,11 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
 
   // ---- reminders a person sets ----------------------------------------------------------------------------------------------------
 
-  async addReminder(ctx: Ctx, taskId: string, body: { recipient?: string; remind_at?: string; before_minutes?: number }) {
+  async addReminder(ctx: Ctx, taskId: string, body: { recipient?: string; channel?: string; remind_at?: string; before_minutes?: number }) {
     const recipient = body?.recipient ?? 'me';
     if (!(REMIND as readonly string[]).includes(recipient)) throw new BadRequestException('Choose who to remind');
+    const channel = body?.channel ?? 'app';
+    if (channel !== 'app' && channel !== 'email') throw new BadRequestException('A reminder comes in the app or by email');
     const at = cleanMoment(body?.remind_at, 'remind_at');
     const before = cleanInt(body?.before_minutes, 'Minutes before the deadline', 5, 527_040);
     if ((at === null) === (before === null)) throw new BadRequestException('Choose a time, or how long before the deadline');
@@ -120,8 +143,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
         if (!t.deadline) throw new BadRequestException('This task has no deadline. Choose a date and time instead.');
         if (new Date(t.deadline).getTime() - before * 60_000 <= Date.now()) throw new BadRequestException('That moment has already passed');
       }
-      if ((await client.query(`SELECT count(*)::int AS n FROM task_reminders WHERE task_id = $1`, [taskId])).rows[0].n >= 20) throw new BadRequestException('You can set at most 20 reminders on a task');
-      await client.query(`INSERT INTO task_reminders (tenant_id, task_id, created_by, recipient, remind_at, before_minutes) VALUES ($1, $2, $3, $4, $5, $6)`, [ctx.tenantId, taskId, ctx.userId, recipient, at, before]);
+      await client.query(`INSERT INTO task_reminders (tenant_id, task_id, created_by, recipient, remind_at, before_minutes, channel) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [ctx.tenantId, taskId, ctx.userId, recipient, at, before, channel]);
       return this.tasks.loadTask(client, taskId, ctx);
     }, ctx);
   }

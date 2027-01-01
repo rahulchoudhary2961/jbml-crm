@@ -3,6 +3,7 @@
 -- * Task roles are their own, apart from the CRM roles: three standard ones in every company, and any number made by it. A role is given to a
 --   person, a department, a project or a predefined group; with several roles the most permissive one holds.
 -- * "Employee" always holds for everyone and "Supervisor" for every head of a department, so they need no members.
+-- * Checklists are the creator's to change until a role says otherwise; whoever works on a task ticks their items.
 -- * Employees see their own tasks only, unless a role says otherwise. Heads always see and change their people's tasks.
 -- * Who sees a task is worked out from sets that are made once per query, not per row.
 
@@ -39,7 +40,7 @@ CREATE FUNCTION task_roles_seed(p_tenant UUID) RETURNS void LANGUAGE sql SECURIT
     (p_tenant, 'Supervisor', 'supervisor', '{"assignee_edit":true,"assignee_delegate":true,"assignee_participants":true,"assignee_change":true,"assignee_checklist_edit":true,"assignee_checklist_add":true,
       "creator_edit_done":true,"creator_delete":true,"dept_assign":true,"dept_assign_head":true,"dept_view":true,"dept_edit":true,"dept_edit_done":true,"dept_delete":true,
       "other_assign":true,"other_assign_head":true,"tasks_export":true,"tasks_import":true,"tpl_create":true,"tpl_dept_view":true,"tpl_dept_edit":true,"task_flows":true,"task_automation":true}'),
-    (p_tenant, 'Employee', 'employee', '{"assignee_delegate":true,"assignee_participants":true,"assignee_change":true,"assignee_checklist_edit":true,"assignee_checklist_add":true,"creator_edit_done":true,"creator_delete":true,
+    (p_tenant, 'Employee', 'employee', '{"assignee_delegate":true,"assignee_participants":true,"assignee_change":true,"creator_edit_done":true,"creator_delete":true,
       "dept_assign":true,"dept_assign_head":true,"other_assign":true,"other_assign_head":true,"tasks_export":true,"tasks_import":true,"tpl_create":true,"task_flows":true,"task_automation":true}')
   ON CONFLICT DO NOTHING
 $$;

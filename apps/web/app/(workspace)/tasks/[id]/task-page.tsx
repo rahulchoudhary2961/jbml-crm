@@ -18,7 +18,7 @@ import { useTaskBasics } from '@/components/tasks/use-task-basics';
 import { Button, confirmAction, fieldClass, Labeled, Modal, StatusChip } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom-fields';
-import { draftOfTask, readTags } from '@/lib/task-form';
+import { daysBetween, draftOfTask, endAfter, readTags } from '@/lib/task-form';
 import { refreshTimer } from '@/lib/task-timer';
 import {
   api, describeHistory, describeRepeat, formatDate, formatDateTime, formatDay, fromIstInput, hoursText, personById, PRIORITY_LABEL, RELATED_LABEL, relatedHref, STATUS_LABEL, STATUS_TONE, timeAgo, toIstInput,
@@ -377,6 +377,7 @@ export function TaskPage({ id }: { id: string }) {
                   />
                 ) : task.tags.join(', ') || '—'}
               </Row>
+              {task.same_tasks.length > 0 && <Row label="Given to others too">{task.same_tasks.map((x) => <Link key={x.id} href={`/tasks/${x.id}`} className="block text-primary hover:underline">{name(x.responsible_id)} · {STATUS_LABEL[x.status]}</Link>)}</Row>}
               {rules.length > 0 && <Row label="Rules">{rules.map((x) => <span key={x} className="block">{x}</span>)}</Row>}
               {task.template_repeat && <Row label="Repeats"><RepeatIcon size={12} aria-hidden className="mr-1 inline" />{describeRepeat(task.template_repeat)} <Link href="/tasks/templates?tab=recurring" className="text-primary hover:underline">Open</Link></Row>}
               {task.muted && <Row label="Muted"><BellOff size={12} aria-hidden className="mr-1 inline" />You get no notifications</Row>}
@@ -568,6 +569,8 @@ function SettingsDialog({ task, onClose, onSave, notice }: { task: TaskDetail; o
         <div className="grid grid-cols-2 gap-3 border-t border-line pt-3">
           <Labeled label="Planned start"><input type="date" className={fieldClass} value={s.start} onChange={(e) => set({ start: e.target.value })} /></Labeled>
           <Labeled label="Planned end"><input type="date" className={fieldClass} value={s.end} min={s.start || undefined} onChange={(e) => set({ end: e.target.value })} /></Labeled>
+          <Labeled label="Or how many days it takes"><input type="number" min={1} max={3650} className={fieldClass} disabled={!s.start} value={daysBetween(s.start, s.end)} onChange={(e) => set({ end: endAfter(s.start, Number(e.target.value)) })} /></Labeled>
+          <span />
           <Labeled label="Planned hours"><input type="number" min={0} max={9999} className={fieldClass} value={s.h} onChange={(e) => set({ h: e.target.value })} /></Labeled>
           <Labeled label="and minutes"><input type="number" min={0} max={59} className={fieldClass} value={s.m} onChange={(e) => set({ m: e.target.value })} /></Labeled>
           <Labeled label="Story points"><input type="number" min={0} max={1000} className={fieldClass} value={s.points} onChange={(e) => set({ points: e.target.value })} /></Labeled>

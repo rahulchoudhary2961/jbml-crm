@@ -168,7 +168,7 @@ export class TasksController {
 
   // Files (TSK-01): the bytes are the request's body (up to 5 MB); the name and type are in the address.
   @Post(':id/files')
-  async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string; result_id?: string }) {
+  async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string; result_id?: string; item_id?: string }) {
     return this.work.addFile(ctx(req), id, q, await readBody(req, MAX_FILE_BYTES));
   }
   // Only ever sent as an attachment, so none can open as a page here.

@@ -1,19 +1,21 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Paperclip, Star, X } from 'lucide-react';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { Button, confirmAction, fieldBase, fieldClass, Labeled, Modal } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { fileSize } from '@/lib/activities';
 import { apiFile, saveBlob } from '@/lib/documents';
-import { MAX_TASK_FILES, sendTaskFile, sortTaskFiles } from '@/lib/task-form';
+import { MAX_TASK_FILES, numbersOf, sendTaskFile, sortTaskFiles } from '@/lib/task-form';
 import {
   api, formatDate, formatDateTime, fromIstInput, hoursText, LINK_LABEL, personById, REMIND_LABEL, STATUS_LABEL, toIstInput,
   type ChecklistItem, type LinkedTask, type LinkKind, type Person, type RemindWho, type TaskCard, type TaskDetail, type TaskFile,
 } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
+import { PeoplePicker } from './PeoplePicker';
+import { FormatBar, plainLine, RichLine } from './RichLine';
 import { areaClass, REMIND_BEFORE } from './TaskFields';
 import { TaskPicker } from './TaskPicker';
 import { Clock } from './TimerPill';
@@ -65,22 +67,40 @@ function OneList({ task, people, me, run, busy, list, index }: CardProps & { lis
   const [naming, setNaming] = useState<string | null>(null);
   const { checklist_edit: mayEdit, checklist_add: mayAdd } = task.rights;
   const done = list.items.filter((i) => i.is_done).length;
-  const tops = list.items.filter((i) => !i.parent_item_id);
+  const [mine, setMine] = useState(false);
+  const [team, setTeam] = useState(false);
+  // Every item in order with how deep it is; one that is hidden takes what is under it along.
+  const walk = (parent: string | null, level: number): { item: ChecklistItem; level: number; siblings: ChecklistItem[] }[] => {
+    const here = list.items.filter((i) => i.parent_item_id === parent);
+    return here.flatMap((item) => [{ item, level, siblings: here }, ...walk(item.id, level + 1)]);
+  };
+  const rows = walk(null, 0);
+  const numbers = numbersOf(rows);
+  const [dragged, setDragged] = useState<string | null>(null);
+  const dropOn = (to: ChecklistItem, siblings: ChecklistItem[]) => {
+    const from = list.items.find((i) => i.id === dragged);
+    setDragged(null);
+    if (!from || from.id === to.id) return;
+    void run(() => api(`/tasks/${task.id}/checklist/${from.id}`, { method: 'PUT', body: { parent_item_id: to.parent_item_id, position: siblings.filter((i) => i.id !== from.id).indexOf(to) + (siblings.indexOf(from) >= 0 && siblings.indexOf(from) < siblings.indexOf(to) ? 1 : 0) } }));
+  };
   const url = `/tasks/${task.id}/checklists/${list.id}`;
   const add = async () => {
     if (text.trim() && (await run(() => api(`/tasks/${task.id}/checklist`, { method: 'POST', body: { text, checklist_id: list.id, parent_item_id: under ?? undefined } })))) setText('');
   };
-  const row = (item: ChecklistItem, siblings: ChecklistItem[]) =>
-    hide && item.is_done ? null : <Item key={item.id} item={item} siblings={siblings} task={task} people={people} run={run} busy={busy} tick={canWork(task)} may={mayEdit || (mayAdd && item.created_by === me)} onSub={item.parent_item_id || !mayAdd ? undefined : () => setUnder(item.id)} />;
   return (
     <section className={panelClass} aria-labelledby={`check-${list.id}`}>
       <CardHead id={`check-${list.id}`} title={`${list.name} · ${done} of ${list.items.length}`}>
         {done > 0 && <Button size="sm" variant="ghost" aria-pressed={hide} onClick={() => setHide(!hide)}>{hide ? 'Show completed' : 'Hide completed'}</Button>}
+        {list.items.some((i) => i.helper_ids.includes(me)) && <Button size="sm" variant="ghost" aria-pressed={mine} onClick={() => setMine(!mine)}>{mine ? 'Show all' : 'Only mine'}</Button>}
         {(mayEdit || mayAdd) && (
           <RowMenu
             name={list.name}
             actions={[
-              ...(mayEdit ? [{ label: 'Rename', onSelect: () => setNaming(list.name) }] : []),
+              ...(mayEdit ? [
+                { label: 'Rename', onSelect: () => setNaming(list.name) },
+                { label: list.numbered ? 'Take the numbers away' : 'Number the items', onSelect: () => void run(() => api(url, { method: 'PUT', body: { numbered: !list.numbered } })) },
+                { label: 'Participants and observers', onSelect: () => setTeam(true) },
+              ] : []),
               ...(mayAdd ? [{ label: 'Copy, all open', onSelect: () => void run(() => api(`/tasks/${task.id}/checklists`, { method: 'POST', body: { copy_of: list.id } })) }] : []),
               ...(mayEdit && index > 0 ? [{ label: 'Move up', onSelect: () => void run(() => api(url, { method: 'PUT', body: { position: index - 1 } })) }] : []),
               ...(mayEdit && index < task.checklists.length - 1 ? [{ label: 'Move down', onSelect: () => void run(() => api(url, { method: 'PUT', body: { position: index + 1 } })) }] : []),
@@ -96,18 +116,22 @@ function OneList({ task, people, me, run, busy, list, index }: CardProps & { lis
           <Button onClick={() => setNaming(null)}>Cancel</Button>
         </form>
       )}
+      <PeopleLine row={list} people={people} />
+      {team && <ItemPeople title={`People of “${list.name}”`} row={list} people={people} onClose={() => setTeam(false)} onSave={(body) => run(() => api(url, { method: 'PUT', body }))} />}
       {list.items.length > 0 && <Bar value={(done / list.items.length) * 100} />}
       <ul className="divide-y divide-line">
-        {tops.map((t) => {
-          const subs = list.items.filter((s) => s.parent_item_id === t.id);
-          return [row(t, tops), ...subs.map((s) => row(s, subs))];
-        })}
+        {rows.map(({ item, level, siblings }, i) => ((hide && item.is_done) || (mine && !item.helper_ids.includes(me)) ? null : (
+          <Item
+            key={item.id} item={item} siblings={siblings} level={level} number={list.numbered ? numbers[i] : ''} task={task} people={people} me={me} run={run} busy={busy} tick={canWork(task)} may={mayEdit || (mayAdd && item.created_by === me)}
+            onSub={mayAdd ? () => setUnder(item.id) : undefined} onDrag={mayEdit ? setDragged : undefined} onDropHere={dragged ? () => dropOn(item, siblings) : undefined}
+          />
+        )))}
       </ul>
       {mayAdd && (
         <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           {under && (
             <span className="inline-flex w-full items-center gap-1 text-sm text-ink-500">
-              Under “{list.items.find((i) => i.id === under)?.text ?? ''}”
+              Under “{plainLine(list.items.find((i) => i.id === under)?.text ?? '')}”
               <button type="button" aria-label="Add to the list itself instead" className={CROSS} onClick={() => setUnder(null)}><X size={14} aria-hidden /></button>
             </span>
           )}
@@ -119,45 +143,83 @@ function OneList({ task, people, me, run, busy, list, index }: CardProps & { lis
   );
 }
 
-function Item({ item, siblings, task, people, run, busy, tick, may, onSub }: Omit<CardProps, 'me'> & { item: ChecklistItem; siblings: ChecklistItem[]; tick: boolean; may: boolean; onSub?: () => void }) {
+type HasPeople = { helper_ids: string[]; watcher_ids: string[] };
+function PeopleLine({ row, people }: { row: HasPeople; people: Person[] }) {
+  if (!row.helper_ids.length && !row.watcher_ids.length) return null;
+  return <p className="text-sm text-ink-500">{[row.helper_ids.length && row.helper_ids.map((u) => nameOf(people, u)).join(', '), row.watcher_ids.length && `observed by ${row.watcher_ids.map((u) => nameOf(people, u)).join(', ')}`].filter(Boolean).join(' · ')}</p>;
+}
+function ItemPeople({ title, row, people, onClose, onSave }: { title: string; row: HasPeople; people: Person[]; onClose: () => void; onSave: (b: HasPeople) => Promise<boolean> }) {
+  const [helper_ids, setHelpers] = useState(row.helper_ids);
+  const [watcher_ids, setWatchers] = useState(row.watcher_ids);
+  return (
+    <Modal title={title} onClose={onClose}>
+      <PeoplePicker label="Participants" people={people} value={helper_ids} onChange={setHelpers} />
+      <PeoplePicker label="Observers" people={people} value={watcher_ids} onChange={setWatchers} />
+      <p className="text-sm text-ink-500">They join the task in the same role.</p>
+      <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={() => { void onSave({ helper_ids, watcher_ids }); onClose(); }}>Save</Button></div>
+    </Modal>
+  );
+}
+
+function Item({ item, siblings, level, number, task, people, me, run, busy, tick, may, onSub, onDrag, onDropHere }: CardProps & { item: ChecklistItem; siblings: ChecklistItem[]; level: number; number: string; tick: boolean; may: boolean; onSub?: () => void; onDrag?: (id: string | null) => void; onDropHere?: () => void }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [team, setTeam] = useState(false);
+  const [problem, setProblem] = useState('');
+  const field = useRef<HTMLInputElement | null>(null);
+  const file = useRef<HTMLInputElement | null>(null);
   const url = `/tasks/${task.id}/checklist/${item.id}`;
   const put = (body: Record<string, unknown>) => run(() => api(url, { method: 'PUT', body }));
   const at = siblings.indexOf(item);
+  const files = task.item_files.filter((f) => f.checklist_item_id === item.id);
+  const label = plainLine(item.text);
+  const parent = item.parent_item_id ? task.checklist.find((i) => i.id === item.parent_item_id) : null;
+  const attach = async (list: File[]) => {
+    const sorted = sortTaskFiles(list, task.files.length + task.item_files.length);
+    setProblem(sorted.problems.join(' '));
+    for (const f of sorted.good) await run(() => sendTaskFile(task.id, f, undefined, item.id));
+  };
   return (
-    <li className={cn('flex flex-wrap items-center gap-2 py-2', item.parent_item_id && 'pl-6')}>
-      <input type="checkbox" className="h-4 w-4 shrink-0" disabled={!(tick || may) || busy} checked={item.is_done} aria-label={item.text} onChange={() => void put({ is_done: !item.is_done })} />
+    <li
+      className="flex flex-wrap items-center gap-2 py-2" style={{ paddingLeft: `${Math.min(level, 8) * 24}px` }} draggable={!!onDrag && editing === null}
+      onDragStart={(e) => { e.dataTransfer.setData('text/plain', item.id); e.dataTransfer.effectAllowed = 'move'; onDrag?.(item.id); }} onDragEnd={() => onDrag?.(null)}
+      onDragOver={(e) => onDropHere && e.preventDefault()} onDrop={(e) => { if (onDropHere) { e.preventDefault(); onDropHere(); } }}
+    >
+      <input type="checkbox" className="h-4 w-4 shrink-0" disabled={!(tick || may) || busy} checked={item.is_done} aria-label={label} onChange={() => void put({ is_done: !item.is_done })} />
+      {number && <span className="text-sm text-ink-500">{number}</span>}
       {editing !== null ? (
-        <form className="flex min-w-0 flex-1 gap-2" onSubmit={async (e) => { e.preventDefault(); if (editing.trim() && (await put({ text: editing }))) setEditing(null); }}>
-          <input autoFocus aria-label="Text of the item" className={fieldClass} maxLength={1000} value={editing} onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setEditing(null)} />
+        <form className="flex min-w-0 flex-1 flex-wrap gap-2" onSubmit={async (e) => { e.preventDefault(); if (editing.trim() && (await put({ text: editing }))) setEditing(null); }}>
+          <input ref={field} autoFocus aria-label="Text of the item" className={cn(fieldBase, 'min-w-40 flex-1')} maxLength={1000} value={editing} onChange={(e) => setEditing(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setEditing(null)} />
+          <FormatBar field={field} onChange={setEditing} />
           <Button type="submit">Save</Button>
         </form>
       ) : (
         <span className={cn('min-w-32 flex-1 break-words text-base', item.is_done && 'text-ink-500 line-through', item.is_important && !item.is_done && 'font-semibold')}>
           {item.is_important && <Star size={12} aria-label="Important" className="mr-1 inline fill-current text-warning" />}
-          {item.text}
+          <RichLine text={item.text} />
+          <PeopleLine row={item} people={people} />
         </span>
       )}
-      {may ? (
-        <>
-          <select aria-label={`Who does “${item.text}”`} className="h-7 max-w-32 rounded-md border border-line bg-surface px-1 text-sm text-ink-500" value={item.assignee_id ?? ''} onChange={(e) => void put({ assignee_id: e.target.value || null })}>
-            <option value="">Anyone</option>
-            {people.filter((p) => p.status !== 'deactivated' || p.id === item.assignee_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          <RowMenu
-            name={item.text}
-            actions={[
-              { label: 'Edit the text', onSelect: () => setEditing(item.text) },
-              { label: item.is_important ? 'Not important' : 'Mark as important', onSelect: () => void put({ is_important: !item.is_important }) },
-              ...(onSub ? [{ label: 'Add an item under it', onSelect: onSub }] : []),
-              ...(at > 0 ? [{ label: 'Move up', onSelect: () => void put({ position: at - 1 }) }] : []),
-              ...(at < siblings.length - 1 ? [{ label: 'Move down', onSelect: () => void put({ position: at + 1 }) }] : []),
-              ...task.checklists.filter((l) => l.id !== item.checklist_id).map((l) => ({ label: `Move to “${l.name}”`, onSelect: () => void put({ checklist_id: l.id }) })),
-              { label: 'Remove', danger: true, onSelect: () => void run(() => api(url, { method: 'DELETE' })) },
-            ]}
-          />
-        </>
-      ) : item.assignee_id && <span className="text-sm text-ink-500">{nameOf(people, item.assignee_id)}</span>}
+      {may && (
+        <RowMenu
+          name={label}
+          actions={[
+            { label: 'Edit the text', onSelect: () => setEditing(item.text) },
+            { label: item.is_important ? 'Not important' : 'Mark as important', onSelect: () => void put({ is_important: !item.is_important }) },
+            { label: 'Participants and observers', onSelect: () => setTeam(true) },
+            { label: 'Attach a file', onSelect: () => file.current?.click() },
+            ...(onSub ? [{ label: 'Add an item under it', onSelect: onSub }] : []),
+            ...(at > 0 ? [{ label: `Put under “${plainLine(siblings[at - 1].text).slice(0, 40)}”`, onSelect: () => void put({ parent_item_id: siblings[at - 1].id }) }] : []),
+            ...(parent ? [{ label: 'One level up', onSelect: () => void put({ parent_item_id: parent.parent_item_id }) }] : []),
+            ...(at > 0 ? [{ label: 'Move up', onSelect: () => void put({ position: at - 1 }) }] : []),
+            ...(at < siblings.length - 1 ? [{ label: 'Move down', onSelect: () => void put({ position: at + 1 }) }] : []),
+            ...task.checklists.filter((l) => l.id !== item.checklist_id).map((l) => ({ label: `Move to “${l.name}”`, onSelect: () => void put({ checklist_id: l.id }) })),
+            { label: 'Remove', danger: true, onSelect: () => void run(() => api(url, { method: 'DELETE' })) },
+          ]}
+        />
+      )}
+      <input ref={file} type="file" multiple hidden aria-hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ''; }} />
+      {(files.length > 0 || problem) && <div className="w-full pl-6"><FileList taskId={task.id} files={files} people={people} me={me} admin={task.rights.admin} run={run} onError={setProblem} />{problem && <p role="alert" className="text-sm text-danger-text">{problem}</p>}</div>}
+      {team && <ItemPeople title="People of this item" row={item} people={people} onClose={() => setTeam(false)} onSave={put} />}
     </li>
   );
 }
@@ -378,27 +440,29 @@ export function RemindersCard({ task, me, run, busy }: CardProps) {
   const [who, setWho] = useState<RemindWho>('me');
   const [before, setBefore] = useState<number | null>(task.deadline ? 1440 : null);
   const [at, setAt] = useState('');
+  const [channel, setChannel] = useState<'app' | 'email'>('app');
   const words = (m: number) => REMIND_BEFORE.find(([n]) => n === m)?.[1] ?? `${hoursText(m * 60)} before`;
   return (
     <section className={panelClass} aria-labelledby="rem-h">
       <CardHead id="rem-h" title="Reminders">{task.status !== 'done' && !open && <Button size="sm" onClick={() => setOpen(true)}>+ Reminder</Button>}</CardHead>
-      {task.reminders.length === 0 && !open && <p className="text-base text-ink-500">None. A reminder comes as a notification in the app.</p>}
+      {task.reminders.length === 0 && !open && <p className="text-base text-ink-500">None. A reminder comes as a notification in the app or as an email.</p>}
       <ul className="divide-y divide-line">
         {task.reminders.map((r) => (
           <li key={r.id} className="flex items-center justify-between gap-2 py-1 text-base">
-            <span className={cn(r.sent_at && 'text-ink-500')}>{r.recipient === 'me' ? 'Whoever set it' : REMIND_LABEL[r.recipient]} · {r.remind_at ? formatDateTime(r.remind_at) : `${words(r.before_minutes ?? 0)} the deadline`}{r.sent_at ? ' · sent' : ''}</span>
+            <span className={cn(r.sent_at && 'text-ink-500')}>{r.recipient === 'me' ? 'Whoever set it' : REMIND_LABEL[r.recipient]} · {r.remind_at ? formatDateTime(r.remind_at) : `${words(r.before_minutes ?? 0)} the deadline`}{r.channel === 'email' ? ' · by email' : ''}{r.sent_at ? ' · sent' : ''}</span>
             <button type="button" aria-label="Remove the reminder" className={CROSS} disabled={busy} onClick={() => void run(() => api(`/tasks/${task.id}/reminders/${r.id}`, { method: 'DELETE' }))}><X size={14} aria-hidden /></button>
           </li>
         ))}
       </ul>
       {open && (
-        <form className="mt-2 flex flex-col gap-2" onSubmit={async (e) => { e.preventDefault(); if (await run(() => api(`/tasks/${task.id}/reminders`, { method: 'POST', body: { recipient: who, ...(before === null ? { remind_at: fromIstInput(at) } : { before_minutes: before }) } }))) setOpen(false); }}>
+        <form className="mt-2 flex flex-col gap-2" onSubmit={async (e) => { e.preventDefault(); if (await run(() => api(`/tasks/${task.id}/reminders`, { method: 'POST', body: { recipient: who, channel, ...(before === null ? { remind_at: fromIstInput(at) } : { before_minutes: before }) } }))) setOpen(false); }}>
           <select aria-label="Who to remind" className={fieldClass} value={who} onChange={(e) => setWho(e.target.value as RemindWho)}>{(Object.keys(REMIND_LABEL) as RemindWho[]).map((k) => <option key={k} value={k}>{REMIND_LABEL[k]}</option>)}</select>
           <select aria-label="When" className={fieldClass} value={before ?? 'at'} onChange={(e) => setBefore(e.target.value === 'at' ? null : Number(e.target.value))}>
             {task.deadline && REMIND_BEFORE.map(([m, t]) => <option key={m} value={m}>{t} the deadline</option>)}
             <option value="at">At a date and time</option>
           </select>
           {before === null && <input type="datetime-local" required aria-label="Date and time (IST)" className={fieldClass} value={at} onChange={(e) => setAt(e.target.value)} />}
+          <select aria-label="How" className={fieldClass} value={channel} onChange={(e) => setChannel(e.target.value as 'app' | 'email')}><option value="app">Notification in the app</option><option value="email">Email</option></select>
           <div className="flex gap-2"><Button size="sm" type="submit" variant="primary" disabled={busy}>Save</Button><Button size="sm" onClick={() => setOpen(false)}>Cancel</Button></div>
         </form>
       )}

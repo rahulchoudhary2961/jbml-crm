@@ -5,22 +5,22 @@ import { api, fromIstInput, toIstInput, type RemindWho, type TaskDetail, type Ta
 export const MAX_TASK_FILES = 20;
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
-interface Kept { text: string; is_important?: boolean; assignee_id?: string | null; items?: Kept[] }
-export interface DraftList {
-  key: number;
-  name: string;
-  /** One item per line. A line starting with "-" goes under the item above; "!" at the end marks it important. */
-  text: string;
-  /** The items the text was made from, so their assignees are not lost when the text is edited. */
-  was?: Kept[];
-}
-export interface DraftReminder { key: number; recipient: RemindWho; before_minutes: number | null; remind_at: string }
+interface Kept { text: string; is_important?: boolean; helper_ids?: string[]; watcher_ids?: string[]; assignee_id?: string | null; items?: Kept[] }
+interface KeptList { name: string; numbered?: boolean; helper_ids?: string[]; watcher_ids?: string[]; items: Kept[] }
+/** One checklist item in the form. Level 0 is the list itself, 1 is under the nearest 0 above, and so on. */
+export interface DraftRow { key: number; text: string; level: number; is_important: boolean; helper_ids: string[]; watcher_ids: string[]; files: File[] }
+export interface DraftList { key: number; name: string; numbered: boolean; helper_ids: string[]; watcher_ids: string[]; rows: DraftRow[] }
+export interface DraftReminder { key: number; recipient: RemindWho; channel: 'app' | 'email'; before_minutes: number | null; remind_at: string }
 export interface DraftSubtask { key: number; title: string; responsible_id: string }
 
 export interface TaskDraft {
   title: string;
   description: string;
   responsible_id: string;
+  /** More assignees: each gets a task of their own. */
+  more_ids: string[];
+  /** On whose behalf; empty is the person who makes it. */
+  created_by: string;
   helper_ids: string[];
   watcher_ids: string[];
   /** datetime-local text in IST. */
@@ -56,29 +56,31 @@ let serial = 0;
 export const nextKey = () => ++serial;
 
 export const emptyDraft = (over: Partial<TaskDraft> = {}): TaskDraft => ({
-  title: '', description: '', responsible_id: '', helper_ids: [], watcher_ids: [], deadline: '', deadline_days: '', priority: 'normal', project_id: '', tags: '', lists: [], subtasks: [], reminders: [], related: null, custom: {}, flow_id: '',
+  title: '', description: '', responsible_id: '', more_ids: [], created_by: '', helper_ids: [], watcher_ids: [], deadline: '', deadline_days: '', priority: 'normal', project_id: '', tags: '', lists: [], subtasks: [], reminders: [], related: null, custom: {}, flow_id: '',
   needs_approval: false, require_result: false, allow_deadline_change: true, deadline_reason_required: false, deadline_max_changes: '', deadline_max_date: '', skip_weekends: false, auto_complete: false, track_time: false,
   estimate_hours: '', estimate_minutes: '', plan_start: '', plan_end: '', is_milestone: false, story_points: '', ...over,
 });
 
-const line = (i: Kept, sub = '') => `${sub}${i.text}${i.is_important ? ' !' : ''}`;
-export const listText = (items: Kept[]) => items.flatMap((i) => [line(i), ...(i.items ?? []).map((s) => line(s, '- '))]).join('\n');
+export const newRow = (level = 0): DraftRow => ({ key: nextKey(), text: '', level, is_important: false, helper_ids: [], watcher_ids: [], files: [] });
+/** "1", "1.1", "1.2", "2"… for rows in order. */
+export function numbersOf(rows: { level: number }[]): string[] {
+  const at: number[] = [];
+  return rows.map((r) => { at.length = Math.min(at.length, r.level + 1); while (at.length <= r.level) at.push(0); at[r.level]++; return at.join('.'); });
+}
+const rowsOf = (items: Kept[], level = 0): DraftRow[] =>
+  items.flatMap((i) => [{ ...newRow(level), text: i.text, is_important: !!i.is_important, helper_ids: i.helper_ids ?? (i.assignee_id ? [i.assignee_id] : []), watcher_ids: i.watcher_ids ?? [] }, ...rowsOf(i.items ?? [], level + 1)]);
+const filled = (l: DraftList) => l.rows.filter((r) => r.text.trim());
 
 export function readList(l: DraftList) {
-  const all = (l.was ?? []).flatMap((i) => [i, ...(i.items ?? [])]);
-  const out: (Kept & { items: Kept[] })[] = [];
-  for (const raw of l.text.split('\n')) {
-    let text = raw.trim();
-    const sub = /^[-•]\s*/.test(text) && out.length > 0;
-    text = text.replace(/^[-•]\s*/, '');
-    const is_important = /\s!$/.test(text);
-    if (is_important) text = text.replace(/\s!$/, '').trim();
-    if (!text) continue;
-    const item = { text, is_important, assignee_id: all.find((x) => x.text === text)?.assignee_id ?? null };
-    if (sub) out[out.length - 1].items.push(item);
-    else out.push({ ...item, items: [] });
+  const top: Kept[] = [];
+  const path: Kept[] = [];
+  for (const r of filled(l)) {
+    const item: Kept = { text: r.text.trim(), is_important: r.is_important, helper_ids: r.helper_ids, watcher_ids: r.watcher_ids, items: [] };
+    path.length = Math.min(path.length, r.level);
+    (path.length ? path[path.length - 1].items! : top).push(item);
+    path.push(item);
   }
-  return { name: l.name.trim() || 'Checklist', items: out };
+  return { name: l.name.trim() || 'Checklist', numbered: l.numbered, helper_ids: l.helper_ids, watcher_ids: l.watcher_ids, items: top };
 }
 
 const whole = (v: string) => (v.trim() === '' ? null : Number(v));
@@ -117,6 +119,8 @@ function shared(d: TaskDraft): Record<string, unknown> {
 export const taskBody = (d: TaskDraft): Record<string, unknown> => ({
   ...shared(d),
   title: d.title,
+  ...(d.more_ids.length && !d.flow_id ? { responsible_id: undefined, responsible_ids: [d.responsible_id, ...d.more_ids] } : {}),
+  created_by: d.created_by || undefined,
   deadline: fromIstInput(d.deadline),
   deadline_max_date: d.allow_deadline_change ? fromIstInput(d.deadline_max_date) : null,
   plan_start: d.plan_start || null,
@@ -132,7 +136,7 @@ export const templateBody = (d: TaskDraft): Record<string, unknown> => {
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v as number));
 const bool = (v: unknown, other = false) => (typeof v === 'boolean' ? v : other);
-const drafts = (lists: { name: string; items: Kept[] }[]): DraftList[] => lists.map((l) => ({ key: nextKey(), name: l.name, text: listText(l.items), was: l.items }));
+const drafts = (lists: KeptList[]): DraftList[] => lists.map((l) => ({ key: nextKey(), name: l.name, numbered: !!l.numbered, helper_ids: l.helper_ids ?? [], watcher_ids: l.watcher_ids ?? [], rows: rowsOf(l.items) }));
 
 /** The draft a template opens with. */
 export function draftOfTemplate(title: string, data: Record<string, unknown>): TaskDraft {
@@ -140,7 +144,7 @@ export function draftOfTemplate(title: string, data: Record<string, unknown>): T
   return emptyDraft({
     title, description: str(data.description), responsible_id: str(data.responsible_id), helper_ids: (data.helper_ids as string[]) ?? [], watcher_ids: (data.watcher_ids as string[]) ?? [],
     deadline_days: str(data.deadline_days), priority: (data.priority as TaskPriority) ?? 'normal', project_id: str(data.project_id), tags: ((data.tags as string[]) ?? []).join(', '),
-    lists: drafts((data.checklists as { name: string; items: Kept[] }[]) ?? []),
+    lists: drafts((data.checklists as KeptList[]) ?? []),
     subtasks: ((data.subtasks as { title: string; responsible_id?: string }[]) ?? []).map((s) => ({ key: nextKey(), title: s.title, responsible_id: s.responsible_id ?? '' })),
     related: data.related_id ? { type: str(data.related_type), id: str(data.related_id), name: '' } : null, custom: (data.custom as Record<string, unknown>) ?? {},
     needs_approval: bool(data.needs_approval), require_result: bool(data.require_result), allow_deadline_change: bool(data.allow_deadline_change, true), deadline_reason_required: bool(data.deadline_reason_required),
@@ -151,10 +155,10 @@ export function draftOfTemplate(title: string, data: Record<string, unknown>): T
 
 /** A copy of a task: everything the form holds, checklists open again. Files, comments and time stay with the first one. */
 export function draftOfTask(t: TaskDetail): TaskDraft {
-  const plain = (i: TaskDetail['checklist'][number]) => ({ text: i.text, is_important: i.is_important, assignee_id: i.assignee_id });
+  const nest = (items: TaskDetail['checklist'], parent: string | null = null): Kept[] => items.filter((i) => i.parent_item_id === parent).map((i) => ({ text: i.text, is_important: i.is_important, helper_ids: i.helper_ids, watcher_ids: i.watcher_ids, items: nest(items, i.id) }));
   return {
     ...draftOfTemplate(`${t.title} (copy)`, {
-      ...t, checklists: t.checklists.map((l) => ({ name: l.name, items: l.items.filter((i) => !i.parent_item_id).map((i) => ({ ...plain(i), items: l.items.filter((s) => s.parent_item_id === i.id).map(plain) })) })), subtasks: [],
+      ...t, checklists: t.checklists.map((l) => ({ name: l.name, numbered: l.numbered, helper_ids: l.helper_ids, watcher_ids: l.watcher_ids, items: nest(l.items) })), subtasks: [],
     } as unknown as Record<string, unknown>),
     deadline: toIstInput(t.deadline), deadline_max_date: toIstInput(t.deadline_max_date), plan_start: t.plan_start ?? '', plan_end: t.plan_end ?? '',
     related: t.related_type && t.related_id ? { type: t.related_type, id: t.related_id, name: t.related_name ?? '' } : null,
@@ -173,16 +177,31 @@ export function sortTaskFiles(files: File[], have: number): { good: File[]; prob
   }
   return { good, problems };
 }
-export const sendTaskFile = (taskId: string, file: File, resultId?: string) =>
-  apiUpload<TaskDetail>(`/tasks/${taskId}/files?${new URLSearchParams({ name: file.name, type: file.type || 'application/octet-stream', ...(resultId ? { result_id: resultId } : {}) })}`, file, 'POST');
+export const sendTaskFile = (taskId: string, file: File, resultId?: string, itemId?: string) =>
+  apiUpload<TaskDetail>(`/tasks/${taskId}/files?${new URLSearchParams({ name: file.name, type: file.type || 'application/octet-stream', ...(resultId ? { result_id: resultId } : {}), ...(itemId ? { item_id: itemId } : {}) })}`, file, 'POST');
 
 /** Reminders and files go after the task itself exists. Whatever does not go in is named; the task is kept. */
-export async function finishTask(taskId: string, files: File[], reminders: DraftReminder[]): Promise<string[]> {
+export async function finishTask(task: TaskDetail, files: File[], reminders: DraftReminder[], lists: DraftList[] = []): Promise<string[]> {
+  const problems: string[] = [];
+  for (const id of task.created_ids ?? [task.id]) problems.push(...(await finishOne(id === task.id ? task : await api<TaskDetail>(`/tasks/${id}`), files, reminders, lists)));
+  return problems;
+}
+async function finishOne(task: TaskDetail, files: File[], reminders: DraftReminder[], lists: DraftList[]): Promise<string[]> {
+  const taskId = task.id;
   const problems: string[] = [];
   const why = (e: unknown) => (e instanceof Error ? e.message : 'it could not be saved');
   for (const f of files) await sendTaskFile(taskId, f).catch((e) => problems.push(`${f.name}: ${why(e)}`));
+  // Items come back in the order they were sent, list by list.
+  for (const [i, l] of lists.filter((x) => filled(x).length).entries()) {
+    for (const [n, row] of filled(l).entries()) for (const f of row.files) await sendTaskFile(taskId, f, undefined, task.checklists[i]?.items[n]?.id).catch((e) => problems.push(`${f.name}: ${why(e)}`));
+  }
   for (const r of reminders) {
-    await api(`/tasks/${taskId}/reminders`, { method: 'POST', body: { recipient: r.recipient, ...(r.before_minutes !== null ? { before_minutes: r.before_minutes } : { remind_at: fromIstInput(r.remind_at) }) } }).catch((e) => problems.push(`Reminder: ${why(e)}`));
+    await api(`/tasks/${taskId}/reminders`, { method: 'POST', body: { recipient: r.recipient, channel: r.channel, ...(r.before_minutes !== null ? { before_minutes: r.before_minutes } : { remind_at: fromIstInput(r.remind_at) }) } }).catch((e) => problems.push(`Reminder: ${why(e)}`));
   }
   return problems;
 }
+
+const DAY = 86_400_000;
+/** Days from start to end, both counted. */
+export const daysBetween = (start: string, end: string) => (start && end && end >= start ? String(Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1) : '');
+export const endAfter = (start: string, days: number) => (start && days >= 1 && days <= 3650 ? new Date(Date.parse(start) + (days - 1) * DAY).toISOString().slice(0, 10) : '');

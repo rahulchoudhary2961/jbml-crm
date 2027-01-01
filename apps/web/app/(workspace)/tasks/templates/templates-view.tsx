@@ -119,7 +119,7 @@ function TemplateDialog({ template, recurring, people, me, projects, onClose, on
         <Tick checked={!!repeat} onChange={(on) => setRepeat(on ? newRepeat() : null)}>Make this task again by itself</Tick>
         {repeat && <RepeatFields value={repeat} onChange={setRepeat} />}
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
-        <div className="sticky bottom-0 -mb-4 flex justify-end gap-2 border-t border-line bg-surface py-3"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={busy}>Save</Button></div>
+        <div className="sticky -bottom-4 -mb-4 flex justify-end gap-2 border-t border-line bg-surface py-3"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={busy}>Save</Button></div>
       </form>
     </Modal>
   );

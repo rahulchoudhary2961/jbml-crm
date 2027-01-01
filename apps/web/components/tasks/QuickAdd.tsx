@@ -1,9 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fieldBase } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { activePeople, api, type Person, type Project } from '@/lib/tasks';
+import { activePeople, api, toIstInput, type Person, type Project } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 
 /** One line to add a task: type and press Enter, with who, when and where beside it (design screen 07). */
@@ -11,6 +11,11 @@ export function QuickAdd({ people, me, projects, projectId, onAdded, onError }: 
   const [title, setTitle] = useState('');
   const [who, setWho] = useState('');
   const [day, setDay] = useState('');
+  // The company's usual deadline stands in the field from the start, as in the full form.
+  const [usual, setUsual] = useState('');
+  useEffect(() => {
+    api<{ deadline: string | null }>('/tasks/defaults').then((d) => { const v = toIstInput(d.deadline).slice(0, 10); setUsual(v); setDay((cur) => cur || v); }).catch(() => {});
+  }, []);
   const [project, setProject] = useState('');
   const [busy, once] = useOnce();
   const add = async () => {
@@ -18,6 +23,7 @@ export function QuickAdd({ people, me, projects, projectId, onAdded, onError }: 
     try {
       await api('/tasks', { method: 'POST', body: { title: title.trim(), responsible_id: who || undefined, deadline: day ? `${day}T19:00:00+05:30` : undefined, project_id: projectId ?? (project || undefined) } });
       setTitle('');
+      setDay(usual);
       onError('');
       onAdded();
     } catch (err) {

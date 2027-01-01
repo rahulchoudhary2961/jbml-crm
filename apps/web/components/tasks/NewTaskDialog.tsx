@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { Button, fieldClass, Labeled, Modal } from '@/components/ui';
 import { draftOfTemplate, emptyDraft, finishTask, taskBody, type TaskDraft } from '@/lib/task-form';
 import { api, toIstInput, type Flow, type Person, type Project, type TaskDetail, type TaskTemplate } from '@/lib/tasks';
+import { useAccess } from '@/lib/access';
 import { useOnce } from '@/lib/use-once';
 import { TaskFields } from './TaskFields';
 
@@ -52,19 +53,24 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [template, setTemplate] = useState<TaskTemplate | null>(null);
   const [usual, setUsual] = useState('');
+  const [presets, setPresets] = useState<Record<string, string> | undefined>();
+  // A copy or a flow's task opens in full, so nothing it holds is hidden.
+  const [short, setShort] = useState(!defaults?.draft && !defaults?.flow_id && !defaults?.related_id);
+  const access = useAccess();
   const [error, setError] = useState('');
   const [left, setLeft] = useState<{ task: TaskDetail; problems: string[] } | null>(null);
   const [busy, once] = useOnce();
 
   useEffect(() => {
     // Each is an extra: the form works without it.
-    if (!defaults?.draft && !defaults?.deadline) {
-      api<{ deadline: string | null }>('/tasks/defaults').then((d) => {
+    api<{ deadline: string | null; presets: Record<string, string> }>('/tasks/defaults').then((d) => {
+      setPresets(Object.fromEntries(Object.entries(d.presets).map(([k, v]) => [k, toIstInput(v)])));
+      if (!defaults?.draft && !defaults?.deadline) {
         const v = toIstInput(d.deadline);
         setUsual(v);
         setDraft((cur) => (cur.deadline || cur.flow_id ? cur : { ...cur, deadline: v }));
-      }).catch(() => {});
-    }
+      }
+    }).catch(() => {});
     if (sub) return;
     api<{ flows: Flow[] }>('/task-flows').then((d) => setFlows(d.flows.filter((f) => f.active))).catch(() => {});
     if (!defaults?.draft) api<{ templates: TaskTemplate[] }>('/task-templates').then((d) => setTemplates(d.templates)).catch(() => {});
@@ -74,6 +80,7 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
     const t = templates.find((x) => x.id === id) ?? null;
     setTemplate(t);
     if (!t) return setDraft({ ...start, deadline: start.deadline || usual });
+    setShort(false);
     const d = draftOfTemplate(t.title, t.data);
     // What the place this form was opened from says stays: its project and its record.
     setDraft({ ...d, responsible_id: d.responsible_id || start.responsible_id, project_id: start.project_id || d.project_id, related: start.related ?? d.related });
@@ -98,7 +105,7 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
     if (draft.flow_id && !draft.deadline) delete body.deadline;
     try {
       const task = await api<TaskDetail>(template ? `/task-templates/${template.id}/tasks` : '/tasks', { method: 'POST', body });
-      const problems = await finishTask(task.id, files, draft.reminders);
+      const problems = await finishTask(task, files, draft.reminders, draft.lists);
       onCreated(task);
       if (problems.length) setLeft({ task, problems });
       else onClose();
@@ -123,7 +130,7 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
   const subs = (template?.data.subtasks as unknown[] | undefined)?.length ?? 0;
   return (
     <Modal title={sub ? 'New subtask' : 'New task'} onClose={onClose} wide>
-      <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void once(submit); }}>
+      <form className="flex flex-col gap-3" onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }} onSubmit={(e) => { e.preventDefault(); void once(submit); }}>
         {!sub && templates.length > 0 && (
           <Labeled label="Start from a template">
             <select className={fieldClass} value={template?.id ?? ''} onChange={(e) => pick(e.target.value)}>
@@ -136,12 +143,14 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
         <TaskFields
           key={template?.id ?? 'none'}
           draft={{ ...draft, responsible_id: draft.responsible_id || me }} onChange={change} mode="task" people={people} me={me} projects={projects} flows={flows} subtask={sub} files={files} onFiles={setFiles}
+          presets={presets} short={short} admin={!!access && access.role !== 'member'}
           templateDeadline={days !== undefined ? `Left empty, it is ${days} working day${days === 1 ? '' : 's'} from now, as in the template.` : undefined}
         />
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
-        <div className="sticky bottom-0 -mb-4 flex justify-end gap-2 border-t border-line bg-surface py-3">
+        <div className="sticky -bottom-4 -mb-4 flex justify-end gap-2 border-t border-line bg-surface py-3">
+          {short && <Button variant="ghost" className="mr-auto" onClick={() => setShort(false)}>Detailed form</Button>}
           <Button onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={busy}>Create task</Button>
+          <Button type="submit" variant="primary" loading={busy} title="Ctrl + Enter">{draft.more_ids.length ? `Create ${draft.more_ids.length + 1} tasks` : 'Create task'}</Button>
         </div>
       </form>
     </Modal>

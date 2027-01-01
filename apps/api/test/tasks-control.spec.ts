@@ -144,6 +144,7 @@ describe('Task control and rights', () => {
   });
 
   it('copies a checklist with the same items, all open (TSK-15)', async () => {
+    const undo = await k.employee({ assignee_checklist_edit: true });
     const t = await make({ checklists: [{ name: 'Visit', items: [{ text: 'Call', is_done: true, is_important: true, items: [{ text: 'Find number', is_done: true }] }, { text: 'Go' }] }] });
     const c = await k.tasks.addChecklist(k.as('dev'), t.id, { copy_of: t.checklists[0].id });
     const plain = (l: any) => l.items.map((i: any) => [i.text, i.is_important, !!i.parent_item_id]);
@@ -158,6 +159,7 @@ describe('Task control and rights', () => {
     expect(r.checklists[1].items.filter((i: any) => !i.parent_item_id).map((i: any) => i.text)).toEqual(['Go', 'Call']);
     r = await k.tasks.updateChecklistItem(k.as('dev'), t.id, call.id, { checklist_id: c.checklists[0].id });
     expect(r.checklists[0].items).toHaveLength(5);
+    await undo();
   });
 
   it('runs one timer per person, stops it when the task closes, and keeps files to those who see the task', async () => {

@@ -1,18 +1,20 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp, Paperclip, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Flame, Paperclip, X } from 'lucide-react';
 import { CustomFieldInputs } from '@/components/crm/CustomFieldInputs';
 import { Button, fieldBase, fieldClass, Labeled } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { fileSize } from '@/lib/activities';
-import { MAX_TASK_FILES, nextKey, sortTaskFiles, type TaskDraft } from '@/lib/task-form';
+import { daysBetween, endAfter, MAX_TASK_FILES, nextKey, sortTaskFiles, type TaskDraft } from '@/lib/task-form';
 import { activePeople, PRIORITY_LABEL, REMIND_LABEL, type Flow, type Person, type Project, type RemindWho, type TaskPriority } from '@/lib/tasks';
+import { ChecklistForm } from './ChecklistForm';
 import { PeoplePicker } from './PeoplePicker';
 import { RecordLink } from './RecordLink';
 
 export const areaClass = 'w-full rounded-md border border-line bg-surface px-3 py-2 text-base focus-visible:outline-none focus-visible:ring disabled:bg-surface-subtle';
 const BEFORE = [[15, '15 minutes before'], [60, '1 hour before'], [180, '3 hours before'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']] as const;
+const PRESETS = [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['this_week', 'Late this week'], ['in_a_week', 'In a week'], ['this_month', 'Late this month']] as const;
 const REMOVE = 'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-ink-500 hover:bg-surface-muted hover:text-ink';
 
 /** A part of the form that stays folded until it is needed; it says so when something in it is set. */
@@ -48,7 +50,7 @@ export function Tick({ checked, onChange, children, hint, disabled }: { checked:
 
 /** The fields of a new task (TSK-01) and of a template (TSK-07). A template has days to its deadline and subtasks; a task has dates, files, reminders and flows. */
 export function TaskFields({
-  draft: d, onChange, mode, people, me, projects, flows, subtask, files, onFiles, templateDeadline,
+  draft: d, onChange, mode, people, me, projects, flows, subtask, files, onFiles, templateDeadline, presets, short, admin,
 }: {
   draft: TaskDraft;
   onChange: (d: TaskDraft) => void;
@@ -62,6 +64,12 @@ export function TaskFields({
   onFiles?: (f: File[]) => void;
   /** Said under an empty deadline when the template works it out. */
   templateDeadline?: string;
+  /** The quick choices for a deadline, as datetime-local text. */
+  presets?: Record<string, string>;
+  /** Only the essentials (25441190): the rest waits behind "Detailed form". */
+  short?: boolean;
+  /** May set a task for one person on behalf of another. */
+  admin?: boolean;
 }) {
   const set = (p: Partial<TaskDraft>) => onChange({ ...d, ...p });
   const [fileNotes, setFileNotes] = useState<string[]>([]);
@@ -89,7 +97,7 @@ export function TaskFields({
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {!flow && (
           <Labeled label="Responsible">
-            <select className={fieldClass} value={d.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
+            <select className={fieldClass} disabled={!!d.created_by && d.created_by !== me && !admin} value={d.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
               {mode === 'template' && <option value="">Whoever uses the template</option>}
               {d.responsible_id && !active.some((p) => p.id === d.responsible_id) && <option value={d.responsible_id}>Someone who has left</option>}
               {active.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
@@ -105,14 +113,21 @@ export function TaskFields({
             <Labeled label="Deadline (IST)">
               <input type="datetime-local" className={fieldClass} value={d.deadline} onChange={(e) => set({ deadline: e.target.value })} />
             </Labeled>
+            {presets && (
+              <span role="group" aria-label="Quick deadlines" className="flex flex-wrap gap-1">
+                {PRESETS.map(([k, label]) => <button key={k} type="button" aria-pressed={d.deadline === presets[k]} className={cn('rounded-full border px-2 py-1 text-sm', d.deadline === presets[k] ? 'border-primary bg-surface-subtle' : 'border-line hover:bg-surface-subtle')} onClick={() => set({ deadline: presets[k] })}>{label}</button>)}
+              </span>
+            )}
             {!d.deadline && templateDeadline && <span className="text-sm text-ink-500">{templateDeadline}</span>}
           </div>
         )}
-        <Labeled label="Priority">
+        {short ? (
+          <label className="inline-flex items-center gap-2 self-center text-base"><input type="checkbox" className="h-4 w-4" checked={d.priority === 'high'} onChange={(e) => set({ priority: e.target.checked ? 'high' : 'normal' })} /><Flame size={14} aria-hidden className={d.priority === 'high' ? 'text-danger' : 'text-ink-400'} /> Important</label>
+        ) : <Labeled label="Priority">
           <select className={fieldClass} value={d.priority} onChange={(e) => set({ priority: e.target.value as TaskPriority })}>
             {(Object.keys(PRIORITY_LABEL) as TaskPriority[]).map((p) => <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>)}
           </select>
-        </Labeled>
+        </Labeled>}
         {!subtask && !flow && (
           <Labeled label="Project">
             <select className={fieldClass} value={d.project_id} onChange={(e) => set({ project_id: e.target.value })}>
@@ -123,7 +138,7 @@ export function TaskFields({
         )}
       </div>
 
-      <Checklists draft={d} set={set} />
+      <ChecklistForm lists={d.lists} onChange={(lists) => set({ lists })} people={people} withFiles={mode === 'task'} />
       {mode === 'template' && <Subtasks draft={d} set={set} people={active} />}
       {files && onFiles && (
         <div
@@ -161,6 +176,18 @@ export function TaskFields({
       )}
       <CustomFieldInputs entity="task" values={d.custom} onChange={(custom) => set({ custom })} />
 
+      {!short && <>
+      {mode === 'task' && !flow && (
+        <Part title="Several assignees, another creator" set={[d.more_ids.length && `${d.more_ids.length + 1} assignees`, d.created_by && d.created_by !== me && 'another creator'].filter(Boolean).join(', ')}>
+          {!subtask && <PeoplePicker label="More assignees: each gets a task of their own, linked with the others" people={people} value={d.more_ids} onChange={(more_ids) => set({ more_ids, ...(admin ? {} : { created_by: '' }) })} exclude={[d.responsible_id]} />}
+          <Labeled label="Creator">
+            <select className={fieldClass} value={d.created_by || me} onChange={(e) => set(e.target.value === me || admin ? { created_by: e.target.value === me ? '' : e.target.value } : { created_by: e.target.value, responsible_id: me, more_ids: [] })}>
+              {active.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
+            </select>
+          </Labeled>
+          {!admin && <p className="text-sm text-ink-500">With another creator the task is yours to do: only an admin sets a task for someone on another person’s behalf.</p>}
+        </Part>
+      )}
       <Part title="Participants and observers" set={[d.helper_ids.length && `${d.helper_ids.length} helping`, d.watcher_ids.length && `${d.watcher_ids.length} watching`].filter(Boolean).join(', ')}>
         <PeoplePicker label="Participants (helpers)" people={people} value={d.helper_ids} onChange={(helper_ids) => set({ helper_ids })} exclude={[d.responsible_id]} />
         <PeoplePicker label="Observers" people={people} value={d.watcher_ids} onChange={(watcher_ids) => set({ watcher_ids })} exclude={[d.responsible_id]} />
@@ -200,6 +227,7 @@ export function TaskFields({
             <>
               <Labeled label="Planned start"><input type="date" className={fieldClass} value={d.plan_start} max={d.plan_end || undefined} onChange={(e) => set({ plan_start: e.target.value })} /></Labeled>
               <Labeled label="Planned end"><input type="date" className={fieldClass} value={d.plan_end} min={d.plan_start || undefined} onChange={(e) => set({ plan_end: e.target.value })} /></Labeled>
+              <Labeled label="Or how many days it takes"><input type="number" min={1} max={3650} className={fieldClass} disabled={!d.plan_start} title={d.plan_start ? undefined : 'Choose the start first'} value={daysBetween(d.plan_start, d.plan_end)} onChange={(e) => set({ plan_end: endAfter(d.plan_start, Number(e.target.value)) })} /></Labeled>
             </>
           )}
           <Labeled label="Story points (Scrum)">
@@ -218,25 +246,8 @@ export function TaskFields({
           <RecordLink value={d.related} onChange={(related) => set({ related })} />
         </div>
       </Part>
+      </>}
     </>
-  );
-}
-
-function Checklists({ draft: d, set }: { draft: TaskDraft; set: (p: Partial<TaskDraft>) => void }) {
-  const patch = (key: number, p: Partial<TaskDraft['lists'][number]>) => set({ lists: d.lists.map((l) => (l.key === key ? { ...l, ...p } : l)) });
-  return (
-    <div className="flex flex-col gap-2">
-      {d.lists.map((l, i) => (
-        <div key={l.key} className="flex flex-col gap-2 rounded-lg border border-line p-3">
-          <div className="flex items-center gap-2">
-            <input aria-label={`Name of checklist ${i + 1}`} className={cn(fieldBase, 'min-w-0 flex-1')} value={l.name} maxLength={200} onChange={(e) => patch(l.key, { name: e.target.value })} />
-            <button type="button" aria-label={`Remove the checklist ${l.name}`} className={REMOVE} onClick={() => set({ lists: d.lists.filter((x) => x.key !== l.key) })}><X size={14} aria-hidden /></button>
-          </div>
-          <textarea aria-label={`Items of ${l.name}, one per line`} className={cn(areaClass, 'min-h-20')} value={l.text} placeholder={'One item per line\n- a line with a dash goes under the item above\nImportant ones end with !'} onChange={(e) => patch(l.key, { text: e.target.value })} />
-        </div>
-      ))}
-      <Button size="sm" className="self-start" onClick={() => set({ lists: [...d.lists, { key: nextKey(), name: d.lists.length ? `Checklist ${d.lists.length + 1}` : 'Checklist', text: '' }] })}>+ Checklist</Button>
-    </div>
   );
 }
 
@@ -274,11 +285,14 @@ function Reminders({ draft: d, set }: { draft: TaskDraft; set: (p: Partial<TaskD
             <option value="at">At a date and time</option>
           </select>
           {r.before_minutes === null && <input type="datetime-local" required aria-label={`Date and time of reminder ${i + 1} (IST)`} className={fieldBase} value={r.remind_at} onChange={(e) => patch(r.key, { remind_at: e.target.value })} />}
+          <select aria-label={`How reminder ${i + 1} comes`} className={cn(fieldBase, 'px-2')} value={r.channel} onChange={(e) => patch(r.key, { channel: e.target.value as 'app' | 'email' })}>
+            <option value="app">In the app</option>
+            <option value="email">By email</option>
+          </select>
           <button type="button" aria-label={`Remove reminder ${i + 1}`} className={REMOVE} onClick={() => set({ reminders: d.reminders.filter((x) => x.key !== r.key) })}><X size={14} aria-hidden /></button>
         </div>
       ))}
-      <Button size="sm" className="self-start" onClick={() => set({ reminders: [...d.reminders, { key: nextKey(), recipient: 'responsible', before_minutes: 1440, remind_at: '' }] })}>+ Reminder</Button>
-      <p className="text-sm text-ink-500">Reminders come as a notification in the app.</p>
+      <Button size="sm" className="self-start" onClick={() => set({ reminders: [...d.reminders, { key: nextKey(), recipient: 'responsible', channel: 'app', before_minutes: 1440, remind_at: '' }] })}>+ Reminder</Button>
     </Part>
   );
 }

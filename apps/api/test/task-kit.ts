@@ -3,6 +3,7 @@ import { NotificationsService } from '../src/collab/notifications.service.js';
 import { CustomFieldsService } from '../src/custom-fields/custom-fields.service.js';
 import { DatabaseService } from '../src/database/database.service.js';
 import { PostgresFileStorage } from '../src/documents/storage.js';
+import { OutboxReportMailer } from '../src/reports/mailer.js';
 import { DepartmentsService } from '../src/tasks/departments.service.js';
 import { FlowsService } from '../src/tasks/flows.service.js';
 import { PeopleService } from '../src/tasks/people.service.js';
@@ -43,7 +44,7 @@ export async function taskKit(tag: string) {
     projects: new ProjectsService(db, people, tasks, notifications),
     work: new TaskWorkService(db, new PostgresFileStorage(db), tasks),
     templates: new TaskTemplatesService(db, tasks),
-    timer: new TaskTimerService(db, tasks, notifications),
+    timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db)),
     planning: new PlanningService(db, tasks),
     reports: new TaskReportsService(db),
     flows: new FlowsService(db, people, tasks),

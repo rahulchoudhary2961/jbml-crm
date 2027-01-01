@@ -25,14 +25,14 @@ State: **have** before this work · **gap** to build · **built** in this work.
 | What the documents say | State |
 |---|---|
 | Approval, deadline rules with reason and limits, skip days off, close with subtasks, default deadline of 5 working days | have |
-| Several assignees: one linked task for each | gap |
-| Another creator makes you the assignee; only admins set a task on behalf of someone for another person | gap |
-| A required summary is not asked of admins, the creator, or the supervisors of creator, assignee and participants | gap |
-| Start date and duration give the finish | gap |
-| Checklists: files, many levels, people on items, numbering, bold, italic and links | gap |
-| Reminders as a notification or an email | gap (notification only) |
-| Short form and detailed form; deadline presets; Ctrl+Enter | gap |
-| A message becomes a task with the chat's people as observers | gap |
+| Several assignees: one linked task for each | built |
+| Another creator makes you the assignee; only admins set a task on behalf of someone for another person | built |
+| A required summary is not asked of admins, the creator, or the supervisors of creator, assignee and participants | built |
+| Start date and duration give the finish | built |
+| Checklists: files, many levels, people on items, numbering, bold, italic and links | built |
+| Reminders as a notification or an email | built |
+| Short form and detailed form; deadline presets; Ctrl+Enter | built |
+| A message becomes a task with the chat's people as observers | built |
 | Files, tags, CRM links, parent, subtasks, dependencies, Gantt, time tracking, custom fields, flows | have |
 
 ## C. Views, search and filters (TSK-02, 16): 25886923, 18034564

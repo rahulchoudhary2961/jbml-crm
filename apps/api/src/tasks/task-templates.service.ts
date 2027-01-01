@@ -5,7 +5,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { cleanRepeat } from './recurrence.js';
 import { schedule, startOnClose, taskFromTemplate, yesterday } from './recurrence-runs.js';
 import { openTask, requireTaskRight, UUID, type Ctx } from './task-access.js';
-import { cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanTitle } from './task-fields.js';
+import { cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanTitle, nestItems } from './task-fields.js';
 import { TasksService } from './tasks.service.js';
 
 const MAX_TEMPLATES = 200;
@@ -91,10 +91,9 @@ export class TaskTemplatesService {
 
   /** What a template keeps of an existing task. */
   private dataOf(t: Record<string, any>) {
-    const pick = (x: any) => ({ text: x.text, is_important: x.is_important, assignee_id: x.assignee_id });
     return {
       ...t, deadline_days: t.deadline ? Math.min(365, Math.max(0, Math.round((new Date(t.deadline).getTime() - new Date(t.created_at).getTime()) / 86_400_000))) : null, checklist: undefined,
-      checklists: t.checklists.map((l: any) => ({ name: l.name, items: l.items.filter((i: any) => !i.parent_item_id).map((i: any) => ({ ...pick(i), items: l.items.filter((s: any) => s.parent_item_id === i.id).map(pick) })) })),
+      checklists: t.checklists.map((l: any) => ({ name: l.name, numbered: l.numbered, helper_ids: l.helper_ids, watcher_ids: l.watcher_ids, items: nestItems(l.items) })),
       subtasks: t.subtasks.map((s: any) => ({ title: s.title, responsible_id: s.responsible_id })),
     };
   }

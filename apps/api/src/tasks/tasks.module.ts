@@ -4,6 +4,7 @@ import { NotificationsModule } from '../collab/notifications.module.js';
 import { CustomFieldsService } from '../custom-fields/custom-fields.service.js';
 import { DatabaseModule } from '../database/database.module.js';
 import { FileStorage, PostgresFileStorage } from '../documents/storage.js';
+import { OutboxReportMailer, ReportMailer } from '../reports/mailer.js';
 import { DepartmentsService } from './departments.service.js';
 import { FlowsService } from './flows.service.js';
 import { PeopleService } from './people.service.js';
@@ -24,7 +25,7 @@ import { TasksService } from './tasks.service.js';
   imports: [DatabaseModule, AuthModule, NotificationsModule],
   providers: [
     TasksService, ProjectsService, PeopleService, RecordTasksService, TaskWorkService, TaskTemplatesService, TaskTimerService, PlanningService, TaskReportsService, TaskRolesService, FlowsService, DepartmentsService, TaskIoService,
-    CustomFieldsService, { provide: FileStorage, useClass: PostgresFileStorage },
+    CustomFieldsService, { provide: ReportMailer, useClass: OutboxReportMailer }, { provide: FileStorage, useClass: PostgresFileStorage },
   ],
   controllers: [PeopleController, TasksController, TaskTemplatesController, TaskRolesController, TaskReportsController, FlowsController, DepartmentsController, TaskSettingsController, ProjectsController],
   exports: [TasksService, PeopleService, RecordTasksService],

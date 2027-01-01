@@ -5,7 +5,7 @@ import { showDeleted } from '../common/recycle.js';
 import { withCompanyWide } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { FileStorage } from '../documents/storage.js';
-import { inWorkingDays } from './working-days.js';
+import { deadlinePresets, inWorkingDays } from './working-days.js';
 import { openTask, taskFor, taskRights, UUID, type Ctx } from './task-access.js';
 import { cleanId, cleanIds, cleanInt, cleanMoment, cleanTags, cleanText, oneOf } from './task-fields.js';
 import { TasksService } from './tasks.service.js';
@@ -151,25 +151,27 @@ export class TaskWorkService {
   // ---- files ----------------------------------------------------------------------------------------------------------------------
 
   /** Whoever sees a task may add a file to it, as with a comment; a file on a summary belongs to the summary's author. */
-  private async room(client: PoolClient, ctx: Ctx, taskId: string, resultId: string | null) {
+  private async room(client: PoolClient, ctx: Ctx, taskId: string, resultId: string | null, itemId: string | null) {
     await openTask(client, taskId, true);
+    if (itemId && !(await client.query(`SELECT 1 FROM task_checklist_items WHERE id = $1 AND task_id = $2`, [itemId, taskId])).rows.length) throw new BadRequestException('Checklist item not found');
     if (resultId) await this.ownResult(client, ctx, taskId, resultId);
     const n = (await client.query(`SELECT count(*)::int AS n FROM task_files WHERE task_id = $1`, [taskId])).rows[0].n as number;
     if (n >= MAX_TASK_FILES) throw new HttpException({ statusCode: 402, limit: true, message: `A task can have at most ${MAX_TASK_FILES} files. Remove one to add another.` }, HttpStatus.PAYMENT_REQUIRED);
   }
 
-  async addFile(ctx: Ctx, taskId: string, given: { name?: unknown; type?: unknown; result_id?: unknown }, data: Buffer) {
+  async addFile(ctx: Ctx, taskId: string, given: { name?: unknown; type?: unknown; result_id?: unknown; item_id?: unknown }, data: Buffer) {
     const name = cleanFileName(given.name);
     const type = cleanType(given.type);
     const resultId = cleanId(given.result_id, 'result_id');
+    const itemId = cleanId(given.item_id, 'item_id');
     if (!data.length) throw new BadRequestException('That file is empty');
     // Asked before the bytes are kept, so a refusal leaves nothing behind, and again when the file is written down.
-    await this.db.transaction((client) => this.room(client, ctx, taskId, resultId), ctx);
+    await this.db.transaction((client) => this.room(client, ctx, taskId, resultId, itemId), ctx);
     const stored = await this.storage.put(ctx, 'tasks', type, data);
     try {
       return await this.run(ctx, taskId, async (client) => {
-        await this.room(client, ctx, taskId, resultId);
-        await client.query(`INSERT INTO task_files (tenant_id, task_id, result_id, file_id, name, content_type, size_bytes, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [ctx.tenantId, taskId, resultId, stored.id, name, type, data.length, ctx.userId]);
+        await this.room(client, ctx, taskId, resultId, itemId);
+        await client.query(`INSERT INTO task_files (tenant_id, task_id, result_id, file_id, name, content_type, size_bytes, created_by, checklist_item_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [ctx.tenantId, taskId, resultId, stored.id, name, type, data.length, ctx.userId, itemId]);
         await this.tasks.addHistory(client, ctx, taskId, 'file_added', null, name);
       });
     } catch (err) {
@@ -296,7 +298,7 @@ export class TaskWorkService {
     return this.db.transaction(async (client) => {
       const s = (await client.query(`SELECT default_deadline_days AS d FROM task_settings`)).rows[0];
       const days = s ? (s.d as number | null) : 5;
-      return { deadline: days ? await inWorkingDays(client, days) : null };
+      return { deadline: days ? await inWorkingDays(client, days) : null, days, presets: await deadlinePresets(client) };
     }, ctx);
   }
 }
