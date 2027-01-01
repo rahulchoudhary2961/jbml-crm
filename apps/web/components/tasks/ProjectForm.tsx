@@ -127,7 +127,7 @@ export function ProjectForm({ project, people, me, onClose, onSaved }: { project
         <Labeled label="Description"><textarea maxLength={10000} className={cn(areaClass, 'min-h-20')} value={f.description} onChange={(e) => set({ description: e.target.value })} /></Labeled>
         <Labeled label="Project owner">
           <select className={fieldClass} value={owner} onChange={(e) => set({ owner_id: e.target.value, moderator_ids: f.moderator_ids.filter((u) => u !== e.target.value), member_ids: f.member_ids.filter((u) => u !== e.target.value) })}>
-            {people.filter((p) => p.id === wasOwner || activePeople([p]).length).map((p) => <option key={p.id} value={p.id}>{p.name}{p.id === me ? ' (you)' : ''}</option>)}
+            {people.filter((p) => p.id === wasOwner || (p.role !== 'guest' && activePeople([p]).length)).map((p) => <option key={p.id} value={p.id}>{p.name}{p.id === me ? ' (you)' : ''}</option>)}
           </select>
         </Labeled>
         {owner !== wasOwner && <p role="status" className="text-sm text-ink-500">{project ? 'The new owner gets full access. The owner now becomes a moderator.' : 'They run the project and can edit it. You stay in it as a member.'}</p>}

@@ -14,7 +14,7 @@ export function useTaskBasics() {
       .catch(() => {});
   }, []);
   useEffect(() => {
-    api<{ people: Person[]; me: string }>('/people')
+    api<{ people: Person[]; me: string }>('/people?guests=1')
       .then((d) => {
         setPeople(d.people);
         setMe(d.me);

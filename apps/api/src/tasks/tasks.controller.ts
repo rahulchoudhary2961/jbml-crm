@@ -33,8 +33,10 @@ export class PeopleController {
 
   @Get()
   @GuestAllowed()
-  async list(@NestRequest() req: any) {
-    return { people: await this.people.list(req.tenantId, req.userId), me: req.userId };
+  async list(@NestRequest() req: any, @Query('guests') guests?: string) {
+    const people = await this.people.list(req.tenantId, req.userId);
+    // Guests of projects only where they are asked for: nothing outside tasks and projects can be given to one.
+    return { people: guests === '1' || people.find((p) => p.id === req.userId)?.role === 'guest' ? people : people.filter((p) => p.role !== 'guest'), me: req.userId };
   }
 }
 

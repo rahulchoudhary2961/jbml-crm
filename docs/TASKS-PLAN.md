@@ -42,7 +42,7 @@ Written 26 Dec 2026. This plan compares the Tasks and Projects sections of Bitri
 
 **1 Jan 2027:** compared again with 17 Bitrix24 pages and every difference built that does not need an outside service, in migrations 231 to 239: access permissions, short form and deadline presets, several assignees, roles and filters, deadline and planner boards, task chats, template access, new projects with chats, feed, calendar and files, automation on three boards, and guests. See [TASKS-GAPS.md](TASKS-GAPS.md).
 
-All six phases are built (29 Dec 2026): TSK-01 to TSK-05, TSK-07 to TSK-21 and ADM-07 in its small form. Checked with API tests, a browser run of the main flows at desktop width, every screen opened at 1280 px and 390 px, and 10,000 tasks in one company (every list and report under 1.6 s).
+All six phases are built (29 Dec 2026): TSK-01 to TSK-05, TSK-07 to TSK-21 and ADM-07 in its small form. Checked with API tests, a browser run of the main flows at desktop width, every screen opened at 1280 px and 390 px, and 10,000 tasks in one company (every list and report under 1.7 s, measured again on 1 Jan 2027).
 
 Known gaps:
 
@@ -62,5 +62,6 @@ Known gaps:
 | Company-wide feed, Drive with folders and online documents, open slots, polls | COL-01, COL-06 and COL-08 are after launch. A project has its own feed, files and calendar |
 | BI Builder datasets and SQL | CRM-18 (report builder) is not planned; the reports and the export cover the same facts |
 | Mobile app | MOB-01 to MOB-05 are after launch; every screen works at phone width |
-| Planning poker, stand-up, Scrum epics | Not in the pages given and not in the PRD |
+| Planning poker, stand-up, Scrum epics, a chosen width for the chat | Not in the pages given and not in the PRD |
+| Request access to a task from a link | Not in the pages given. Someone without access is told so; any participant or the creator can add them |
 | Limits by plan | Plans do not limit tasks yet |

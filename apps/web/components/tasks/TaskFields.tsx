@@ -79,7 +79,10 @@ export function TaskFields({
   // Guests can only be chosen for a task of their project, and a guest's own tasks are always in one.
   const people = peopleIn(everyone, d.project_id);
   const guest = useGuest();
-  const active = activePeople(people);
+  const chosen = activePeople(people);
+  // A guest in several projects has nobody to choose from until the project is chosen, but can always be the one who does it.
+  const self = personById(everyone, me);
+  const active = self && !chosen.some((p) => p.id === me) ? [self, ...chosen] : chosen;
   const flow = flows?.find((f) => f.id === d.flow_id);
   const control = [d.needs_approval && 'approval', d.require_result && 'summary', !d.allow_deadline_change && 'fixed deadline', d.skip_weekends && 'skips days off', d.auto_complete && 'closes with subtasks'].filter(Boolean).join(', ');
   const planning = [d.track_time && 'time tracking', (d.estimate_hours || d.estimate_minutes) && 'planned time', (d.plan_start || d.plan_end) && 'dates', d.is_milestone && 'milestone', d.story_points && `${d.story_points} points`].filter(Boolean).join(', ');

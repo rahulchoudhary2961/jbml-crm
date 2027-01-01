@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import { createHash, randomBytes } from 'crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PeopleController } from '../src/tasks/tasks.controller.js';
 import { taskKit, type TaskKit } from './task-kit.js';
 
 /** Tables a guest may read or write something in. Each keeps to the guest's own projects by its policies; a new table is closed (see migration 239). */
@@ -326,6 +327,12 @@ describe('inviting and leaving', () => {
     expect(seats.used).toBe(5);
     expect((await k.db.query(`SELECT 1 FROM tenant_members() WHERE id = $1`, [guest.id], owner())).rows).toEqual([]);
     expect((await k.people.list(k.tenant, k.id.boss)).find((p) => p.id === guest.id)).toMatchObject({ role: 'guest', project_ids: [open] });
+    // The CRM and the settings ask without guests; the task screens ask with them; a guest always gets their own list.
+    const people = new PeopleController(k.people);
+    const seen = async (userId: string, guests?: string) => (await people.list({ tenantId: k.tenant, userId }, guests)).people.map((p) => p.id);
+    expect(await seen(k.id.boss)).not.toContain(guest.id);
+    expect(await seen(k.id.boss, '1')).toContain(guest.id);
+    expect(await seen(guest.id)).toContain(guest.id);
     await expect(k.messenger.openDirect(owner(), guest.id)).rejects.toThrow('active member');
     await expect(k.projects.addMember(owner(), hidden, { user_id: guest.id })).rejects.toThrow('active member');
     // Naming a whole project brings its employees, not its guests.
