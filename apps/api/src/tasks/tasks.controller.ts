@@ -302,9 +302,25 @@ export class TaskTemplatesController {
   create(@NestRequest() req: any, @Body() body: any) {
     return this.templates.create(ctx(req), body);
   }
+  @Get('choices')
+  choices(@NestRequest() req: any) {
+    return this.templates.choices(ctx(req));
+  }
   @Get(':id')
   get(@NestRequest() req: any, @Param('id') id: string) {
     return this.templates.get(ctx(req), id);
+  }
+  @Post(':id/files')
+  async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string }) {
+    return this.templates.addFile(ctx(req), id, q, await readBody(req, MAX_FILE_BYTES));
+  }
+  @Get(':id/files/:fileId')
+  async file(@NestRequest() req: any, @Param('id') id: string, @Param('fileId') fileId: string, @Res({ passthrough: true }) res: Response) {
+    return sendFile(res, await this.templates.readFile(ctx(req), id, fileId));
+  }
+  @Delete(':id/files/:fileId')
+  removeFile(@NestRequest() req: any, @Param('id') id: string, @Param('fileId') fileId: string) {
+    return this.templates.removeFile(ctx(req), id, fileId);
   }
   @Put(':id')
   update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {

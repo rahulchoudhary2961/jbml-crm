@@ -3,7 +3,7 @@ import { NotificationsService } from '../collab/notifications.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { ReportMailer } from '../reports/mailer.js';
 import { webAddress } from '../documents/public-link.js';
-import { runDue } from './recurrence-runs.js';
+import { runDue, welcome } from './recurrence-runs.js';
 import { openTask, UUID, type Ctx } from './task-access.js';
 import { cleanInt, cleanMoment } from './task-fields.js';
 import { TasksService } from './tasks.service.js';
@@ -50,6 +50,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
     const at = now.toISOString();
     const templates = (await this.db.query(`SELECT id FROM task_templates WHERE next_run_at <= $1 AND NOT paused ORDER BY next_run_at LIMIT 200`, [at], sys)).rows;
     for (const t of templates) await this.db.transaction((client) => runDue(this.tasks, client, tenantId, t.id, now), sys);
+    await this.db.transaction((client) => welcome(this.tasks, client, tenantId), sys);
     await this.remind(tenantId, at, sys);
     await this.overdue(tenantId, now, sys);
   }

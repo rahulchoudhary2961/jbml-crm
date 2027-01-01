@@ -131,7 +131,11 @@ export const taskBody = (d: TaskDraft): Record<string, unknown> => ({
 export const templateBody = (d: TaskDraft): Record<string, unknown> => {
   const data = shared(d);
   delete data.flow_id;
-  return { ...data, deadline_days: whole(d.deadline_days), subtasks: d.subtasks.filter((s) => s.title.trim()).map((s) => ({ title: s.title.trim(), responsible_id: s.responsible_id || undefined })) };
+  const who = [d.responsible_id, ...d.more_ids].filter(Boolean);
+  return {
+    ...data, responsible_id: who.length === 1 ? who[0] : undefined, responsible_ids: who.length > 1 ? who : undefined, created_by: d.created_by || undefined,
+    reminders: d.reminders.filter((r) => r.before_minutes !== null).map(({ recipient, channel, before_minutes }) => ({ recipient, channel, before_minutes })), deadline_days: whole(d.deadline_days), subtasks: d.subtasks.filter((s) => s.title.trim()).map((s) => ({ title: s.title.trim(), responsible_id: s.responsible_id || undefined })),
+  };
 };
 
 const str = (v: unknown) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v as number));
@@ -141,8 +145,10 @@ const drafts = (lists: KeptList[]): DraftList[] => lists.map((l) => ({ key: next
 /** The draft a template opens with. */
 export function draftOfTemplate(title: string, data: Record<string, unknown>): TaskDraft {
   const mins = Number(data.time_estimate_minutes) || 0;
+  const [first, ...more] = (data.responsible_ids as string[] | undefined) ?? [str(data.responsible_id)];
   return emptyDraft({
-    title, description: str(data.description), responsible_id: str(data.responsible_id), helper_ids: (data.helper_ids as string[]) ?? [], watcher_ids: (data.watcher_ids as string[]) ?? [],
+    title, description: str(data.description), responsible_id: first, more_ids: more, created_by: str(data.created_by),
+    reminders: ((data.reminders as Omit<DraftReminder, 'key' | 'remind_at'>[]) ?? []).map((r) => ({ key: nextKey(), recipient: r.recipient, channel: r.channel, before_minutes: r.before_minutes, remind_at: '' })), helper_ids: (data.helper_ids as string[]) ?? [], watcher_ids: (data.watcher_ids as string[]) ?? [],
     deadline_days: str(data.deadline_days), priority: (data.priority as TaskPriority) ?? 'normal', project_id: str(data.project_id), tags: ((data.tags as string[]) ?? []).join(', '),
     lists: drafts((data.checklists as KeptList[]) ?? []),
     subtasks: ((data.subtasks as { title: string; responsible_id?: string }[]) ?? []).map((s) => ({ key: nextKey(), title: s.title, responsible_id: s.responsible_id ?? '' })),
@@ -158,7 +164,7 @@ export function draftOfTask(t: TaskDetail): TaskDraft {
   const nest = (items: TaskDetail['checklist'], parent: string | null = null): Kept[] => items.filter((i) => i.parent_item_id === parent).map((i) => ({ text: i.text, is_important: i.is_important, helper_ids: i.helper_ids, watcher_ids: i.watcher_ids, items: nest(items, i.id) }));
   return {
     ...draftOfTemplate(`${t.title} (copy)`, {
-      ...t, checklists: t.checklists.map((l) => ({ name: l.name, numbered: l.numbered, helper_ids: l.helper_ids, watcher_ids: l.watcher_ids, items: nest(l.items) })), subtasks: [],
+      ...t, checklists: t.checklists.map((l) => ({ name: l.name, numbered: l.numbered, helper_ids: l.helper_ids, watcher_ids: l.watcher_ids, items: nest(l.items) })), subtasks: [], created_by: '', reminders: [], responsible_ids: undefined,
     } as unknown as Record<string, unknown>),
     deadline: toIstInput(t.deadline), deadline_max_date: toIstInput(t.deadline_max_date), plan_start: t.plan_start ?? '', plan_end: t.plan_end ?? '',
     related: t.related_type && t.related_id ? { type: t.related_type, id: t.related_id, name: t.related_name ?? '' } : null,

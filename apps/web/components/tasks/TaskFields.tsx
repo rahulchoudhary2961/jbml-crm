@@ -50,7 +50,7 @@ export function Tick({ checked, onChange, children, hint, disabled }: { checked:
 
 /** The fields of a new task (TSK-01) and of a template (TSK-07). A template has days to its deadline and subtasks; a task has dates, files, reminders and flows. */
 export function TaskFields({
-  draft: d, onChange, mode, people, me, projects, flows, subtask, files, onFiles, templateDeadline, presets, short, admin,
+  draft: d, onChange, mode, people, me, projects, flows, subtask, files, onFiles, templateDeadline, presets, short, admin, forNew,
 }: {
   draft: TaskDraft;
   onChange: (d: TaskDraft) => void;
@@ -70,6 +70,8 @@ export function TaskFields({
   short?: boolean;
   /** May set a task for one person on behalf of another. */
   admin?: boolean;
+  /** A template for new employees: each of them is the assignee. */
+  forNew?: boolean;
 }) {
   const set = (p: Partial<TaskDraft>) => onChange({ ...d, ...p });
   const [fileNotes, setFileNotes] = useState<string[]>([]);
@@ -95,9 +97,9 @@ export function TaskFields({
       )}
       {flow && <p className="text-sm text-ink-500">The flow chooses the responsible person{flow.project_name ? ` and puts the task in “${flow.project_name}”` : ''}. Without a deadline of yours it is due in {flow.planned_days} working day{flow.planned_days === 1 ? '' : 's'}.</p>}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        {!flow && (
+        {!flow && !forNew && (
           <Labeled label="Responsible">
-            <select className={fieldClass} disabled={!!d.created_by && d.created_by !== me && !admin} value={d.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
+            <select className={fieldClass} disabled={mode === 'task' && !!d.created_by && d.created_by !== me && !admin} value={d.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
               {mode === 'template' && <option value="">Whoever uses the template</option>}
               {d.responsible_id && !active.some((p) => p.id === d.responsible_id) && <option value={d.responsible_id}>Someone who has left</option>}
               {active.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
@@ -177,15 +179,15 @@ export function TaskFields({
       <CustomFieldInputs entity="task" values={d.custom} onChange={(custom) => set({ custom })} />
 
       {!short && <>
-      {mode === 'task' && !flow && (
+      {!flow && (
         <Part title="Several assignees, another creator" set={[d.more_ids.length && `${d.more_ids.length + 1} assignees`, d.created_by && d.created_by !== me && 'another creator'].filter(Boolean).join(', ')}>
-          {!subtask && <PeoplePicker label="More assignees: each gets a task of their own, linked with the others" people={people} value={d.more_ids} onChange={(more_ids) => set({ more_ids, ...(admin ? {} : { created_by: '' }) })} exclude={[d.responsible_id]} />}
+          {!subtask && !forNew && <PeoplePicker label="More assignees: each gets a task of their own, linked with the others" people={people} value={d.more_ids} onChange={(more_ids) => set({ more_ids, ...(admin ? {} : { created_by: '' }) })} exclude={[d.responsible_id]} />}
           <Labeled label="Creator">
             <select className={fieldClass} value={d.created_by || me} onChange={(e) => set(e.target.value === me || admin ? { created_by: e.target.value === me ? '' : e.target.value } : { created_by: e.target.value, responsible_id: me, more_ids: [] })}>
               {active.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
             </select>
           </Labeled>
-          {!admin && <p className="text-sm text-ink-500">With another creator the task is yours to do: only an admin sets a task for someone on another person’s behalf.</p>}
+          {mode === 'template' ? <p className="text-sm text-ink-500">The creator counts for tasks that make themselves. Whoever creates a task from the template by hand is its creator.</p> : !admin && <p className="text-sm text-ink-500">With another creator the task is yours to do: only an admin sets a task for someone on another person’s behalf.</p>}
         </Part>
       )}
       <Part title="Participants and observers" set={[d.helper_ids.length && `${d.helper_ids.length} helping`, d.watcher_ids.length && `${d.watcher_ids.length} watching`].filter(Boolean).join(', ')}>
@@ -236,7 +238,7 @@ export function TaskFields({
         </div>
         <Tick checked={d.is_milestone} onChange={(is_milestone) => set({ is_milestone })}>A milestone on the Gantt chart</Tick>
       </Part>
-      {mode === 'task' && <Reminders draft={d} set={set} />}
+      <Reminders draft={d} set={set} template={mode === 'template'} />
       <Part title="Tags and linked record" set={[d.tags && 'tags', d.related && 'linked record'].filter(Boolean).join(', ')}>
         <Labeled label="Tags (comma separated)">
           <input className={fieldClass} value={d.tags} onChange={(e) => set({ tags: e.target.value })} placeholder="Design, Store" />
@@ -271,7 +273,7 @@ function Subtasks({ draft: d, set, people }: { draft: TaskDraft; set: (p: Partia
   );
 }
 
-function Reminders({ draft: d, set }: { draft: TaskDraft; set: (p: Partial<TaskDraft>) => void }) {
+function Reminders({ draft: d, set, template }: { draft: TaskDraft; set: (p: Partial<TaskDraft>) => void; template?: boolean }) {
   const patch = (key: number, p: Partial<TaskDraft['reminders'][number]>) => set({ reminders: d.reminders.map((r) => (r.key === key ? { ...r, ...p } : r)) });
   return (
     <Part title="Reminders" set={d.reminders.length ? String(d.reminders.length) : ''}>
@@ -282,7 +284,7 @@ function Reminders({ draft: d, set }: { draft: TaskDraft; set: (p: Partial<TaskD
           </select>
           <select aria-label={`When reminder ${i + 1} comes`} className={cn(fieldBase, 'px-2')} value={r.before_minutes ?? 'at'} onChange={(e) => patch(r.key, { before_minutes: e.target.value === 'at' ? null : Number(e.target.value) })}>
             {BEFORE.map(([m, t]) => <option key={m} value={m}>{t} the deadline</option>)}
-            <option value="at">At a date and time</option>
+            {!template && <option value="at">At a date and time</option>}
           </select>
           {r.before_minutes === null && <input type="datetime-local" required aria-label={`Date and time of reminder ${i + 1} (IST)`} className={fieldBase} value={r.remind_at} onChange={(e) => patch(r.key, { remind_at: e.target.value })} />}
           <select aria-label={`How reminder ${i + 1} comes`} className={cn(fieldBase, 'px-2')} value={r.channel} onChange={(e) => patch(r.key, { channel: e.target.value as 'app' | 'email' })}>

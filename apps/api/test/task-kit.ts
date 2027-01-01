@@ -45,7 +45,7 @@ export async function taskKit(tag: string) {
     admin, db, tenant, other, id, tasks,
     projects: new ProjectsService(db, people, tasks, notifications),
     work: new TaskWorkService(db, new PostgresFileStorage(db), tasks),
-    templates: new TaskTemplatesService(db, tasks),
+    templates: new TaskTemplatesService(db, tasks, new PostgresFileStorage(db)),
     timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db)),
     chat: new TaskChatService(db),
     planner: new PlannerService(db),

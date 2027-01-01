@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RowMenu } from '@/components/crm/RowMenu';
 import { ApprovalsWaiting } from '@/components/crm/ApprovalsWaiting';
 import { ExportMenu } from '@/components/crm/ExportMenu';
 import { SavedViewsBar, shownColumns, type SavedView } from '@/components/crm/SavedViews';
@@ -14,6 +15,7 @@ import { TaskColumns, type BoardBy } from '@/components/tasks/TaskColumns';
 import { panelCount, TaskFilterPanel, type TaskQuery } from '@/components/tasks/TaskFilterPanel';
 import { TaskImport } from '@/components/tasks/TaskImport';
 import { TASK_COLUMNS, TaskTable, USUAL_COLUMNS, type RowActions } from '@/components/tasks/TaskTable';
+import { TemplatePicker } from '@/components/tasks/TemplatePicker';
 import { useTaskBasics } from '@/components/tasks/use-task-basics';
 import { Button, confirmAction, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
@@ -63,6 +65,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
   const [notice, setNotice] = useState<{ text: string; bad?: boolean; href?: string } | null>(null);
   const [form, setForm] = useState<TaskDefaults | null>(null);
   const [importing, setImporting] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [panel, setPanel] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [week, setWeek] = useState<number | null>(null);
@@ -259,7 +262,12 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
           {hasRight(access, 'tasks_export') && <ExportMenu onExport={exportFile} disabled={!counts?.total} />}
           {!projectId && <Link href="/tasks/templates" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Templates</Link>}
           {!projectId && hasRight(access, 'task_access') && access && <Link href="/tasks/access" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Access permissions</Link>}
-          {canCreate && !projectId && <Button variant="primary" onClick={() => setForm({})}>New task</Button>}
+          {canCreate && !projectId && (
+            <span className="flex items-center gap-1">
+              <Button variant="primary" onClick={() => setForm({})}>New task</Button>
+              <RowMenu arrow name="creating a task" actions={[{ label: 'New task', onSelect: () => setForm({}) }, { label: 'Task using template', onSelect: () => setPicking(true) }]} />
+            </span>
+          )}
         </div>
       </div>
 
@@ -330,6 +338,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
       </div>
 
       <NewTaskDialog open={!!form} onClose={() => setForm(null)} onCreated={reload} people={people} me={me} projects={projects} defaults={form ?? undefined} />
+      {picking && <TemplatePicker onClose={() => setPicking(false)} onPick={(template_id) => { setPicking(false); setForm({ template_id, ...(projectId ? { project_id: projectId } : {}) }); }} />}
       {importing && <TaskImport fields={fields ?? []} onClose={() => setImporting(false)} onAdded={reload} />}
     </div>
   );

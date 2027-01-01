@@ -84,7 +84,7 @@ export class TaskChatService {
     return this.db.transaction(async (client) => {
       const m = await this.message(client, taskId, id);
       if (m.author_id !== ctx.userId) throw new ForbiddenException('You can only delete your own messages');
-      // Its files go with it. The bytes stay where they are, as with a file removed by hand.
+      // Its files go with it.
       await client.query(`DELETE FROM task_files WHERE comment_id = $1`, [id]);
       await client.query(`UPDATE task_comments SET deleted_at = now(), pinned_at = NULL, pinned_by = NULL WHERE id = $1`, [id]);
       return { deleted: true };

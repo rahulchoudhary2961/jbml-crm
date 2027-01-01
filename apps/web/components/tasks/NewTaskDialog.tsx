@@ -2,12 +2,14 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { Button, fieldClass, Labeled, Modal } from '@/components/ui';
+import { X } from 'lucide-react';
+import { Button, confirmAction, fieldClass, Labeled, Modal } from '@/components/ui';
 import { draftOfTemplate, emptyDraft, finishTask, taskBody, type TaskDraft } from '@/lib/task-form';
-import { api, toIstInput, type Flow, type Person, type Project, type TaskDetail, type TaskTemplate } from '@/lib/tasks';
+import { api, toIstInput, type Flow, type Person, type Project, type Repeat, type TaskDetail, type TaskTemplate, type TemplateFile } from '@/lib/tasks';
 import { useAccess } from '@/lib/access';
 import { useOnce } from '@/lib/use-once';
-import { TaskFields } from './TaskFields';
+import { newRepeat, RepeatFields } from './RepeatFields';
+import { TaskFields, Tick } from './TaskFields';
 
 export interface TaskDefaults {
   project_id?: string;
@@ -22,6 +24,8 @@ export interface TaskDefaults {
   related_id?: string;
   related_name?: string;
   flow_id?: string;
+  /** Opens filled in from this template. */
+  template_id?: string;
   /** Everything at once, for a copy of a task. */
   draft?: TaskDraft;
 }
@@ -52,10 +56,15 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
   const [flows, setFlows] = useState<Flow[]>([]);
   const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [template, setTemplate] = useState<TaskTemplate | null>(null);
+  const [kept, setKept] = useState<TemplateFile[]>([]);
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [repeat, setRepeat] = useState<Repeat | null>(null);
+  const [mayRepeat, setMayRepeat] = useState(false);
+  const [workday, setWorkday] = useState<string>();
   const [usual, setUsual] = useState('');
   const [presets, setPresets] = useState<Record<string, string> | undefined>();
   // A copy or a flow's task opens in full, so nothing it holds is hidden.
-  const [short, setShort] = useState(!defaults?.draft && !defaults?.flow_id && !defaults?.related_id);
+  const [short, setShort] = useState(!defaults?.draft && !defaults?.flow_id && !defaults?.related_id && !defaults?.template_id);
   const access = useAccess();
   const [error, setError] = useState('');
   const [left, setLeft] = useState<{ task: TaskDetail; problems: string[] } | null>(null);
@@ -63,9 +72,10 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
 
   useEffect(() => {
     // Each is an extra: the form works without it.
-    api<{ deadline: string | null; presets: Record<string, string> }>('/tasks/defaults').then((d) => {
+    api<{ deadline: string | null; presets: Record<string, string>; workday_start: string }>('/tasks/defaults').then((d) => {
+      setWorkday(d.workday_start);
       setPresets(Object.fromEntries(Object.entries(d.presets).map(([k, v]) => [k, toIstInput(v)])));
-      if (!defaults?.draft && !defaults?.deadline) {
+      if (!defaults?.draft && !defaults?.deadline && !defaults?.template_id) {
         const v = toIstInput(d.deadline);
         setUsual(v);
         setDraft((cur) => (cur.deadline || cur.flow_id ? cur : { ...cur, deadline: v }));
@@ -73,18 +83,30 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
     }).catch(() => {});
     if (sub) return;
     api<{ flows: Flow[] }>('/task-flows').then((d) => setFlows(d.flows.filter((f) => f.active))).catch(() => {});
-    if (!defaults?.draft) api<{ templates: TaskTemplate[] }>('/task-templates').then((d) => setTemplates(d.templates)).catch(() => {});
+    api<{ templates: TaskTemplate[]; can_create: boolean }>('/task-templates').then((d) => {
+      setMayRepeat(d.can_create);
+      if (defaults?.draft) return;
+      setTemplates(d.templates);
+      const t = d.templates.find((x) => x.id === defaults?.template_id);
+      if (t) pick(t.id, d.templates);
+      else if (defaults?.template_id) setError('That template is not there any more, or not open to you.');
+    }).catch((e) => { if (defaults?.template_id) setError(e instanceof Error ? e.message : 'The template could not be loaded'); });
+    // `pick` only sets state from its arguments.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaults, sub]);
 
-  const pick = (id: string) => {
-    const t = templates.find((x) => x.id === id) ?? null;
+  function pick(id: string, from = templates) {
+    const t = from.find((x) => x.id === id) ?? null;
     setTemplate(t);
+    setKept([]);
+    setSkipped([]);
+    if (t?.file_count) api<{ files: TemplateFile[] }>(`/task-templates/${t.id}`).then((x) => setKept(x.files)).catch(() => setError('The files of the template could not be listed. They still come with the task.'));
     if (!t) return setDraft({ ...start, deadline: start.deadline || usual });
     setShort(false);
     const d = draftOfTemplate(t.title, t.data);
     // What the place this form was opened from says stays: its project and its record.
-    setDraft({ ...d, responsible_id: d.responsible_id || start.responsible_id, project_id: start.project_id || d.project_id, related: start.related ?? d.related });
-  };
+    setDraft({ ...d, created_by: '', responsible_id: d.responsible_id || start.responsible_id, project_id: start.project_id || d.project_id, related: start.related ?? d.related });
+  }
   const change = (d: TaskDraft) => {
     // The usual deadline makes way for the flow's own, and comes back without the flow.
     if (d.flow_id !== draft.flow_id) d = { ...d, deadline: d.flow_id ? (d.deadline === usual ? '' : d.deadline) : d.deadline || usual };
@@ -103,9 +125,15 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
     // An empty deadline leaves the template's own days to count.
     if (template && !draft.deadline && template.data.deadline_days !== undefined) delete body.deadline;
     if (draft.flow_id && !draft.deadline) delete body.deadline;
+    if (template) {
+      Object.assign(body, { reminders: [], skip_files: skipped });
+      const n = templates.filter((t) => t.parent_id === template.id).length;
+      if (n) body.with_subtasks = await confirmAction(`Create the subtasks too? This template has ${n} subtask template${n === 1 ? '' : 's'}.`, { confirmLabel: 'Create with subtasks', cancelLabel: 'Only this task' });
+    }
     try {
       const task = await api<TaskDetail>(template ? `/task-templates/${template.id}/tasks` : '/tasks', { method: 'POST', body });
       const problems = await finishTask(task, files, draft.reminders, draft.lists);
+      if (repeat) await api('/task-templates', { method: 'POST', body: { from_task_id: task.id, repeat } }).catch((e) => problems.push(`Recurring task: ${e instanceof Error ? e.message : 'it could not be set up'}`));
       onCreated(task);
       if (problems.length) setLeft({ task, problems });
       else onClose();
@@ -146,6 +174,18 @@ function Dialog({ onClose, onCreated, people, me, projects, defaults }: Omit<Pro
           presets={presets} short={short} admin={!!access && access.role !== 'member'}
           templateDeadline={days !== undefined ? `Left empty, it is ${days} working day${days === 1 ? '' : 's'} from now, as in the template.` : undefined}
         />
+        {kept.filter((f) => !skipped.includes(f.id)).map((f) => (
+          <span key={f.id} className="flex items-center gap-2 text-base">
+            <span className="min-w-0 truncate">{f.name}</span><span className="text-sm text-ink-500">from the template</span>
+            <button type="button" aria-label={`Leave out ${f.name}`} className="inline-flex h-7 w-7 items-center justify-center rounded text-ink-500 hover:bg-surface-muted" onClick={() => setSkipped([...skipped, f.id])}><X size={14} aria-hidden /></button>
+          </span>
+        ))}
+        {!short && !sub && mayRepeat && !draft.flow_id && (
+          <>
+            <Tick checked={!!repeat} onChange={(on) => setRepeat(on ? newRepeat(workday) : null)} hint="This task is the first of the series. The next ones come by themselves from a template.">Recurring task</Tick>
+            {repeat && <RepeatFields value={repeat} onChange={setRepeat} />}
+          </>
+        )}
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
         <div className="sticky -bottom-4 -mb-4 flex justify-end gap-2 border-t border-line bg-surface py-3">
           {short && <Button variant="ghost" className="mr-auto" onClick={() => setShort(false)}>Detailed form</Button>}

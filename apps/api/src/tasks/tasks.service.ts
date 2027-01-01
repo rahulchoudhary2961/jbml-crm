@@ -104,6 +104,13 @@ export class TasksService {
   }
 
   /** Checks that a linked CRM record exists in this company (RLS hides other companies' rows). */
+  /** What a task that makes itself may do is asked when it is set up: nobody is there to be asked later. */
+  async assertPlan(client: PoolClient, projectId: string | null, people: string[]) {
+    await this.people.assertMembers(client, people);
+    if (projectId) await this.assertProject(client, projectId);
+    await this.people.assertMayAssign(client, projectId, people);
+  }
+
   private async assertRelated(client: PoolClient, type: unknown, id: unknown) {
     if (type == null && id == null) return;
     const t = oneOf(type, Object.keys(RELATED_TABLES) as (keyof typeof RELATED_TABLES)[], 'related_type');
@@ -296,7 +303,7 @@ export class TasksService {
       `SELECT ${CARD_COLUMNS('$2::uuid')}, t.description, pt.title AS parent_title, pt.number AS parent_number, t.source_message_id,
               (SELECT m.chat_id FROM messages m WHERE m.id = t.source_message_id) AS source_chat_id, st.name AS stage_name,
               t.allow_deadline_change, t.deadline_reason_required, t.deadline_max_changes, t.deadline_max_date, t.deadline_changes, t.skip_weekends, t.require_result, t.auto_complete,
-              t.started_at, t.completed_by, t.template_id, tt.title AS template_title, tt.repeat AS template_repeat, fl.name AS flow_name, fl.distribution AS flow_distribution, sp.name AS sprint_name
+              t.started_at, t.completed_by, t.template_id, tt.title AS template_title, tt.repeat AS template_repeat, tt.paused AS template_paused, tt.next_run_at AS template_next_at, COALESCE(task_template_level(tt.id, tt.created_by) = 'full', false) AS template_can_edit, fl.name AS flow_name, fl.distribution AS flow_distribution, sp.name AS sprint_name
        ${CARD_FROM}
        LEFT JOIN tasks pt ON pt.id = t.parent_task_id LEFT JOIN project_stages st ON st.id = t.stage_id
        LEFT JOIN task_templates tt ON tt.id = t.template_id LEFT JOIN task_flows fl ON fl.id = t.flow_id LEFT JOIN sprints sp ON sp.id = t.sprint_id

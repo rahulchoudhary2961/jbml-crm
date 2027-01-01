@@ -28,7 +28,7 @@ const dow = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() || 7;
 const monthEnd = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-export function cleanRepeat(raw: unknown, today: string): Repeat | null {
+export function cleanRepeat(raw: unknown, today: string, usual = '10:00'): Repeat | null {
   if (raw === null || raw === undefined) return null;
   const r = raw as Record<string, any>;
   const bad = (m: string): never => { throw new BadRequestException(m); };
@@ -37,7 +37,7 @@ export function cleanRepeat(raw: unknown, today: string): Repeat | null {
   if (!['daily', 'weekly', 'monthly', 'yearly', 'on_close'].includes(r.kind)) bad('Choose how often the task repeats');
   const out: Repeat = {
     kind: r.kind, every: int(r.every ?? 1, 'Repeat every', 1, 366), weekdays: [], day: null, nth: null, weekday: null, month: null,
-    time: typeof r.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time) ? r.time : r.time === undefined ? '10:00' : bad('The time looks like 10:00'),
+    time: typeof r.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time) ? r.time : r.time === undefined ? usual : bad('The time looks like 10:00'),
     start: r.start ? date(r.start, 'The first day') : today,
     end_kind: ['after', 'on'].includes(r.end_kind) ? r.end_kind : 'never', end_date: null, max_runs: null,
     days_off: ['skip', 'next'].includes(r.days_off) ? r.days_off : 'run',

@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { companyTime } from '../automation/company-time.js';
 import { cleanFileName } from '../activities/activity-files.service.js';
 import { showDeleted } from '../common/recycle.js';
 import { withCompanyWide } from '../common/access.js';
@@ -13,7 +14,7 @@ import { TasksService } from './tasks.service.js';
 export const MAX_TASK_FILES = 100;
 export const MAX_BULK = 200;
 export const BULK_ACTIONS = ['complete', 'start', 'deadline', 'move_deadline', 'no_approval', 'responsible', 'creator', 'add_helper', 'add_watcher', 'mute', 'unmute', 'favourite', 'unfavourite', 'project', 'add_tags', 'delete'] as const;
-const cleanType = (v: unknown) => (typeof v === 'string' && v.length <= 100 && /^[a-z0-9][\w.+-]*\/[a-z0-9][\w.+-]*$/i.test(v) ? v.toLowerCase() : 'application/octet-stream');
+export const cleanType = (v: unknown) => (typeof v === 'string' && v.length <= 100 && /^[a-z0-9][\w.+-]*\/[a-z0-9][\w.+-]*$/i.test(v) ? v.toLowerCase() : 'application/octet-stream');
 
 /** The work around a task: time (TSK-11), summaries (TSK-13), files (TSK-01), each person's own marks and group actions (TSK-16). */
 @Injectable()
@@ -299,7 +300,7 @@ export class TaskWorkService {
     return this.db.transaction(async (client) => {
       const s = (await client.query(`SELECT default_deadline_days AS d FROM task_settings`)).rows[0];
       const days = s ? (s.d as number | null) : 5;
-      return { deadline: days ? await inWorkingDays(client, days) : null, days, presets: await deadlinePresets(client) };
+      return { deadline: days ? await inWorkingDays(client, days) : null, days, presets: await deadlinePresets(client), workday_start: (await companyTime(client)).schedule.start };
     }, ctx);
   }
 }

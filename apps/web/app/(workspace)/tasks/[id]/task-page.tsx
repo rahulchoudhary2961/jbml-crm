@@ -14,6 +14,7 @@ import { CardHead, ChecklistCards, FilesCard, LinksCard, panelClass, RemindersCa
 import { areaClass, Tick } from '@/components/tasks/TaskFields';
 import { TaskChat } from '@/components/tasks/TaskChat';
 import { TaskPicker } from '@/components/tasks/TaskPicker';
+import { TemplatePicker } from '@/components/tasks/TemplatePicker';
 import { Clock } from '@/components/tasks/TimerPill';
 import { useTaskBasics } from '@/components/tasks/use-task-basics';
 import { Button, confirmAction, fieldClass, Labeled, Modal, StatusChip } from '@/components/ui';
@@ -28,7 +29,7 @@ import {
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../task-ui';
 
-type Dialog = 'deadline' | 'complete' | 'back' | 'people' | 'settings' | 'repeat' | 'parent' | null;
+type Dialog = 'deadline' | 'complete' | 'back' | 'people' | 'settings' | 'repeat' | 'parent' | 'template' | null;
 
 /** `embedded`: beside its chat in a list of chats, without a chat of its own; `version` changes when the chat changed the task. */
 interface Embedded { embedded?: boolean; version?: number; onChanged?: () => void; onGone?: () => void }
@@ -150,6 +151,16 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
     await api('/task-templates', { method: 'POST', body: { from_task_id: id } });
   }).then((ok) => ok && setNotice({ text: 'Saved as a template. Find it under Templates in My tasks.' }));
 
+  const series = (path: string, method: string, body: Record<string, unknown>) => run(async () => { await api(path, { method, body }); return api(`/tasks/${id}`); });
+  const recurrence = task.template_repeat && (
+    <span className="flex flex-wrap items-center gap-x-3">
+      <RepeatIcon size={12} aria-hidden />
+      {task.template_can_edit ? <button type="button" className="text-left text-primary hover:underline" title="Change when it repeats" onClick={() => setDialog('repeat')}>{describeRepeat(task.template_repeat)}</button> : describeRepeat(task.template_repeat)}
+      <span className="text-sm text-ink-500">{task.template_paused ? 'Paused' : task.template_next_at ? `Next ${formatDateTime(task.template_next_at)}` : ''}</span>
+      {task.template_can_edit && <button type="button" disabled={busy} className="text-sm text-primary hover:underline" onClick={() => void series(`/task-templates/${task.template_id}`, 'PUT', { paused: !task.template_paused })}>{task.template_paused ? 'Resume recurrence' : 'Pause recurrence'}</button>}
+      <Link href={`/tasks/templates?tab=recurring&open=${task.template_id}`} className="text-sm text-primary hover:underline">Open template</Link>
+    </span>
+  );
   const record = relatedHref(task);
   const filled = (fields ?? []).filter((f) => formatCustomValue(f, task.custom?.[f.code], { people, names }));
   const rules = [task.needs_approval && `Needs review by ${name(task.created_by)}`, task.require_result && 'Needs a summary', task.auto_complete && 'Completes with its subtasks', task.skip_weekends && 'Skips days off', !task.allow_deadline_change && 'The deadline is fixed'].filter(Boolean) as string[];
@@ -197,7 +208,8 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
               { label: following ? 'Stop following' : 'Follow this task', onSelect: () => void run(() => api(`/tasks/${id}/participants`, { method: 'PUT', body: { watcher_ids: following ? task.watcher_ids.filter((u) => u !== me) : [...task.watcher_ids, me] } })) },
               { label: 'Copy the task', onSelect: () => setForm({ draft: draftOfTask(task) }) },
               { label: 'Save as a template', onSelect: () => void template() },
-              ...(!task.template_id && r.edit ? [{ label: 'Repeat this task', onSelect: () => setDialog('repeat') }] : []),
+              { label: 'Create using template', onSelect: () => setDialog('template') },
+              ...(!task.template_id && r.edit ? [{ label: 'Recurring task', onSelect: () => setDialog('repeat') }] : []),
               ...(r.edit ? [{ label: task.parent_task_id ? 'Change the parent task' : 'Put under another task', onSelect: () => setDialog('parent') }] : []),
               ...(r.delete ? [{ label: 'Delete', danger: true, onSelect: () => void remove() }] : []),
             ]}
@@ -309,10 +321,13 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
               </Row>
               {task.same_tasks.length > 0 && <Row label="Given to others too">{task.same_tasks.map((x) => <Link key={x.id} href={`/tasks/${x.id}`} className="block text-primary hover:underline">{name(x.responsible_id)} · {STATUS_LABEL[x.status]}</Link>)}</Row>}
               {rules.length > 0 && <Row label="Rules">{rules.map((x) => <span key={x} className="block">{x}</span>)}</Row>}
-              {task.template_repeat && <Row label="Repeats"><RepeatIcon size={12} aria-hidden className="mr-1 inline" />{describeRepeat(task.template_repeat)} <Link href="/tasks/templates?tab=recurring" className="text-primary hover:underline">Open</Link></Row>}
+              {task.template_repeat && <Row label="Repeats">{recurrence}</Row>}
               {task.muted && <Row label="Muted"><BellOff size={12} aria-hidden className="mr-1 inline" />You get no notifications</Row>}
             </dl>
-            {r.edit && <Button size="sm" className="mt-3" onClick={() => setDialog('settings')}>Control, planning and time</Button>}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {r.edit && <Button size="sm" onClick={() => setDialog('settings')}>Control, planning and time</Button>}
+              {r.edit && !task.template_id && <Button size="sm" onClick={() => setDialog('repeat')}>Recurring task</Button>}
+            </div>
           </section>
 
           <ChecklistCards {...cards} />
@@ -376,7 +391,13 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
       )}
       {dialog === 'people' && <PeopleDialog task={task} people={people} onClose={() => setDialog(null)} onSave={(body) => run(() => api(`/tasks/${id}/participants`, { method: 'PUT', body }))} />}
       {dialog === 'settings' && <SettingsDialog task={task} onClose={() => setDialog(null)} onSave={update} notice={notice} />}
-      {dialog === 'repeat' && <RepeatDialog onClose={() => setDialog(null)} onSave={(repeat) => run(async () => { await api('/task-templates', { method: 'POST', body: { from_task_id: id, repeat } }); return api(`/tasks/${id}`); })} notice={notice} />}
+      {dialog === 'repeat' && (
+        <RepeatDialog
+          value={task.template_repeat} onClose={() => setDialog(null)} notice={notice}
+          onSave={(repeat) => series(task.template_id ? `/task-templates/${task.template_id}` : '/task-templates', task.template_id ? 'PUT' : 'POST', task.template_id ? { repeat } : { from_task_id: id, repeat })}
+        />
+      )}
+      {dialog === 'template' && <TemplatePicker onClose={() => setDialog(null)} onPick={(template_id) => { setDialog(null); setForm({ template_id }); }} />}
       {dialog === 'parent' && (
         <Modal title="Parent task" onClose={() => setDialog(null)}>
           <div className="flex min-h-72 flex-col gap-3">
@@ -503,17 +524,21 @@ function SettingsDialog({ task, onClose, onSave, notice }: { task: TaskDetail; o
   );
 }
 
-function RepeatDialog({ onClose, onSave, notice }: { onClose: () => void; onSave: (r: Repeat) => Promise<boolean>; notice: Note }) {
-  const [value, setValue] = useState(newRepeat);
+function RepeatDialog({ value: was, onClose, onSave, notice }: { value: Repeat | null; onClose: () => void; onSave: (r: Repeat) => Promise<boolean>; notice: Note }) {
+  const [value, setValue] = useState(() => was ?? newRepeat());
+  useEffect(() => {
+    // A new series starts with the company's working day.
+    if (!was) api<{ workday_start: string }>('/tasks/defaults').then((d) => setValue((v) => ({ ...v, time: d.workday_start }))).catch(() => {});
+  }, [was]);
   const [failed, setFailed] = useState(false);
   const [busy, once] = useOnce();
   return (
-    <Modal title="Repeat this task" onClose={onClose} wide>
+    <Modal title={was ? 'Change the recurrence' : 'Recurring task'} onClose={onClose} wide>
       <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void once(async () => { const ok = await onSave(value); setFailed(!ok); if (ok) onClose(); }); }}>
         <p className="text-base text-ink-700">New copies keep the title, people, checklists, subtasks and rules. The deadline is as many working days after each copy as it is on this task.</p>
         <RepeatFields value={value} onChange={setValue} />
         <Failed show={failed} notice={notice} />
-        <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={busy}>Start repeating</Button></div>
+        <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" loading={busy}>{was ? 'Save' : 'Start repeating'}</Button></div>
       </form>
     </Modal>
   );

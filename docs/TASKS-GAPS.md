@@ -62,11 +62,11 @@ State: **have** before this work · **gap** to build · **built** in this work.
 | What the documents say | State |
 |---|---|
 | Daily, weekly, monthly, yearly; interval; start; stop by date, count or hand; history; pause | have |
-| Task from a template opens the form first; from the arrow beside Create, the form, an existing task, the list | gap |
-| Access to each template: full or read only, for all, people, departments, projects | gap |
-| Assign to all new users (set only when it is made); files and reminders in a template; search and filter | gap |
-| Subtask templates linked to a main template; made with it after a question, or one by one | gap |
-| Pause, change and open the recurrence from the task; made at the start of the workday by default | gap |
+| Task from a template opens the form first; from the arrow beside Create, the form, an existing task, the list | built |
+| Access to each template: full or read only, for all, people, departments, projects | built |
+| Assign to all new users (set only when it is made); files and reminders in a template; search and filter | built |
+| Subtask templates linked to a main template; made with it after a question, or one by one | built |
+| Pause, change and open the recurrence from the task; made at the start of the workday by default | built |
 
 ## F. Projects (TSK-18): 25991003, 25977611, 24633004, 26002835, 25990819
 

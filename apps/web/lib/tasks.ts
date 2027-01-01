@@ -173,6 +173,9 @@ export interface TaskDetail extends TaskCard {
   template_id: string | null;
   template_title: string | null;
   template_repeat: Repeat | null;
+  template_paused: boolean | null;
+  template_next_at: string | null;
+  template_can_edit: boolean;
   allow_deadline_change: boolean;
   deadline_reason_required: boolean;
   deadline_max_changes: number | null;
@@ -282,8 +285,14 @@ export interface Repeat {
   max_runs: number | null;
   days_off: 'run' | 'skip' | 'next';
 }
+/** Who may use (`read`) or change (`full`) a template. */
+export interface TemplateAccess { type: 'everyone' | 'user' | 'department' | 'project'; id: string | null; name: string | null; level: 'full' | 'read' }
+export interface TemplateFile { id: string; name: string; type: string; size: number }
 export interface TaskTemplate {
   id: string;
+  parent_id: string | null;
+  for_new_users: boolean;
+  file_count: number;
   title: string;
   data: Record<string, unknown>;
   repeat: Repeat | null;

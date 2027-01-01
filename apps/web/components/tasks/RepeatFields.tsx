@@ -4,10 +4,11 @@ import { fieldBase, Labeled } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { describeRepeat, MONTHS, todayIst, WEEKDAYS, type Repeat } from '@/lib/tasks';
 
-export const newRepeat = (): Repeat => {
+/** `time` is when the company's working day starts. */
+export const newRepeat = (time = '10:00'): Repeat => {
   const start = todayIst();
   const weekday = ((new Date(`${start}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
-  return { kind: 'weekly', every: 1, weekdays: [weekday], day: Number(start.slice(8)), nth: null, weekday, month: Number(start.slice(5, 7)), time: '10:00', start, end_kind: 'never', end_date: null, max_runs: null, days_off: 'run' };
+  return { kind: 'weekly', every: 1, weekdays: [weekday], day: Number(start.slice(8)), nth: null, weekday, month: Number(start.slice(5, 7)), time, start, end_kind: 'never', end_date: null, max_runs: null, days_off: 'run' };
 };
 const KIND: Record<Repeat['kind'], string> = { daily: 'Every few days', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly', on_close: 'When the last one is completed' };
 const UNIT: Record<Repeat['kind'], string> = { daily: 'day(s)', weekly: 'week(s)', monthly: 'month(s)', yearly: 'year(s)', on_close: '' };

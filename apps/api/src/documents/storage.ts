@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
 /** The most one stored file may hold. */
@@ -16,6 +17,16 @@ export abstract class FileStorage {
   abstract put(ctx: Ctx, purpose: string, contentType: string, data: Buffer): Promise<{ id: string; key: string }>;
   abstract get(ctx: Ctx, id: string): Promise<StoredFile | null>;
   abstract delete(ctx: Ctx, id: string): Promise<void>;
+}
+
+/** A second copy of a stored file, in the caller's transaction: every file is removed together with the one thing that holds it. */
+export async function copyStoredFile(client: PoolClient, tenantId: string, id: string, purpose: string): Promise<string> {
+  const r = await client.query(
+    `INSERT INTO stored_files (tenant_id, key, content_type, size_bytes, data) SELECT tenant_id, $3, content_type, size_bytes, data FROM stored_files WHERE id = $1 AND tenant_id = $2 RETURNING id`,
+    [id, tenantId, `${tenantId}/${purpose}/${randomUUID()}`]
+  );
+  if (!r.rows.length) throw new BadRequestException('One of the files is not there any more');
+  return r.rows[0].id as string;
 }
 
 @Injectable()
