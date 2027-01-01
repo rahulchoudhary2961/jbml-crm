@@ -110,13 +110,15 @@ export class ChatService {
         `SELECT id, author_id, CASE WHEN deleted_at IS NULL THEN body ELSE '' END AS body, parent_id, mentions, created_at, edited_at, deleted_at IS NOT NULL AS deleted, kind, event, expires_at
            FROM messages WHERE chat_id = $1 AND (id = ANY($2::uuid[]) OR id = ANY($3::uuid[]) OR parent_id = ANY($3::uuid[])) ORDER BY created_at, id`,
         [chatId, shown.map((m) => m.id), [...new Set(shown.map((m) => m.parent_id).filter(Boolean))]])).rows;
-      // Events name a task only to those who may see it.
-      const about = [...new Set(messages.map((m) => m.event?.task_id as string | undefined).filter(Boolean))];
+      // Events name a task or a meeting only to those who may see it.
+      const ids = (k: string) => [...new Set(messages.map((m) => m.event?.[k] as string | undefined).filter(Boolean))];
+      const about = ids('task_id'), meetings = ids('meeting_id');
       return {
         members: (await client.query(`SELECT user_id, last_read_at, muted FROM chat_members WHERE chat_id = $1`, [chatId])).rows,
         messages,
         tasks: (await client.query(`SELECT t.id, t.number, t.title, t.status, t.source_message_id FROM tasks t WHERE t.source_message_id = ANY($1::uuid[])`, [messages.map((m) => m.id)])).rows,
         event_tasks: about.length ? (await client.query(`SELECT id, number, title FROM tasks WHERE id = ANY($1::uuid[])`, [about])).rows : [],
+        event_meetings: meetings.length ? (await client.query(`SELECT id, title, starts_at FROM project_meetings WHERE id = ANY($1::uuid[])`, [meetings])).rows : [],
         before: more ? `${shown.at(-1)!.at}|${shown.at(-1)!.id}` : null,
         project: chat.project_id ? (await client.query(`SELECT id, name, project_can(id, 'invite') AS may_invite, project_can(id, 'settings') AS may_manage FROM projects WHERE id = $1`, [chat.project_id])).rows[0] ?? null : null,
         rights: (await client.query(`SELECT chat_may_write($1) AS may_write, chat_may_expire($1) AS may_expire`, [chatId])).rows[0] as { may_write: boolean; may_expire: boolean },

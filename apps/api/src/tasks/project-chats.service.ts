@@ -26,7 +26,7 @@ export class ProjectChatsService {
       await this.project(client, projectId);
       return {
         chats: (await client.query(
-          `SELECT c.id, c.name, c.project_main, c.created_by, c.last_message_at, c.auto_delete_hours, me.muted, (SELECT count(*)::int FROM chat_members m WHERE m.chat_id = c.id) AS people,
+          `SELECT c.id, c.name, c.project_main, c.created_by, c.last_message_at, c.auto_delete_hours, me.muted, (SELECT json_build_object('id', e.id, 'starts_at', e.starts_at) FROM project_meetings e WHERE e.chat_id = c.id) AS meeting, (SELECT count(*)::int FROM chat_members m WHERE m.chat_id = c.id) AS people,
                   (SELECT json_build_object('body', x.body, 'author_id', x.author_id, 'created_at', x.created_at, 'deleted', x.deleted_at IS NOT NULL, 'event', x.event) FROM messages x WHERE x.chat_id = c.id ORDER BY x.created_at DESC LIMIT 1) AS last_message,
                   (SELECT count(*)::int FROM messages x WHERE x.chat_id = c.id AND x.created_at > me.last_read_at AND x.author_id <> $2 AND x.deleted_at IS NULL) AS unread
              FROM chats c JOIN chat_members me ON me.chat_id = c.id AND me.user_id = $2 WHERE c.project_id = $1 ORDER BY c.project_main DESC, c.last_message_at DESC`, [projectId, ctx.userId])).rows,

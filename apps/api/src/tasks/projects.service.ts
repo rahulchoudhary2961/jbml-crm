@@ -307,17 +307,6 @@ export class ProjectsService {
     return { id: p.chat_id as string };
   }
 
-  /** Files of all the project's tasks that the person can see. */
-  async files(ctx: Ctx, projectId: string) {
-    return this.db.transaction(async (client) => {
-      await requireProject(client, projectId, 'view', 'see the files of this project');
-      const r = await client.query(
-        `SELECT f.id, f.task_id, t.number AS task_number, t.title AS task_title, f.name, f.content_type AS type, f.size_bytes AS size, f.created_by AS added_by, f.created_at AS added_at
-           FROM task_files f JOIN tasks t ON t.id = f.task_id WHERE t.project_id = $1 ORDER BY f.created_at DESC LIMIT 500`, [projectId]);
-      return { files: r.rows };
-    }, ctx);
-  }
-
   // ---- board columns ----------------------------------------------------------------------------------------------------------------
 
   private settings<T>(ctx: Ctx, projectId: string, fn: (client: PoolClient) => Promise<T>) {

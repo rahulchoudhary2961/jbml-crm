@@ -19,7 +19,7 @@ describe('Projects, lists and reports', () => {
     for (const who of ['omar', 'boss'] as const) {
       expect((await k.projects.listProjects(k.as(who), { archived: 'all', search: 'Hidden' }))).toHaveLength(0);
       expect((await k.tasks.listTasks(k.as(who), { view: 'all', filter: 'any', search: 'Hidden' })).counts.total).toBe(0);
-      for (const call of [() => k.projects.getProject(k.as(who), p.id), () => k.projects.join(k.as(who), p.id), () => k.projects.files(k.as(who), p.id), () => k.planning.scrum(k.as(who), p.id), () => k.planning.gantt(k.as(who), { project_id: p.id }), () => k.tasks.getTask(k.as(who), t.id)]) {
+      for (const call of [() => k.projects.getProject(k.as(who), p.id), () => k.projects.join(k.as(who), p.id), () => k.content.files(k.as(who), p.id), () => k.planning.scrum(k.as(who), p.id), () => k.planning.gantt(k.as(who), { project_id: p.id }), () => k.tasks.getTask(k.as(who), t.id)]) {
         await expect(call()).rejects.toMatchObject({ status: 404 });
       }
     }

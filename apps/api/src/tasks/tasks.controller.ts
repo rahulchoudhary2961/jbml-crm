@@ -500,10 +500,6 @@ export class ProjectsController {
   board(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.getBoard(ctx(req), id);
   }
-  @Get(':id/files')
-  files(@NestRequest() req: any, @Param('id') id: string) {
-    return this.projects.files(ctx(req), id);
-  }
   @Post(':id/join')
   join(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.join(ctx(req), id);
