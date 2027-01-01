@@ -129,6 +129,19 @@ describe('task automation', () => {
     expect([doing.id, p.stages[2].id]).toContain((await k.tasks.getTask(k.as('carol'), t.id)).stage_id);
   });
 
+  it('a project’s rules also work from the timer, when nobody is there: a chat, a post, a comment and a task', async () => {
+    const p = await k.projects.createProject(k.as('carol'), { name: 'Later', member_ids: [k.id.dev] });
+    const timing = { kind: 'delay', amount: 1, unit: 'hours' };
+    const add = (type: string, config: any) => k.rules.add(k.as('carol'), { scope: 'project', project_id: p.id, place: p.stages[1].id, type, config, timing, after_previous: false });
+    const ids = [await add('chat', { people: ['responsible'], title: 'Talk {number}' }), await add('post', { message: 'Started: {title}' }), await add('comment', { message: 'Hello' }), await add('subtask', { title: 'Next' }), await add('assign', { person: 'creator' }), await add('notify', { people: ['responsible'] }), await add('observers', { people: [k.id.carol, k.id.dev] })];
+    const t = await make('carol', { project_id: p.id });
+    await k.tasks.moveTask(k.as('dev'), t.id, { stage_id: p.stages[1].id });
+    await tick(2 * HOUR);
+    for (const r of ids) expect(await states(r.id)).toEqual([{ state: 'done', note: null }]);
+    expect((await k.content.feed(k.as('dev'), p.id, {})).posts).toHaveLength(1);
+    expect((await k.rooms.list(k.as('dev'), p.id)).chats.some((c: any) => c.name === `Talk #${t.number}`)).toBe(true);
+  });
+
   it('a completed task is posted in the project’s feed, a broken rule never stops the change, and old rows keep their order', async () => {
     const p = await k.projects.createProject(k.as('carol'), { name: 'Posts', member_ids: [k.id.dev] });
     const done = p.stages.at(-1)!;

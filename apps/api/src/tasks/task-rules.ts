@@ -29,10 +29,10 @@ class Skip extends Error {}
 const running = new WeakMap<PoolClient, { depth: number; seen: Set<string> }>();
 
 /** The work of someone's own rule is done as that person: what they may not do by hand, their rule may not do either. */
-export async function asPerson<T>(client: PoolClient, userId: string, fn: () => Promise<T>): Promise<T> {
+export async function asPerson<T>(client: PoolClient, userId: string, fn: () => Promise<T>, system = false): Promise<T> {
   const was = (await client.query(`SELECT current_setting('app.user_id', true) AS u, current_setting('app.system', true) AS s, current_setting('app.for_person', true) AS p`)).rows[0];
   const set = (u: string, s: string, p: string) => client.query(`SELECT set_config('app.user_id', $1, true), set_config('app.system', $2, true), set_config('app.for_person', $3, true)`, [u, s, p]);
-  await set(userId, '', '');
+  await set(userId, system ? 'on' : '', '');
   // After an error the savepoint is rolled back, and the settings with it.
   const result = await fn();
   await set(was.u ?? '', was.s ?? '', was.p ?? '');
@@ -170,7 +170,7 @@ export async function once(tasks: TasksService, client: PoolClient, ctx: Ctx, ru
       if (!meets(rule.conditions, await recordOf(client, task), new Date())) throw new Skip('The condition was not met');
       const who: Ctx = { tenantId: ctx.tenantId, userId: rule.user_id ?? ctx.userId ?? (await actor(client, rule, task)) };
       if (rule.kind === 'trigger') await pull(tasks, client, who, rule, task);
-      else made = rule.user_id ? await asPerson(client, rule.user_id, () => act(tasks, client, who, rule, taskId, id)) : await act(tasks, client, who, rule, taskId, id);
+      else made = rule.user_id ? await asPerson(client, rule.user_id, () => act(tasks, client, who, rule, taskId, id)) : await asPerson(client, who.userId, () => act(tasks, client, who, rule, taskId, id), true); // In the name of someone also when the timer runs it: a chat and a post have an author.
       await client.query('RELEASE SAVEPOINT task_rule');
     } catch (e) {
       await client.query('ROLLBACK TO SAVEPOINT task_rule');
