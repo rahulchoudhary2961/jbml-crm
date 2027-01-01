@@ -21,7 +21,7 @@ export class TaskChatService {
     return this.db.transaction(async (client) => {
       await openTask(client, taskId);
       const task = (await client.query(
-        `SELECT t.id, t.number, t.title, t.status, t.deadline, t.responsible_id, t.created_by, ${IS_OVERDUE} AS is_overdue, COALESCE(s.muted, false) AS muted, s.last_read_at
+        `SELECT t.id, t.number, t.title, t.status, t.deadline, t.responsible_id, t.created_by, t.project_id, ${IS_OVERDUE} AS is_overdue, COALESCE(s.muted, false) AS muted, s.last_read_at
            FROM tasks t LEFT JOIN task_user_state s ON s.task_id = t.id AND s.user_id = $2 WHERE t.id = $1`, [taskId, ctx.userId]
       )).rows[0];
       const rights = await taskRights(client, taskId);

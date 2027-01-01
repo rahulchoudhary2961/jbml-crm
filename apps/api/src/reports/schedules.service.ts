@@ -137,7 +137,7 @@ export class SchedulesService {
     await requireRight(this.db, who, 'crm_settings', 'see sent report emails');
     const r = await this.db.query(
       `SELECT o.id, o.schedule_id, o.to_email, o.subject, o.status, o.provider, o.created_at, s.name AS schedule_name
-         FROM report_outbox o LEFT JOIN report_schedules s ON s.id = o.schedule_id ORDER BY o.created_at DESC LIMIT 50`,
+         FROM report_outbox o LEFT JOIN report_schedules s ON s.id = o.schedule_id WHERE NOT o.is_private ORDER BY o.created_at DESC LIMIT 50`,
       [],
       who
     );
@@ -146,7 +146,7 @@ export class SchedulesService {
 
   async outboxMessage(who: Who, id: string) {
     await requireRight(this.db, who, 'crm_settings', 'see sent report emails');
-    const r = await this.db.query(`SELECT id, to_email, subject, html, status, created_at FROM report_outbox WHERE id = $1`, [optionalUuid(id, 'id')], who);
+    const r = await this.db.query(`SELECT id, to_email, subject, html, status, created_at FROM report_outbox WHERE id = $1 AND NOT is_private`, [optionalUuid(id, 'id')], who);
     if (!r.rows[0]) throw new NotFoundException('Message not found');
     return r.rows[0];
   }

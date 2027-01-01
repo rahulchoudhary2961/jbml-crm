@@ -66,7 +66,7 @@ export class TaskIoService {
     if (rows.length > MAX_IMPORT) throw new BadRequestException(`Import at most ${MAX_IMPORT.toLocaleString('en-IN')} rows at a time`);
     await this.db.transaction((client) => requireTaskRight(client, 'tasks_import', 'import tasks'), ctx);
     const defs = await this.cf.defs(ctx.tenantId, 'task');
-    const people = (await this.db.query(`SELECT id, COALESCE(full_name, '') AS name, email FROM tenant_members() WHERE status = 'active'`, [], ctx)).rows;
+    const people = (await this.db.query(`SELECT id, COALESCE(full_name, '') AS name, email FROM project_people() WHERE status = 'active'`, [], ctx)).rows;
     const projects = (await this.db.query(`SELECT id, name FROM projects WHERE archived_at IS NULL`, [], ctx)).rows;
     const one = <T>(found: T[], what: string, name: string): T => {
       if (!found.length) throw new BadRequestException(`${what}: “${name}” was not found`);

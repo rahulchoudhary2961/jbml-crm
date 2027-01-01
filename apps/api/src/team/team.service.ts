@@ -28,7 +28,7 @@ export class TeamService {
   ) {}
 
   private async myRole(ctx: Ctx): Promise<string> {
-    const r = await this.db.query('SELECT role FROM tenant_members() WHERE id = $1', [ctx.userId], ctx);
+    const r = await this.db.query('SELECT role FROM memberships WHERE tenant_id = $1 AND user_id = $2', [ctx.tenantId, ctx.userId], ctx);
     return r.rows[0]?.role ?? 'member';
   }
 
@@ -49,7 +49,7 @@ export class TeamService {
   async me(ctx: Ctx) {
     const [profile, company, companies, role, seats] = await Promise.all([
       this.db.queryNoContext('SELECT id, email, full_name FROM auth_user_profile($1)', [ctx.userId]),
-      this.db.query('SELECT id, name, plan FROM tenants WHERE id = $1', [ctx.tenantId], ctx),
+      this.db.query('SELECT id, name, plan FROM tenants WHERE id = $1', [ctx.tenantId], { ...ctx, system: true }),
       this.auth.getUserCompanies(ctx.userId),
       this.myRole(ctx),
       this.seats(ctx),
@@ -62,7 +62,8 @@ export class TeamService {
       company: { id: c.id, name: c.name, plan: c.plan, plan_label: PLAN_LABEL[c.plan] ?? c.plan },
       role,
       companies,
-      seats,
+      // How many people a company pays for is not for its guests.
+      seats: role === 'guest' ? null : seats,
     };
   }
 

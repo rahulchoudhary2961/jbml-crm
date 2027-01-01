@@ -106,10 +106,12 @@ export class CustomFieldsService {
   async list(ctx: Who, entity?: string, manage = false) {
     if (entity !== undefined && !isEntity(entity)) throw new BadRequestException('Unknown kind of record');
     const rows = (
-      await this.tq(ctx.tenantId).query(
+      // As the person: a guest of a project is given the fields of tasks alone.
+      await this.db.query(
         `SELECT id, entity, code, label, type, options, config, required_stages, visible_to, tooltip, position
          FROM custom_fields WHERE ($1::text IS NULL OR entity = $1) ORDER BY entity, position, created_at`,
-        [entity ?? null]
+        [entity ?? null],
+        { tenantId: ctx.tenantId, userId: ctx.userId }
       )
     ).rows as FieldDef[];
     return { fields: manage ? rows : rows.filter((d) => canSee(d, ctx.userId)), types: FIELD_TYPES, max_fields: MAX_FIELDS, max_options: MAX_OPTIONS };

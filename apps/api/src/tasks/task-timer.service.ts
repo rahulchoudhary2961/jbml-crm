@@ -4,7 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { ReportMailer } from '../reports/mailer.js';
 import { webAddress } from '../documents/public-link.js';
 import { runDue, welcome } from './recurrence-runs.js';
-import { openTask, UUID, type Ctx } from './task-access.js';
+import { insiders, openTask, UUID, type Ctx } from './task-access.js';
 import { cleanInt, cleanMoment } from './task-fields.js';
 import { TaskRulesService } from './task-rules.service.js';
 import { TasksService } from './tasks.service.js';
@@ -71,7 +71,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
         const to = m.recipient === 'me' ? [m.created_by] : m.recipient === 'responsible' ? [m.responsible_id] : m.recipient === 'creator' ? [m.creator_id]
           : (await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1 AND role = 'helper'`, [m.task_id])).rows.map((x) => x.user_id as string);
         if (m.channel === 'email' && this.mailer) mail.push({ to, title: m.title, taskId: m.task_id, deadline: m.deadline });
-        else await this.notifications.notify({ tenantId }, to, { type: 'task_reminder', title: `Reminder: ${m.title}`, link: `/tasks/${m.task_id}` }, client);
+        else await this.notifications.notify({ tenantId }, await insiders(client, m.task_id, to), { type: 'task_reminder', title: `Reminder: ${m.title}`, link: `/tasks/${m.task_id}` }, client);
         await client.query(`UPDATE task_reminders SET sent_at = $2 WHERE id = $1`, [m.id, at]);
       }
     }, sys);
@@ -80,7 +80,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
 
   /** A reminder by email, through the app's one way out for emails. When it cannot be handed over, the person is told in the app instead. */
   private async email(tenantId: string, m: { to: string[]; title: string; taskId: string; deadline: string | null }, sys: { tenantId: string; system: boolean }) {
-    const people = (await this.db.query(`SELECT id, email FROM tenant_members() WHERE id = ANY($1::uuid[]) AND status = 'active'`, [m.to], sys)).rows;
+    const people = (await this.db.query(`SELECT p.id, p.email FROM project_people() p JOIN tasks t ON t.id = $2 WHERE p.id = ANY($1::uuid[]) AND p.status = 'active' AND NOT guest_outside(t.tenant_id, p.id, t.project_id)`, [m.to, m.taskId], sys)).rows;
     const safe = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
     const due = m.deadline ? `<p>Deadline: ${new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(m.deadline))} IST</p>` : '';
     const url = `${webAddress()}/tasks/${m.taskId}`;
@@ -124,7 +124,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
           [o.responsible_id, o.project_id]
         )).rows[0];
         if (!head) continue;
-        const who = (await client.query(`SELECT COALESCE(full_name, email) AS name FROM tenant_members() WHERE id = $1`, [o.responsible_id])).rows[0]?.name ?? 'someone';
+        const who = (await client.query(`SELECT COALESCE(full_name, email) AS name FROM project_people() WHERE id = $1`, [o.responsible_id])).rows[0]?.name ?? 'someone';
         await say(o.task_id, [head.user_id], 'task_escalated', `Overdue task of ${who}: ${o.title}`);
       }
     }, sys);

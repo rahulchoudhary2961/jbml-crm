@@ -1,12 +1,14 @@
 import { Body, Controller, Get, Headers, Param, Post, UnauthorizedException, Req } from '@nestjs/common';
 import { AuthService } from './auth.service.js';
+import { GuestInvitesService } from './guest-invites.service.js';
 import { InvitesService } from './invites.service.js';
 
 @Controller('auth')
 export class AuthController {
   constructor(
     private auth: AuthService,
-    private invites: InvitesService
+    private invites: InvitesService,
+    private guests: GuestInvitesService
   ) {}
 
   @Post('signup')
@@ -50,5 +52,16 @@ export class AuthController {
     @Body() body: { password?: string; fullName?: string }
   ) {
     return this.invites.accept(token, body ?? {});
+  }
+
+  /** The same for a guest of a project (COL-10). */
+  @Get('guest-invites/:token')
+  async guestInvite(@Param('token') token: string) {
+    return this.guests.lookup(token);
+  }
+
+  @Post('guest-invites/:token/accept')
+  async acceptAsGuest(@Param('token') token: string, @Body() body: any) {
+    return this.guests.accept(token, body ?? {});
   }
 }

@@ -26,6 +26,15 @@ export async function taskFor(client: Q, taskId: string, need: (keyof TaskRights
   return { task, rights };
 }
 
+/** These people without guests who are not in the task's project: nothing of the task is told to them. */
+export async function insiders(client: Q, taskId: string, users: (string | null | undefined)[]): Promise<string[]> {
+  return (await client.query(`SELECT u FROM unnest($2::uuid[]) u, tasks t WHERE t.id = $1 AND NOT guest_outside(t.tenant_id, u, t.project_id)`, [taskId, users.filter((u) => !!u)])).rows.map((r) => r.u as string);
+}
+
+export async function isGuest(client: Q): Promise<boolean> {
+  return (await client.query(`SELECT app_is_guest() AS ok`)).rows[0].ok === true;
+}
+
 export async function isAdmin(client: Q): Promise<boolean> {
   return (await client.query(`SELECT task_is_admin() AS ok`)).rows[0].ok === true;
 }

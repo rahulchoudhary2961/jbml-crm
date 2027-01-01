@@ -10,7 +10,7 @@ import { takeFromFlow } from './flow-queue.js';
 import { PeopleService } from './people.service.js';
 import { runOnClose } from './recurrence-runs.js';
 import { taskChanged } from './task-rules.js';
-import { isAdmin, openTask, projectCan, taskFor, taskRights, UUID, type Ctx, type TaskRights } from './task-access.js';
+import { insiders, isAdmin, isGuest, openTask, projectCan, taskFor, taskRights, UUID, type Ctx, type TaskRights } from './task-access.js';
 import { checklistPeople, cleanChecklists, cleanFields, cleanId, cleanIds, cleanInt, cleanText, FIELD_KEYS, historyValue, MAX_CHECKLISTS, MAX_ITEMS, oneOf, RELATED_TABLES, TASK_STATUSES, nestItems, type ChecklistInput, type ChecklistItemInput, type TaskStatus } from './task-fields.js';
 import { CARD_COLUMNS, CARD_FROM, IS_OVERDUE, listTasks, type ListQuery } from './task-list.js';
 import { nextTaskNumber } from './task-number.js';
@@ -90,7 +90,7 @@ export class TasksService {
   /** Tells everyone a change is for, by their part in the task (25844487). `told` are those who already heard it in words of their own. */
   async announce(client: PoolClient, _ctx: Ctx, taskId: string, field: string, text: string, told: (string | null | undefined)[] = []) {
     await client.query(
-      `SELECT task_announce($1, $2, COALESCE((SELECT COALESCE(full_name, email) FROM tenant_members() WHERE id = NULLIF(current_setting('app.user_id', true), '')::uuid), 'The app') || ' ' || $3 || ': ' || title, $4::uuid[]) FROM tasks WHERE id = $1`,
+      `SELECT task_announce($1, $2, COALESCE((SELECT COALESCE(full_name, email) FROM project_people() WHERE id = NULLIF(current_setting('app.user_id', true), '')::uuid), 'The app') || ' ' || $3 || ': ' || title, $4::uuid[]) FROM tasks WHERE id = $1`,
       [taskId, field, text, told.filter((u) => !!u)]
     );
   }
@@ -103,14 +103,15 @@ export class TasksService {
   async tell(client: PoolClient, ctx: Ctx, taskId: string, users: (string | null | undefined)[], type: string, title: string) {
     const ids = [...new Set(users.filter((u): u is string => !!u))];
     if (!ids.length) return;
+    const inside = new Set(await withCompanyWide(client, () => insiders(client, taskId, ids)));
     const muted = new Set((await client.query(`SELECT user_id FROM task_muted_by($1, $2::uuid[], $3)`, [taskId, ids, type === 'task_comment'])).rows.map((r) => r.user_id as string));
-    await this.notifications.notify(ctx, ids.filter((u) => !muted.has(u)), { type, title, link: `/tasks/${taskId}` }, client);
+    await this.notifications.notify(ctx, ids.filter((u) => inside.has(u) && !muted.has(u)), { type, title, link: `/tasks/${taskId}` }, client);
   }
 
   /** Checks that a linked CRM record exists in this company (RLS hides other companies' rows). */
   /** What a task that makes itself may do is asked when it is set up: nobody is there to be asked later. */
   async assertPlan(client: PoolClient, projectId: string | null, people: string[]) {
-    await this.people.assertMembers(client, people);
+    await this.people.assertMembers(client, people, projectId);
     if (projectId) await this.assertProject(client, projectId);
     await this.people.assertMayAssign(client, projectId, people);
   }
@@ -212,19 +213,25 @@ export class TasksService {
       responsible = ctx.userId;
     }
     helpers = helpers.filter((u) => u !== responsible);
-    await this.people.assertMembers(client, [responsible, creator, ...helpers, ...watchers]);
-    const sourceId = cleanId(body.source_message_id, 'source_message_id');
-    if (sourceId) {
-      // The chat a task was made in follows it: everyone in it who has no other part observes.
-      const chat = await client.query(`SELECT c.user_id FROM messages m JOIN chat_members c ON c.chat_id = m.chat_id JOIN tenant_members() p ON p.id = c.user_id AND p.status = 'active' WHERE m.id = $1`, [sourceId]);
-      watchers = [...new Set([...watchers, ...chat.rows.map((r) => r.user_id as string).filter((u) => ![responsible, creator, ...helpers].includes(u))])];
-    }
-    await this.assertRelated(client, body.related_type ?? null, body.related_id ?? null);
     if (parentId) {
       // A subtask lives in its parent's project.
       const parent = await openTask(client, parentId);
       projectId = projectId ?? parent.project_id;
     }
+    if (await isGuest(client)) {
+      // What the task points at is not a matter of its own row, so the database does not see it.
+      if (creator !== ctx.userId) throw new ForbiddenException('Only you can be the creator of a task you add');
+      if (body.related_type || body.related_id) throw new ForbiddenException('Guests cannot link records of the company');
+      if (!projectId) throw new BadRequestException('Choose the project this task belongs to');
+    }
+    await this.people.assertMembers(client, [responsible, creator, ...helpers, ...watchers], projectId);
+    const sourceId = cleanId(body.source_message_id, 'source_message_id');
+    if (sourceId) {
+      // The chat a task was made in follows it: everyone in it who has no other part observes.
+      const chat = await client.query(`SELECT c.user_id FROM messages m JOIN chat_members c ON c.chat_id = m.chat_id JOIN project_people() p ON p.id = c.user_id AND p.status = 'active' WHERE m.id = $1 AND NOT guest_outside(c.tenant_id, c.user_id, $2)`, [sourceId, projectId]);
+      watchers = [...new Set([...watchers, ...chat.rows.map((r) => r.user_id as string).filter((u) => ![responsible, creator, ...helpers].includes(u))])];
+    }
+    await this.assertRelated(client, body.related_type ?? null, body.related_id ?? null);
     // One part each: who helps does not also observe.
     watchers = watchers.filter((u) => u !== responsible && !helpers.includes(u));
     if (projectId && !flow) await this.assertProject(client, projectId, opts.system);
@@ -400,7 +407,9 @@ export class TasksService {
     const reason = cleanText(body.deadline_reason, 'The reason', 500);
     const byAssignee = next.deadline !== undefined && !may;
     if (byAssignee) next.deadline_changes = current.deadline_changes + 1;
-    await this.people.assertMembers(client, [next.responsible_id as string, next.created_by as string]);
+    const placed = (next.project_id !== undefined ? next.project_id : current.project_id) as string | null;
+    if (['project_id', 'related_type', 'related_id', 'created_by'].some((k) => next[k] !== undefined) && (await isGuest(client))) throw new ForbiddenException('Guests cannot move a task out of its project, link records or name another creator');
+    await this.people.assertMembers(client, [next.responsible_id as string, next.created_by as string], placed);
     const deadline = next.deadline !== undefined ? next.deadline : current.deadline;
     if (deadline && (next.skip_weekends ?? current.skip_weekends) && (next.deadline !== undefined || next.skip_weekends)) {
       const moved = await nextWorkingDay(client, deadline instanceof Date ? deadline.toISOString() : (deadline as string));
@@ -603,7 +612,7 @@ export class TasksService {
       // Anyone who sees a task may follow it or stop following it themselves.
       const onlyMe = role === 'watcher' && [...added, ...removed].every((u) => u === ctx.userId);
       if (!opts.system && !rights.people && !onlyMe) throw new ForbiddenException('You do not have permission to change who takes part in this task');
-      await this.people.assertMembers(client, added);
+      await this.people.assertMembers(client, added, task.project_id);
       if (role === 'helper' && !opts.system) await this.people.assertMayAssign(client, task.project_id, added);
       joined.push(...added);
       await withCompanyWide(client, async () => {
@@ -731,7 +740,7 @@ export class TasksService {
       const ids = cleanIds(given[key], key);
       const added = ids.filter((u) => !(row[key] as string[]).includes(u));
       if (!added.length && ids.length === row[key].length) continue;
-      await this.people.assertMembers(client, added);
+      await this.people.assertMembers(client, added, (await openTask(client, taskId)).project_id);
       await client.query(`UPDATE ${table} SET ${key} = $2 WHERE id = $1`, [row.id, ids]);
       await this.addHistory(client, ctx, taskId, 'checklist_people', label, ids);
       for (const u of added) await this.join(client, ctx, taskId, u, key === 'helper_ids' ? 'helper' : 'watcher');
@@ -843,6 +852,7 @@ export class TasksService {
     const people = await this.people.listWith(client);
     const handles = [...text.matchAll(/@([\p{L}\p{N}._-]+)/gu)].map((m) => m[1].toLowerCase());
     const mentions = people
+      .filter((p) => p.role !== 'guest' || p.project_ids?.includes(task.project_id))
       .filter((p) => handles.some((h) => h === p.email.split('@')[0].toLowerCase() || h === p.name.split(' ')[0].toLowerCase()))
       .map((p) => p.id);
     if (parentId && !(await client.query(`SELECT 1 FROM task_comments WHERE id = $1 AND task_id = $2`, [parentId, taskId])).rows.length) throw new BadRequestException('That message is not in this task');

@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { GuestAllowed } from '../auth/guest-allowed.js';
 import { TeamService } from './team.service.js';
 
 const ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
@@ -11,11 +12,13 @@ export class TeamController {
 
   /** The signed-in person, their company, role, other companies and seats. */
   @Get('me')
+  @GuestAllowed()
   async me(@NestRequest() req: any) {
     return this.team.me(ctx(req));
   }
 
   @Put('me')
+  @GuestAllowed()
   async updateMe(@NestRequest() req: any, @Body() body: { full_name?: string }) {
     return this.team.setMyName(ctx(req), body?.full_name);
   }

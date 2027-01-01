@@ -200,7 +200,7 @@ export class ProjectContentService {
     return this.db.transaction((client) => this.meeting(client, projectId, id), ctx);
   }
   private async members(client: PoolClient, projectId: string, ids: string[]) {
-    const n = (await client.query(`SELECT count(*)::int AS n FROM project_members m JOIN tenant_members() t ON t.id = m.user_id AND t.status = 'active' WHERE m.project_id = $1 AND m.user_id = ANY($2::uuid[])`, [projectId, ids])).rows[0].n;
+    const n = (await client.query(`SELECT count(*)::int AS n FROM project_members m JOIN project_people() t ON t.id = m.user_id AND t.status = 'active' WHERE m.project_id = $1 AND m.user_id = ANY($2::uuid[])`, [projectId, ids])).rows[0].n;
     if (n !== ids.length) throw new BadRequestException('Only people of the project can be invited. Add them to the project first.');
   }
 
@@ -266,7 +266,7 @@ export class ProjectContentService {
       const m = await this.meeting(client, projectId, id);
       const r = await client.query(`UPDATE project_meeting_people SET answer = $3 WHERE meeting_id = $1 AND user_id = $2`, [id, ctx.userId, answer]);
       if (!r.rowCount) throw new ForbiddenException('You are not invited to this meeting');
-      const me = (await client.query(`SELECT COALESCE(full_name, email) AS name FROM tenant_members() WHERE id = $1`, [ctx.userId])).rows[0]?.name ?? 'Someone';
+      const me = (await client.query(`SELECT COALESCE(full_name, email) AS name FROM project_people() WHERE id = $1`, [ctx.userId])).rows[0]?.name ?? 'Someone';
       await this.tell(client, ctx, [m.created_by], 'meeting_answer', `${me} ${answer === 'yes' ? 'will attend' : 'will not attend'}: ${m.title}`, projectId, id);
       return this.meeting(client, projectId, id);
     }, ctx);

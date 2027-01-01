@@ -364,7 +364,7 @@ describe('Files on activities', () => {
         providers: [
           { provide: ActivitiesService, useValue: act },
           { provide: ActivityFilesService, useValue: files },
-          { provide: AuthService, useValue: { validateSession: async (t: string) => ({ raj, zed })[t], getUserTenants: async (u: string) => (u === raj ? [tenant] : [other]) } },
+          { provide: AuthService, useValue: { validateSession: async (t: string) => ({ raj, zed })[t], roleIn: async (u: string, t: string) => ((u === raj ? tenant : other) === t ? 'member' : null) } },
         ],
       })(Root);
       app = await NestFactory.create<NestExpressApplication>(Root, { logger: false });

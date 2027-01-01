@@ -60,7 +60,7 @@ export class ProjectChatsService {
     return this.db.transaction(async (client) => {
       const p = await this.project(client, projectId);
       if (p.archived_at) throw new BadRequestException('This project is archived');
-      await this.people.assertMembers(client, members);
+      await this.people.assertMembers(client, members, projectId);
       await this.bring(client, ctx, p, members);
       const id = randomUUID();
       await client.query(`INSERT INTO chats (id, tenant_id, kind, name, created_by, project_id, auto_delete_hours) VALUES ($1, $2, 'group', $3, $4, $5, $6)`, [id, ctx.tenantId, name, ctx.userId, projectId, hours]);

@@ -135,6 +135,11 @@ export class AuthService {
     return userId;
   }
 
+  /** The person's role in a company, or null when they are not an active member of it. */
+  async roleIn(userId: string, tenantId: string): Promise<string | null> {
+    return (await this.getUserCompanies(userId)).find((c) => c.id === tenantId)?.role ?? null;
+  }
+
   async getUserTenants(userId: string): Promise<string[]> {
     const result = await this.db.queryNoContext(
       'SELECT t AS tenant_id FROM auth_user_tenants($1) AS t',

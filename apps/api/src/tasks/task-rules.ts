@@ -229,7 +229,7 @@ async function act(tasks: TasksService, client: PoolClient, ctx: Ctx, rule: Rule
     const parts = (await client.query(`SELECT user_id, role FROM task_participants WHERE task_id = $1 ORDER BY user_id`, [taskId])).rows as { user_id: string; role: string }[];
     return {
       helpers: parts.filter((p) => p.role === 'helper').map((p) => p.user_id), watchers: parts.filter((p) => p.role === 'watcher').map((p) => p.user_id),
-      names: new Map((await client.query(`SELECT id, COALESCE(full_name, email) AS name FROM tenant_members() WHERE status = 'active'`)).rows.map((r) => [r.id as string, r.name as string])),
+      names: new Map((await client.query(`SELECT id, COALESCE(full_name, email) AS name FROM project_people() p WHERE status = 'active' AND NOT guest_outside($1, p.id, $2)`, [ctx.tenantId, task.project_id])).rows.map((r) => [r.id as string, r.name as string])),
       project: task.project_id ? (await client.query(`SELECT p.name, p.is_private, ARRAY(SELECT m.user_id FROM project_members m WHERE m.project_id = p.id) AS members FROM projects p WHERE p.id = $1`, [task.project_id])).rows[0] : null,
     };
   });
@@ -293,7 +293,10 @@ async function act(tasks: TasksService, client: PoolClient, ctx: Ctx, rule: Rule
       }, { ...opts, enforceCustom: false, ruleRun: runId });
     }
     case 'chat': {
-      const members = [...new Set([ctx.userId, ...needed(c.people)])].filter((u) => names.has(u));
+      const named = [...new Set([ctx.userId, ...needed(c.people)])].filter((u) => names.has(u));
+      // Guests are only in chats of the project: when someone from outside it is named, the chat is an ordinary one and goes without them.
+      const guests = named.every((u) => project?.members.includes(u)) ? [] : (await withCompanyWide(client, () => client.query(`SELECT id FROM project_people() WHERE role = 'guest'`))).rows.map((r) => r.id as string);
+      const members = named.filter((u) => !guests.includes(u));
       const name = text(c.title, 100) || task.title.slice(0, 100);
       await withCompanyWide(client, async () => {
         // In the project when everyone is in it; otherwise an ordinary group chat.

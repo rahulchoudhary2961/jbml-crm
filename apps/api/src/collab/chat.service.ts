@@ -33,7 +33,7 @@ export class ChatService {
     return this.db.transaction(async (client) => {
       const r = await client.query(
         `SELECT c.id, c.kind, c.name, c.created_by, c.record_type, c.last_message_at, c.project_id, c.auto_delete_hours, me.muted, me.last_read_at,
-                (SELECT avatar_file_id FROM projects p WHERE p.id = c.project_id) AS avatar_id,
+                (SELECT avatar_file_id FROM projects p WHERE p.id = c.project_id) AS avatar_id, COALESCE(c.project_id IS NOT NULL AND project_has_guests(c.project_id), false) AS has_guests,
                 (SELECT array_agg(m.user_id) FROM chat_members m WHERE m.chat_id = c.id) AS member_ids,
                 (SELECT json_build_object('body', x.body, 'author_id', x.author_id, 'created_at', x.created_at, 'deleted', x.deleted_at IS NOT NULL, 'event', x.event)
                    FROM messages x WHERE x.chat_id = c.id ORDER BY x.created_at DESC LIMIT 1) AS last_message,
@@ -121,7 +121,7 @@ export class ChatService {
         event_tasks: about.length ? (await client.query(`SELECT id, number, title FROM tasks WHERE id = ANY($1::uuid[])`, [about])).rows : [],
         event_meetings: meetings.length ? (await client.query(`SELECT id, title, starts_at FROM project_meetings WHERE id = ANY($1::uuid[])`, [meetings])).rows : [],
         before: more ? `${shown.at(-1)!.at}|${shown.at(-1)!.id}` : null,
-        project: chat.project_id ? (await client.query(`SELECT id, name, project_can(id, 'invite') AS may_invite, project_can(id, 'settings') AS may_manage FROM projects WHERE id = $1`, [chat.project_id])).rows[0] ?? null : null,
+        project: chat.project_id ? (await client.query(`SELECT id, name, project_has_guests(id) AS has_guests, project_can(id, 'invite') AS may_invite, project_can(id, 'settings') AS may_manage FROM projects WHERE id = $1`, [chat.project_id])).rows[0] ?? null : null,
         rights: (await client.query(`SELECT chat_may_write($1) AS may_write, chat_may_expire($1) AS may_expire`, [chatId])).rows[0] as { may_write: boolean; may_expire: boolean },
       };
     }, ctx);
@@ -143,7 +143,7 @@ export class ChatService {
       }
       // @first-name or @email-name mentions people in this chat.
       const members = (await client.query(`SELECT user_id FROM chat_members WHERE chat_id = $1`, [chatId])).rows.map((r) => r.user_id as string);
-      const people = (await this.people.listWith(client)).filter((p) => members.includes(p.id));
+      const people = (await this.people.listWith(client)).filter((p) => members.includes(p.id) && p.status === 'active');
       const handles = [...text.matchAll(/@([\p{L}\p{N}._-]+)/gu)].map((m) => m[1].toLowerCase());
       const mentions = people
         .filter((p) => handles.some((h) => h === p.email.split('@')[0].toLowerCase() || h === p.name.split(' ')[0].toLowerCase()))
@@ -196,7 +196,7 @@ export class ChatService {
     if (chat.kind !== 'group') throw new BadRequestException('Add people to a group chat, not a one-to-one chat');
     const list = [...new Set(Array.isArray(ids) ? ids : [])];
     await this.db.transaction(async (client) => {
-      await this.people.assertMembers(client, list);
+      await this.people.assertMembers(client, list, chat.project_id);
       if (chat.project_id) await this.intoProject(client, ctx, chat.project_id, list);
       for (const u of list) {
         await client.query(`INSERT INTO chat_members (tenant_id, chat_id, user_id, history_from) VALUES ($1, $2, $3, CASE WHEN $4 THEN NULL ELSE now() END) ON CONFLICT DO NOTHING`, [ctx.tenantId, chatId, u, showHistory]);

@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { GuestAllowed } from '../auth/guest-allowed.js';
 import { requireRight, type Right } from '../common/access.js';
 import { DatabaseService } from '../database/database.service.js';
 import { CustomFieldsService } from './custom-fields.service.js';
@@ -13,7 +14,9 @@ export class CustomFieldsController {
   private ctx = (req: any) => ({ tenantId: req.tenantId as string, userId: req.userId as string });
   private admin = (req: any, what: string, right: Right = 'fields') => requireRight(this.db, req, right, what);
 
+  /** To a guest of a project the database gives only the fields of tasks. */
   @Get()
+  @GuestAllowed()
   async list(@NestRequest() req: any, @Query('entity') entity?: string, @Query('manage') manage?: string) {
     if (manage === '1') await this.admin(req, 'manage custom fields');
     return this.fields.list(this.ctx(req), entity, manage === '1');

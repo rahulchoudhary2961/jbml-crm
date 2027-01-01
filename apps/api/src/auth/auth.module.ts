@@ -2,11 +2,12 @@ import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module.js';
 import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
+import { GuestInvitesService } from './guest-invites.service.js';
 import { InvitesService } from './invites.service.js';
 
 @Module({
   imports: [DatabaseModule],
-  providers: [AuthService, InvitesService],
+  providers: [AuthService, InvitesService, GuestInvitesService],
   controllers: [AuthController],
   exports: [AuthService, InvitesService],
 })

@@ -135,7 +135,7 @@ export class TaskRulesService {
       }
       if ((config.status ?? config.stage_id) === place.id) throw new BadRequestException('The task is already there when this rule runs. Choose another one.');
     }
-    await this.people.assertMembers(client, named);
+    await this.people.assertMembers(client, named, projectId);
     if (kind === 'rule' && ['assign', 'helpers', 'task', 'subtask'].includes(type)) await this.people.assertMayAssign(client, projectId, named);
     const fields = await this.fields(client, ctx);
     try {

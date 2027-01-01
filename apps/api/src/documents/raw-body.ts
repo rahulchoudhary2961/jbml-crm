@@ -6,6 +6,8 @@ export function readBody(req: Request, max: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length'] ?? 0);
     if (declared > max) return reject(new PayloadTooLargeException(`That file is over ${Math.round(max / 1024 / 1024)} MB`));
+    // Sent as JSON, it was read already, and waiting for it would never end.
+    if (req.readableEnded) return reject(new BadRequestException('Send the file itself, not JSON'));
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (c: Buffer) => {

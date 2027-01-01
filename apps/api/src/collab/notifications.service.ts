@@ -20,7 +20,7 @@ export class NotificationsService {
     if (to.length === 0) return;
     const sql = `INSERT INTO notifications (tenant_id, user_id, actor_id, type, title, link)
                  SELECT $1, u, $2, $3, $4, $5 FROM unnest($6::uuid[]) AS u
-                 WHERE u IN (SELECT id FROM tenant_members() WHERE status = 'active')`;
+                 WHERE u IN (SELECT id FROM project_people() WHERE status = 'active')`;
     const params = [ctx.tenantId, ctx.userId ?? null, n.type, n.title.slice(0, 300), n.link ?? null, to];
     if (client) await client.query(sql, params);
     else await this.db.query(sql, params, ctx);

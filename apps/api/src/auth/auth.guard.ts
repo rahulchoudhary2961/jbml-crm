@@ -1,13 +1,18 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { AuthService } from './auth.service.js';
+import { GUEST_ALLOWED } from './guest-allowed.js';
 
 @Injectable()
 export class AuthGuard implements CanActivate {
+  private reflector = new Reflector();
+
   constructor(private auth: AuthService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -39,9 +44,13 @@ export class AuthGuard implements CanActivate {
     }
 
     // Validate that the user belongs to this tenant
-    const userTenants = await this.auth.getUserTenants(userId);
-    if (!userTenants.includes(requestedTenantId)) {
+    const role = await this.auth.roleIn(userId, requestedTenantId);
+    if (!role) {
       throw new UnauthorizedException('User does not belong to this tenant');
+    }
+    // Guests of projects (COL-10) reach only the routes that say so. A 403, not a 401: they stay signed in.
+    if (role === 'guest' && !this.reflector.get(GUEST_ALLOWED, context.getHandler())) {
+      throw new ForbiddenException('Guests can only use the projects they were invited to');
     }
 
     request.tenantId = requestedTenantId;

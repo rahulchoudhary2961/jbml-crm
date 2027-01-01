@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Request as NestRequest, Res, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { GuestAllowed } from '../auth/guest-allowed.js';
 import { readBody } from '../documents/raw-body.js';
 import { sendFile } from '../documents/send-file.js';
 import { MAX_FILE_BYTES } from '../documents/storage.js';
@@ -10,6 +11,7 @@ import { PeopleService } from './people.service.js';
 import { PlannerService } from './planner.service.js';
 import { PlanningService } from './planning.service.js';
 import { MAX_PICTURE_BYTES, ProjectChatsService } from './project-chats.service.js';
+import { ProjectGuestsService } from './project-guests.service.js';
 import { ProjectsService } from './projects.service.js';
 import { TaskChatService } from './task-chat.service.js';
 import { TaskIoService } from './task-io.service.js';
@@ -30,6 +32,7 @@ export class PeopleController {
   constructor(private people: PeopleService) {}
 
   @Get()
+  @GuestAllowed()
   async list(@NestRequest() req: any) {
     return { people: await this.people.list(req.tenantId, req.userId), me: req.userId };
   }
@@ -41,20 +44,24 @@ export class TasksController {
   constructor(private tasks: TasksService, private work: TaskWorkService, private io: TaskIoService, private planning: PlanningService, private timer: TaskTimerService, private chats: TaskChatService) {}
 
   @Get()
+  @GuestAllowed()
   list(@NestRequest() req: any, @Query() q: Record<string, string>) {
     return this.tasks.listTasks(ctx(req), q);
   }
   @Post()
+  @GuestAllowed()
   create(@NestRequest() req: any, @Body() body: any) {
     return this.tasks.createTask(ctx(req), body);
   }
 
   // Fixed addresses come before ":id".
   @Get('defaults')
+  @GuestAllowed()
   defaults(@NestRequest() req: any) {
     return this.work.defaults(ctx(req));
   }
   @Get('timer')
+  @GuestAllowed()
   running(@NestRequest() req: any) {
     return this.work.running(ctx(req));
   }
@@ -63,6 +70,7 @@ export class TasksController {
     return this.io.exportTasks(ctx(req), q);
   }
   @Get('gantt')
+  @GuestAllowed()
   gantt(@NestRequest() req: any, @Query('project_id') project_id?: string) {
     return this.planning.gantt(ctx(req), { project_id });
   }
@@ -75,144 +83,176 @@ export class TasksController {
     return this.work.bulk(ctx(req), body);
   }
   @Post('read-all')
+  @GuestAllowed()
   readAll(@NestRequest() req: any) {
     return this.work.readAll(ctx(req));
   }
 
   @Get(':id')
+  @GuestAllowed()
   get(@NestRequest() req: any, @Param('id') id: string) {
     return this.tasks.getTask(ctx(req), id);
   }
   @Put(':id')
+  @GuestAllowed()
   update(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.updateTask(ctx(req), id, body);
   }
   @Delete(':id')
+  @GuestAllowed()
   remove(@NestRequest() req: any, @Param('id') id: string) {
     return this.tasks.deleteTask(ctx(req), id);
   }
   @Post(':id/move')
+  @GuestAllowed()
   move(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.moveTask(ctx(req), id, body);
   }
   @Put(':id/participants')
+  @GuestAllowed()
   participants(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.setParticipants(ctx(req), id, body);
   }
   @Put(':id/marks')
+  @GuestAllowed()
   mark(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.work.mark(ctx(req), id, body);
   }
   @Post(':id/comments')
+  @GuestAllowed()
   comment(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.addComment(ctx(req), id, body);
   }
 
   // The task's chat (TSK-05)
   @Get(':id/chat')
+  @GuestAllowed()
   chat(@NestRequest() req: any, @Param('id') id: string, @Query('before') before?: string) {
     return this.chats.chat(ctx(req), id, { before });
   }
   @Put(':id/comments/:messageId')
+  @GuestAllowed()
   changeMessage(@NestRequest() req: any, @Param('id') id: string, @Param('messageId') messageId: string, @Body() body: any) {
     return this.chats.change(ctx(req), id, messageId, body);
   }
   @Delete(':id/comments/:messageId')
+  @GuestAllowed()
   removeMessage(@NestRequest() req: any, @Param('id') id: string, @Param('messageId') messageId: string) {
     return this.chats.remove(ctx(req), id, messageId);
   }
 
   // Checklists (TSK-15)
   @Post(':id/checklists')
+  @GuestAllowed()
   addList(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.addChecklist(ctx(req), id, body);
   }
   @Put(':id/checklists/:listId')
+  @GuestAllowed()
   updateList(@NestRequest() req: any, @Param('id') id: string, @Param('listId') listId: string, @Body() body: any) {
     return this.tasks.updateChecklist(ctx(req), id, listId, body);
   }
   @Delete(':id/checklists/:listId')
+  @GuestAllowed()
   deleteList(@NestRequest() req: any, @Param('id') id: string, @Param('listId') listId: string) {
     return this.tasks.deleteChecklist(ctx(req), id, listId);
   }
   @Post(':id/checklist')
+  @GuestAllowed()
   addChecklist(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.tasks.addChecklistItem(ctx(req), id, body);
   }
   @Put(':id/checklist/:itemId')
+  @GuestAllowed()
   updateChecklist(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string, @Body() body: any) {
     return this.tasks.updateChecklistItem(ctx(req), id, itemId, body);
   }
   @Delete(':id/checklist/:itemId')
+  @GuestAllowed()
   deleteChecklist(@NestRequest() req: any, @Param('id') id: string, @Param('itemId') itemId: string) {
     return this.tasks.deleteChecklistItem(ctx(req), id, itemId);
   }
 
   // Time (TSK-11)
   @Post(':id/timer')
+  @GuestAllowed()
   start(@NestRequest() req: any, @Param('id') id: string) {
     return this.work.startTimer(ctx(req), id);
   }
   @Delete(':id/timer')
+  @GuestAllowed()
   stop(@NestRequest() req: any, @Param('id') id: string) {
     return this.work.stopTimer(ctx(req), id);
   }
   @Post(':id/time')
+  @GuestAllowed()
   addTime(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.work.addTime(ctx(req), id, body);
   }
   @Put(':id/time/:entryId')
+  @GuestAllowed()
   updateTime(@NestRequest() req: any, @Param('id') id: string, @Param('entryId') entryId: string, @Body() body: any) {
     return this.work.updateTime(ctx(req), id, entryId, body);
   }
   @Delete(':id/time/:entryId')
+  @GuestAllowed()
   removeTime(@NestRequest() req: any, @Param('id') id: string, @Param('entryId') entryId: string) {
     return this.work.removeTime(ctx(req), id, entryId);
   }
 
   // Status summaries (TSK-13)
   @Post(':id/results')
+  @GuestAllowed()
   addResult(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.work.addResult(ctx(req), id, body);
   }
   @Put(':id/results/:resultId')
+  @GuestAllowed()
   updateResult(@NestRequest() req: any, @Param('id') id: string, @Param('resultId') resultId: string, @Body() body: any) {
     return this.work.updateResult(ctx(req), id, resultId, body);
   }
   @Delete(':id/results/:resultId')
+  @GuestAllowed()
   removeResult(@NestRequest() req: any, @Param('id') id: string, @Param('resultId') resultId: string) {
     return this.work.removeResult(ctx(req), id, resultId);
   }
 
   // Files (TSK-01): the bytes are the request's body (up to 5 MB); the name and type are in the address.
   @Post(':id/files')
+  @GuestAllowed()
   async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string; result_id?: string; item_id?: string; message?: string }) {
     return this.work.addFile(ctx(req), id, q, await readBody(req, MAX_FILE_BYTES));
   }
   // Only ever sent as an attachment, so none can open as a page here.
   @Get(':id/files/:fileId')
+  @GuestAllowed()
   async file(@NestRequest() req: any, @Param('id') id: string, @Param('fileId') fileId: string, @Res({ passthrough: true }) res: Response) {
     return sendFile(res, await this.work.readFile(ctx(req), id, fileId));
   }
   @Delete(':id/files/:fileId')
+  @GuestAllowed()
   removeFile(@NestRequest() req: any, @Param('id') id: string, @Param('fileId') fileId: string) {
     return this.work.removeFile(ctx(req), id, fileId);
   }
 
   // Reminders (TSK-08) and dependencies (TSK-09)
   @Post(':id/reminders')
+  @GuestAllowed()
   addReminder(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.timer.addReminder(ctx(req), id, body);
   }
   @Delete(':id/reminders/:reminderId')
+  @GuestAllowed()
   removeReminder(@NestRequest() req: any, @Param('id') id: string, @Param('reminderId') reminderId: string) {
     return this.timer.removeReminder(ctx(req), id, reminderId);
   }
   @Post(':id/links')
+  @GuestAllowed()
   link(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.planning.link(ctx(req), id, body);
   }
   @Delete(':id/links/:otherId')
+  @GuestAllowed()
   unlink(@NestRequest() req: any, @Param('id') id: string, @Param('otherId') otherId: string) {
     return this.planning.unlink(ctx(req), id, otherId);
   }
@@ -225,10 +265,12 @@ export class TaskChatsController {
   constructor(private chats: TaskChatService) {}
 
   @Get()
+  @GuestAllowed()
   list(@NestRequest() req: any, @Query() q: Record<string, string>) {
     return this.chats.list(ctx(req), q);
   }
   @Get('counter')
+  @GuestAllowed()
   counter(@NestRequest() req: any) {
     return this.chats.counter(ctx(req));
   }
@@ -241,26 +283,32 @@ export class TaskBoardController {
   constructor(private planner: PlannerService) {}
 
   @Get()
+  @GuestAllowed()
   board(@NestRequest() req: any, @Query() q: Record<string, string>) {
     return this.planner.board(ctx(req), q);
   }
   @Get('stages')
+  @GuestAllowed()
   stages(@NestRequest() req: any) {
     return this.planner.stages(ctx(req));
   }
   @Post('stages')
+  @GuestAllowed()
   add(@NestRequest() req: any, @Body() body: any) {
     return this.planner.add(ctx(req), body);
   }
   @Put('stages/:id')
+  @GuestAllowed()
   change(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.planner.change(ctx(req), id, body);
   }
   @Delete('stages/:id')
+  @GuestAllowed()
   remove(@NestRequest() req: any, @Param('id') id: string) {
     return this.planner.remove(ctx(req), id);
   }
   @Put('tasks/:id')
+  @GuestAllowed()
   place(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.planner.place(ctx(req), id, body);
   }
@@ -455,6 +503,7 @@ export class TaskSettingsController {
   constructor(private departments: DepartmentsService) {}
 
   @Get()
+  @GuestAllowed()
   get(@NestRequest() req: any) {
     return this.departments.settings(ctx(req));
   }
@@ -464,12 +513,41 @@ export class TaskSettingsController {
   }
 }
 
+/** Inviting guests to a project (COL-10). Closed to guests themselves. */
+@Controller('projects/:id/guests')
+@UseGuards(AuthGuard)
+export class ProjectGuestsController {
+  constructor(private guests: ProjectGuestsService) {}
+
+  @Get()
+  list(@NestRequest() req: any, @Param('id') id: string) {
+    return this.guests.list(ctx(req), id);
+  }
+  @Post()
+  invite(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.guests.invite(ctx(req), id, body);
+  }
+  @Post('link')
+  link(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.guests.link(ctx(req), id, body?.fresh === true);
+  }
+  @Delete('link')
+  closeLink(@NestRequest() req: any, @Param('id') id: string) {
+    return this.guests.closeLink(ctx(req), id);
+  }
+  @Delete(':inviteId')
+  cancel(@NestRequest() req: any, @Param('id') id: string, @Param('inviteId') inviteId: string) {
+    return this.guests.cancel(ctx(req), id, inviteId);
+  }
+}
+
 @Controller('projects')
 @UseGuards(AuthGuard)
 export class ProjectsController {
   constructor(private projects: ProjectsService, private chats: ProjectChatsService, private planning: PlanningService) {}
 
   @Get()
+  @GuestAllowed()
   async list(@NestRequest() req: any, @Query() q: any) {
     return { projects: await this.projects.listProjects(ctx(req), q) };
   }
@@ -486,6 +564,7 @@ export class ProjectsController {
     return this.projects.setOwner(ctx(req), id, body);
   }
   @Get(':id/chats')
+  @GuestAllowed()
   chatList(@NestRequest() req: any, @Param('id') id: string) {
     return this.chats.list(ctx(req), id);
   }
@@ -502,6 +581,7 @@ export class ProjectsController {
     return this.chats.move(ctx(req), id, body);
   }
   @Get(':id/picture')
+  @GuestAllowed()
   async picture(@NestRequest() req: any, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
     return sendFile(res, await this.chats.picture(ctx(req), id), true);
   }
@@ -514,6 +594,7 @@ export class ProjectsController {
     return this.chats.removePicture(ctx(req), id);
   }
   @Get(':id')
+  @GuestAllowed()
   get(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.getProject(ctx(req), id);
   }
@@ -526,6 +607,7 @@ export class ProjectsController {
     return this.projects.deleteProject(ctx(req), id);
   }
   @Get(':id/board')
+  @GuestAllowed()
   board(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.getBoard(ctx(req), id);
   }
@@ -534,6 +616,7 @@ export class ProjectsController {
     return this.projects.join(ctx(req), id);
   }
   @Post(':id/chat')
+  @GuestAllowed()
   chat(@NestRequest() req: any, @Param('id') id: string) {
     return this.projects.openChat(ctx(req), id);
   }
@@ -546,6 +629,7 @@ export class ProjectsController {
     return this.projects.setRole(ctx(req), id, userId, body);
   }
   @Delete(':id/members/:userId')
+  @GuestAllowed()
   removeMember(@NestRequest() req: any, @Param('id') id: string, @Param('userId') userId: string) {
     return this.projects.removeMember(ctx(req), id, userId);
   }
@@ -564,10 +648,12 @@ export class ProjectsController {
 
   // Scrum (TSK-10)
   @Get(':id/scrum')
+  @GuestAllowed()
   scrum(@NestRequest() req: any, @Param('id') id: string) {
     return this.planning.scrum(ctx(req), id);
   }
   @Post(':id/scrum/place')
+  @GuestAllowed()
   place(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.planning.place(ctx(req), id, body);
   }

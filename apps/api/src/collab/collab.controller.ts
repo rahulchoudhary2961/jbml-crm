@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards, Request as NestRequest } from '@nestjs/common';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { GuestAllowed } from '../auth/guest-allowed.js';
 import { ChatService } from './chat.service.js';
 import { NotificationsService } from './notifications.service.js';
 import { SearchService } from './search.service.js';
@@ -17,6 +18,7 @@ export class CollabController {
   ) {}
 
   @Get('chats')
+  @GuestAllowed()
   list(@NestRequest() req: any) {
     return this.chat.listChats(ctx(req));
   }
@@ -32,21 +34,25 @@ export class CollabController {
   }
 
   @Get('chats/:id/messages')
+  @GuestAllowed()
   messages(@NestRequest() req: any, @Param('id') id: string, @Query() q: { before?: string }) {
     return this.chat.getMessages(ctx(req), id, q);
   }
 
   @Post('chats/:id/messages')
+  @GuestAllowed()
   send(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.chat.send(ctx(req), id, body);
   }
 
   @Post('chats/:id/read')
+  @GuestAllowed()
   read(@NestRequest() req: any, @Param('id') id: string) {
     return this.chat.markRead(ctx(req), id);
   }
 
   @Put('chats/:id/mute')
+  @GuestAllowed()
   mute(@NestRequest() req: any, @Param('id') id: string, @Body() body: { muted?: boolean }) {
     return this.chat.setMuted(ctx(req), id, !!body?.muted);
   }
@@ -67,26 +73,31 @@ export class CollabController {
   }
 
   @Post('chats/:id/leave')
+  @GuestAllowed()
   leave(@NestRequest() req: any, @Param('id') id: string) {
     return this.chat.leave(ctx(req), id);
   }
 
   @Put('messages/:id')
+  @GuestAllowed()
   edit(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.chat.editMessage(ctx(req), id, body);
   }
 
   @Post('messages/:id/task')
+  @GuestAllowed()
   task(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.chat.taskFromMessage(ctx(req), id, body);
   }
 
   @Get('notifications')
+  @GuestAllowed()
   notificationsList(@NestRequest() req: any) {
     return this.notifications.list(ctx(req));
   }
 
   @Post('notifications/read')
+  @GuestAllowed()
   notificationsRead(@NestRequest() req: any, @Body() body: { ids?: string[] }) {
     return this.notifications.markRead(ctx(req), body?.ids);
   }

@@ -9,7 +9,7 @@ import { deadlinePresets } from './working-days.js';
 export const TASK_VIEWS = ['involved', 'responsible', 'assisting', 'created', 'following', 'all'] as const;
 export const TASK_FILTERS = ['overdue', 'almost', 'due_today', 'deferred', 'open', 'done', 'unread', 'review', 'favourite', 'focus', 'any'] as const;
 export const DUE_PRESETS = ['today', 'tomorrow', 'this_week', 'next_week', 'this_month', 'none'] as const;
-const NAME_OF = (id: string) => `(SELECT lower(COALESCE(m.full_name, m.email)) FROM tenant_members() m WHERE m.id = ${id})`;
+const NAME_OF = (id: string) => `(SELECT lower(COALESCE(m.full_name, m.email)) FROM project_people() m WHERE m.id = ${id})`;
 export const TASK_SORTS = { deadline: 't.deadline', created: 't.created_at', updated: 't.activity_at', responsible: NAME_OF('t.responsible_id'), creator: NAME_OF('t.created_by'), project: '(SELECT lower(p.name) FROM projects p WHERE p.id = t.project_id)',
   time: '(SELECT sum(e.seconds) FROM task_time_entries e WHERE e.task_id = t.id)', tags: `NULLIF(lower(array_to_string(t.tags, ',')), '')`, record: `lower(${RELATED_NAME})`, title: 'lower(t.title)', number: 't.number', priority: `array_position(ARRAY['low','normal','high'], t.priority)`, status: `array_position(ARRAY['new','in_progress','waiting','review','done'], t.status)`, completed: 't.completed_at' } as const;
 type View = (typeof TASK_VIEWS)[number];
@@ -126,7 +126,7 @@ async function clauses(client: Q, ctx: Ctx, q: ListQuery, add: (v: unknown) => s
     // Title, description, number, project, tags, people, checklist text and the linked record's name.
     out.push(`(t.title ILIKE ${like} OR t.description ILIKE ${like} ${number ? `OR t.number = ${add(Number(number[1]))}::int` : ''}
       OR t.project_id IN (SELECT id FROM projects WHERE name ILIKE ${like}) OR EXISTS (SELECT 1 FROM unnest(t.tags) x WHERE x ILIKE ${like})
-      OR EXISTS (SELECT 1 FROM tenant_members() m WHERE (m.full_name ILIKE ${like} OR m.email ILIKE ${like}) AND (m.id IN (t.responsible_id, t.created_by) OR EXISTS (SELECT 1 FROM task_participants p WHERE p.task_id = t.id AND p.user_id = m.id)))
+      OR EXISTS (SELECT 1 FROM project_people() m WHERE (m.full_name ILIKE ${like} OR m.email ILIKE ${like}) AND (m.id IN (t.responsible_id, t.created_by) OR EXISTS (SELECT 1 FROM task_participants p WHERE p.task_id = t.id AND p.user_id = m.id)))
       OR EXISTS (SELECT 1 FROM task_checklist_items c WHERE c.task_id = t.id AND c.text ILIKE ${like}) OR ${RELATED_NAME} ILIKE ${like})`);
   }
   const custom = Object.entries(q).filter(([k, v]) => /^cf_[0-9a-f]{10}$/.test(k) && typeof v === 'string' && v !== '');

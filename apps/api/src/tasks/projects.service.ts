@@ -59,7 +59,7 @@ export class ProjectsService {
   async listProjects(ctx: Ctx, q: { archived?: string; mine?: string; search?: string } = {}) {
     const search = typeof q.search === 'string' && q.search.trim() ? `%${q.search.trim().slice(0, 100).replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
     const result = await this.db.query(
-      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.created_by, p.created_at, p.avatar_file_id AS avatar_id,
+      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.created_by, p.created_at, p.avatar_file_id AS avatar_id, project_has_guests(p.id) AS has_guests,
               n.task_count, n.open_count, n.overdue_count, me.role AS my_role, (SELECT m.user_id FROM project_members m WHERE m.project_id = p.id AND m.role = 'owner') AS owner_id,
               COALESCE((SELECT array_agg(m.user_id ORDER BY m.role = 'owner' DESC) FROM project_members m WHERE m.project_id = p.id), '{}') AS member_ids
        FROM projects p LEFT JOIN project_members me ON me.project_id = p.id AND me.user_id = $1
@@ -155,7 +155,7 @@ export class ProjectsService {
 
   private async loadProject(client: PoolClient, projectId: string): Promise<Record<string, any> & Loaded> {
     const project = UUID.test(projectId) ? (await client.query(
-      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.permissions, p.created_by, p.created_at, p.avatar_file_id AS avatar_id, p.default_tool, p.history_for_new, p.notify, project_chat(p.id) AS chat_id, is_chat_member(project_chat(p.id)) AS in_chat,
+      `SELECT p.id, p.name, p.description, p.goal, p.tags, p.is_private, p.start_date, p.due_date, p.archived_at, p.permissions, p.created_by, p.created_at, p.avatar_file_id AS avatar_id, project_has_guests(p.id) AS has_guests, p.default_tool, p.history_for_new, p.notify, project_chat(p.id) AS chat_id, is_chat_member(project_chat(p.id)) AS in_chat,
               (SELECT c.auto_delete_hours FROM chats c WHERE c.id = project_chat(p.id)) AS auto_delete_hours,
               COALESCE((SELECT json_agg(json_build_object('id', d.id, 'name', d.name) ORDER BY d.name) FROM project_departments x JOIN departments d ON d.id = x.department_id WHERE x.project_id = p.id), '[]') AS departments
          FROM projects p WHERE p.id = $1`, [projectId]
@@ -284,7 +284,8 @@ export class ProjectsService {
       }
       // Their tasks here stay theirs: whoever takes part in a task sees that task, and no more of a private project.
       await client.query(`DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, [projectId, userId]);
-      if (userId === ctx.userId && project.is_private) return { left: true };
+      // Out of a private project, and for a guest out of any, there is nothing left to show.
+      if (userId === ctx.userId && !(await client.query(`SELECT 1 FROM projects WHERE id = $1`, [projectId])).rows.length) return { left: true };
       return this.loadProject(client, projectId);
     }, ctx);
   }
