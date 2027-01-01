@@ -10,8 +10,8 @@ Written 26 Dec 2026. This plan compares the Tasks and Projects sections of Bitri
 
 ## Decisions
 
-1. **Where the PRD, our design and Bitrix24 differ, the PRD and design win.** We keep five statuses: New (Bitrix24 "Pending"), In progress, Waiting ("Deferred"), In review ("Pending review") and Done ("Completed"). We keep Low priority, and comments on the task page instead of a chat beside the task.
-2. **Who sees tasks.** Bitrix24 shows an employee only their own tasks. Our PRD has "All team tasks" and CRM to-do counts that rely on it, so seeing all tasks stays the default. A role can switch it off; then a person sees tasks they take part in, tasks of their department's people if they head it, and tasks of projects that allow it. The database enforces it.
+1. **Where Bitrix24's own pages and our PRD or design differ, Bitrix24 is followed** (owner, 1 Jan 2027: "same as it is written"; before that the PRD won). Five statuses: New (Bitrix24 "Pending"), In progress, Deferred, In review ("Pending review") and Done ("Completed"). Low priority stays as an extra. A task has a chat beside it, with the changes in it. What was compared and built: [TASKS-GAPS.md](TASKS-GAPS.md).
+2. **Who sees tasks.** As in Bitrix24, an employee sees the tasks they take part in and those of their projects; the head of a department also sees their people's. Until 1 Jan 2027 everyone saw all tasks. **Tasks, Access permissions** switches it for a role ("View all tasks in their department" and "View all tasks in other departments"). The database enforces it.
 3. **Who changes tasks.** As in Bitrix24: the creator, the assignee's or creator's department head, owners and admins change everything. The assignee works on the task (status, checklist ticks, time, comments, files, summaries, tags), may pass it on, and may move the deadline when the task allows it. A role can let assignees edit fully. A project has its own rules for its tasks.
 4. **One place decides status.** The task page, list, boards, group actions, subtasks and automation use one function, so approval and the required summary cannot be skipped by dragging a card. CRM rules and workflows ("end tasks") and removing or remapping a board column close tasks as the system and skip both checks.
 5. **Working days** come from the company working hours and days off that automation already uses.
@@ -40,27 +40,27 @@ Written 26 Dec 2026. This plan compares the Tasks and Projects sections of Bitri
 
 ## Status
 
+**1 Jan 2027:** compared again with 17 Bitrix24 pages and every difference built that does not need an outside service, in migrations 231 to 239: access permissions, short form and deadline presets, several assignees, roles and filters, deadline and planner boards, task chats, template access, new projects with chats, feed, calendar and files, automation on three boards, and guests. See [TASKS-GAPS.md](TASKS-GAPS.md).
+
 All six phases are built (29 Dec 2026): TSK-01 to TSK-05, TSK-07 to TSK-21 and ADM-07 in its small form. Checked with API tests, a browser run of the main flows at desktop width, every screen opened at 1280 px and 390 px, and 10,000 tasks in one company (every list and report under 1.6 s).
 
 Known gaps:
 
-- **Reminders and overdue notices come in the app only.** Email needs a real provider; the app has a test one.
-- **A task from a message** (TSK-06) works from a chat message only. The feed and an inbox for email are not built yet.
+- **Email** reminders, rule emails and guest invitations wait in the app's outbox until a mail provider is connected. Guests invited by phone number get no SMS: the link is shown to pass on.
+- **Guests** do not create meetings, invite people or use templates, flows, reports, import or export.
+- **A task from a message** (TSK-06) works from a chat message only. The company-wide feed and an inbox for email are not built yet, so a rule that posts in the feed works only for tasks in a project.
 - **Departments** can be imported from Excel and rearranged by drag and drop (31 Dec 2026). Owners, admins and roles with “Change departments” may edit them (migration 144).
 - **Gantt:** a task with subtasks shows as a group bar. Its own dates and links are changed on its task page.
-- **Project files** are the files of its tasks; there is no folder tree (COL-06).
+- **Project files** are those of its tasks and the ones added to the project; there is no folder tree (COL-06).
 
 ## Not planned, and why
 
 | Bitrix24 feature | Why |
 |---|---|
 | Cowork (AI) in tasks, tasks from voice messages, AI project reports | The PRD's AI assistant is after launch and no AI provider is chosen |
-| Calls and video from a task, meetings in a project | COL-05 is after launch and needs a provider |
-| Project feed, Drive with folders and online documents, open slots, polls | COL-01, COL-06 and COL-08 are after launch. A project has the files of its tasks and a calendar of its deadlines |
-| Guests from outside the company | COL-10: needs sign-in without a seat, a billing decision |
-| Task chats in the messenger, chat width, auto-delete of messages | Comments stay on the task page (decision 1) |
+| Calls and video from a task or a meeting | COL-05 is after launch and needs a provider. Project meetings take a place or a link |
+| Company-wide feed, Drive with folders and online documents, open slots, polls | COL-01, COL-06 and COL-08 are after launch. A project has its own feed, files and calendar |
 | BI Builder datasets and SQL | CRM-18 (report builder) is not planned; the reports and the export cover the same facts |
 | Mobile app | MOB-01 to MOB-05 are after launch; every screen works at phone width |
-| Request access to a task from a link | Everyone sees all tasks unless a role says otherwise |
-| Planner with personal columns, planning poker, stand-up, Scrum epics | Not in the PRD |
+| Planning poker, stand-up, Scrum epics | Not in the pages given and not in the PRD |
 | Limits by plan | Plans do not limit tasks yet |

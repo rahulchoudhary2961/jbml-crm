@@ -182,23 +182,23 @@ Tasks are what employees open every day, so tasks, projects and the board view s
 | TSK-02 | My tasks: list, board and calendar views with filters such as due today, overdue and assigned by me | P0 | Counts on each filter match the list behind it. |
 | TSK-03 | Projects that group tasks, with members, stages and their own permissions | P0 | People outside a private project cannot find its tasks in search. |
 | TSK-04 | Board view with custom columns and drag and drop | P0 | Moving a card changes the task's status and logs who moved it. |
-| TSK-05 | Task page with comments, @mentions, subtasks and a full history of changes | P0 | Every field change shows who made it and when. |
+| TSK-05 | Task page with a chat beside it (messages, files, @mentions, changes), subtasks and a full history of changes | P0 | Every field change shows who made it and when. |
 | TSK-06 | Create a task from a chat message, feed post or email | P0 | The new task links back to the message it came from. |
-| TSK-07 | Recurring tasks and task templates | P1 | A recurring task creates its next copy when the current one is closed or on schedule. |
+| TSK-07 | Recurring tasks and task templates, each open only to those given access | P1 | A recurring task creates its next copy when the current one is closed or on schedule. |
 | TSK-08 | Reminders before the due time and escalation of overdue tasks to the department head | P1 | Escalation follows the department structure from the admin control panel. |
 | TSK-09 | Dependencies and a Gantt chart | P1 | Moving a task in the chart moves the tasks that depend on it. |
 | TSK-10 | Scrum: backlog, sprints, story points and a burndown chart | P1 | Closing a sprint moves unfinished items to the backlog or the next sprint, as chosen. |
 | TSK-11 | Time spent on tasks: start and stop timer or manual entry, with reports by person and project | P1 | Time totals in reports match the sum of entries on the tasks. |
 | TSK-12 | On-time completion report per person and department | P2 | Shows tasks closed on time as a share of tasks due in the period. |
 | TSK-13 | Control of a task: approval on completion, required status summary, rules for changing the deadline, skip weekends, closing together with subtasks | P0 | A task with approval that the assignee completes, from any screen, waits in review until the creator accepts it or sends it back. |
-| TSK-14 | Rights on tasks by part in the task, role, department and project; deleted tasks go to the recycle bin for 30 days | P0 | A person without the right gets a plain refusal, and a restored task has its comments and history. |
+| TSK-14 | Rights on tasks by part in the task, role, department and project: an employee sees the tasks they take part in, a department head those of their people, and roles change both; deleted tasks go to the recycle bin for 30 days | P0 | A person without the right gets a plain refusal, and a restored task has its comments and history. |
 | TSK-15 | Several checklists on a task, with sub-items, important items, order and copy | P1 | A copied checklist has the same items, all open. |
 | TSK-16 | Task list filters, saved views, group actions, favourites, mute, unread comments, export and import | P1 | Counts match the list, and a group action names what it could not change. |
 | TSK-17 | Custom fields on tasks | P1 | A required field stops a save until it is filled in. |
-| TSK-18 | Project page: goal, dates, tags, owner, moderators, join and leave, permissions, archive, chat, files and calendar | P1 | Only the owner changes permissions, and people who are not members cannot find a private project. |
+| TSK-18 | Project page: goal, dates, tags, owner, moderators, join and leave, permissions, archive, chats, feed, calendar with meetings, files, and guests from outside (COL-10) | P1 | Only the owner changes permissions, and people who are not members cannot find a private project. |
 | TSK-19 | Task efficiency per person: share of tasks not overdue in a period | P2 | The number opens the tasks behind it. |
 | TSK-20 | Flows: a queue of similar tasks given to a team in turn, by a manager or taken by members | P2 | Two tasks sent at once go to two different people in the queue. |
-| TSK-21 | Rules on the stages of a project board | P2 | A card entering the stage runs each rule once. |
+| TSK-21 | Rules and triggers on the stages of a project, on task statuses and on a person's own planner | P2 | A card entering the stage runs each rule once. |
 
 ## Functional requirements: HR and automation
 

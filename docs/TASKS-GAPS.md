@@ -94,8 +94,12 @@ State: **have** before this work · **gap** to build · **built** in this work.
 
 | What the documents say | State |
 |---|---|
-| Invite by a link that can be renewed, by email or phone; guests work only inside the project | gap |
-| The project and the guest are marked green; invitations show in the main chat | gap |
+| Invite by a link that can be renewed, by email or phone number; guests chat, work on tasks and join meetings of the project and reach nothing else | built (the SMS itself needs a provider: the link is shown to pass on) |
+| The project, its main chat and the guest are marked green; invitations and who joined show in the main chat | built |
+
+## Rule for new tables and routes
+
+A guest is shut out of every table and route by default (migration 239). A new table with row-level security needs its own restrictive `guest_closed` policy, or must be named as open in `guest-access.spec.ts`; a new route is refused to guests unless its handler has `@GuestAllowed()`. The test fails for a table that is neither.
 
 ## Cannot be built without an outside service
 
