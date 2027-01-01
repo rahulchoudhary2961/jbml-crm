@@ -74,8 +74,8 @@ function ActiveNavList() {
   // The company's own record types (CRM-47) the person may read, as a group after CRM.
   const types = useRecordTypes();
   const extra: NavGroup[] = types?.length ? [{ title: 'Record types', items: types.map((t) => ({ label: t.name, href: `/records/${t.id}`, icon: ICONS[t.icon] ?? ICONS.file, built: true })) }] : [];
-  // Real counts only: unread chats on Messenger.
-  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats }} hidden={mode === 'simple' ? ['/leads'] : []} extra={extra} />;
+  // Real counts only: unread chats on Messenger, news in the person's tasks on My tasks.
+  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats, '/tasks': live.unreadTasks }} hidden={mode === 'simple' ? ['/leads'] : []} extra={extra} />;
 }
 
 function NavList({ pathname, badges = {}, hidden = [], extra = [] }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[]; extra?: NavGroup[] }) {

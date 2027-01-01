@@ -2,7 +2,7 @@
 import { apiUpload } from './documents';
 import { api, fromIstInput, toIstInput, type RemindWho, type TaskDetail, type TaskPriority } from './tasks';
 
-export const MAX_TASK_FILES = 20;
+export const MAX_TASK_FILES = 100;
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
 interface Kept { text: string; is_important?: boolean; helper_ids?: string[]; watcher_ids?: string[]; assignee_id?: string | null; items?: Kept[] }
@@ -153,7 +153,7 @@ export function draftOfTemplate(title: string, data: Record<string, unknown>): T
   });
 }
 
-/** A copy of a task: everything the form holds, checklists open again. Files, comments and time stay with the first one. */
+/** A copy of a task: everything the form holds, checklists open again. Files, messages and time stay with the first one. */
 export function draftOfTask(t: TaskDetail): TaskDraft {
   const nest = (items: TaskDetail['checklist'], parent: string | null = null): Kept[] => items.filter((i) => i.parent_item_id === parent).map((i) => ({ text: i.text, is_important: i.is_important, helper_ids: i.helper_ids, watcher_ids: i.watcher_ids, items: nest(items, i.id) }));
   return {
@@ -177,8 +177,8 @@ export function sortTaskFiles(files: File[], have: number): { good: File[]; prob
   }
   return { good, problems };
 }
-export const sendTaskFile = (taskId: string, file: File, resultId?: string, itemId?: string) =>
-  apiUpload<TaskDetail>(`/tasks/${taskId}/files?${new URLSearchParams({ name: file.name, type: file.type || 'application/octet-stream', ...(resultId ? { result_id: resultId } : {}), ...(itemId ? { item_id: itemId } : {}) })}`, file, 'POST');
+export const sendTaskFile = (taskId: string, file: File, resultId?: string, itemId?: string, forMessage = false) =>
+  apiUpload<TaskDetail>(`/tasks/${taskId}/files?${new URLSearchParams({ name: file.name, type: file.type || 'application/octet-stream', ...(resultId ? { result_id: resultId } : {}), ...(itemId ? { item_id: itemId } : {}), ...(forMessage ? { message: '1' } : {}) })}`, file, 'POST');
 
 /** Reminders and files go after the task itself exists. Whatever does not go in is named; the task is kept. */
 export async function finishTask(task: TaskDetail, files: File[], reminders: DraftReminder[], lists: DraftList[] = []): Promise<string[]> {

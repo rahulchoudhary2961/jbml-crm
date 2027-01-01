@@ -10,6 +10,7 @@ import { PeopleService } from './people.service.js';
 import { PlannerService } from './planner.service.js';
 import { PlanningService } from './planning.service.js';
 import { ProjectsService } from './projects.service.js';
+import { TaskChatService } from './task-chat.service.js';
 import { TaskIoService } from './task-io.service.js';
 import { TaskRolesService } from './task-roles.service.js';
 import { TaskReportsService } from './task-reports.service.js';
@@ -35,7 +36,7 @@ export class PeopleController {
 @Controller('tasks')
 @UseGuards(AuthGuard)
 export class TasksController {
-  constructor(private tasks: TasksService, private work: TaskWorkService, private io: TaskIoService, private planning: PlanningService, private timer: TaskTimerService) {}
+  constructor(private tasks: TasksService, private work: TaskWorkService, private io: TaskIoService, private planning: PlanningService, private timer: TaskTimerService, private chats: TaskChatService) {}
 
   @Get()
   list(@NestRequest() req: any, @Query() q: Record<string, string>) {
@@ -105,6 +106,20 @@ export class TasksController {
     return this.tasks.addComment(ctx(req), id, body);
   }
 
+  // The task's chat (TSK-05)
+  @Get(':id/chat')
+  chat(@NestRequest() req: any, @Param('id') id: string, @Query('before') before?: string) {
+    return this.chats.chat(ctx(req), id, { before });
+  }
+  @Put(':id/comments/:messageId')
+  changeMessage(@NestRequest() req: any, @Param('id') id: string, @Param('messageId') messageId: string, @Body() body: any) {
+    return this.chats.change(ctx(req), id, messageId, body);
+  }
+  @Delete(':id/comments/:messageId')
+  removeMessage(@NestRequest() req: any, @Param('id') id: string, @Param('messageId') messageId: string) {
+    return this.chats.remove(ctx(req), id, messageId);
+  }
+
   // Checklists (TSK-15)
   @Post(':id/checklists')
   addList(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
@@ -169,7 +184,7 @@ export class TasksController {
 
   // Files (TSK-01): the bytes are the request's body (up to 5 MB); the name and type are in the address.
   @Post(':id/files')
-  async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string; result_id?: string; item_id?: string }) {
+  async addFile(@Req() req: Request & { tenantId: string; userId: string }, @Param('id') id: string, @Query() q: { name?: string; type?: string; result_id?: string; item_id?: string; message?: string }) {
     return this.work.addFile(ctx(req), id, q, await readBody(req, MAX_FILE_BYTES));
   }
   // Only ever sent as an attachment, so none can open as a page here.
@@ -198,6 +213,22 @@ export class TasksController {
   @Delete(':id/links/:otherId')
   unlink(@NestRequest() req: any, @Param('id') id: string, @Param('otherId') otherId: string) {
     return this.planning.unlink(ctx(req), id, otherId);
+  }
+}
+
+/** Every task chat of the person in one list (TSK-05). */
+@Controller('task-chats')
+@UseGuards(AuthGuard)
+export class TaskChatsController {
+  constructor(private chats: TaskChatService) {}
+
+  @Get()
+  list(@NestRequest() req: any, @Query() q: Record<string, string>) {
+    return this.chats.list(ctx(req), q);
+  }
+  @Get('counter')
+  counter(@NestRequest() req: any) {
+    return this.chats.counter(ctx(req));
   }
 }
 

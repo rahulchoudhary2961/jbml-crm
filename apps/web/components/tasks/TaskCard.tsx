@@ -64,8 +64,8 @@ export function TaskCardView({ task, people, now, statuses, onMove, moveOptions,
         </span>
         <span className="flex items-center gap-2 whitespace-nowrap text-ink-500">
           {!!task.file_count && <span className="inline-flex items-center" aria-label={`${task.file_count} files`}><Paperclip size={12} aria-hidden />{task.file_count}</span>}
-          {task.unread_count ? <span className="rounded-full bg-danger px-1 text-2xs font-semibold text-white" aria-label={`${task.unread_count} new comments`}>{task.unread_count}</span> : null}
-          {task.comment_count === 0 ? 'No comments' : `${task.comment_count} comment${task.comment_count === 1 ? '' : 's'}`}
+          {task.unread_count ? <span className={cn('rounded-full px-1 text-2xs font-semibold text-white', task.loud_count ? 'bg-danger' : 'bg-ink-500')} aria-label={`${task.unread_count} new in its chat`}>{task.unread_count}</span> : null}
+          {task.comment_count === 0 ? 'No messages' : `${task.comment_count} message${task.comment_count === 1 ? '' : 's'}`}
         </span>
       </div>
       {!still && (moveOptions || (statuses && onMove)) && (

@@ -282,7 +282,7 @@ export function ResultsCard({ task, people, me, run, busy, onError }: CardProps 
     <section className={panelClass} aria-labelledby="res-h">
       <CardHead id="res-h" title={`Status summaries · ${task.results.length}`}>{canWork(task) && text === null && <Button size="sm" onClick={() => setText('')}>+ Summary</Button>}</CardHead>
       {task.results.length === 0 && text === null && (
-        <p className="text-base text-ink-500">{task.require_result ? 'This task needs a summary of what was done before it can be completed.' : 'Write what was done, so nobody has to read every comment.'}</p>
+        <p className="text-base text-ink-500">{task.require_result ? 'This task needs a summary of what was done before it can be completed.' : 'Write what was done, so nobody has to read every message.'}</p>
       )}
       <ul className="flex flex-col gap-3">
         {task.results.map((r) => (

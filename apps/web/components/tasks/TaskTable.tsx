@@ -135,7 +135,7 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
                     </button>
                     <div className="min-w-0">
                       <Link href={`/tasks/${t.id}`} className={cn('font-medium hover:underline', done ? 'text-ink-500 line-through' : 'text-ink')}>{t.title}</Link>
-                      {!!t.unread_count && <span className="ml-2 rounded-full bg-danger px-1 text-2xs font-semibold text-white" title={`${t.unread_count} new comments`}>{t.unread_count}<span className="sr-only"> new comments</span></span>}
+                      {!!t.unread_count && <span className={cn('ml-2 rounded-full px-1 text-2xs font-semibold text-white', t.loud_count ? 'bg-danger' : 'bg-ink-500')} title={`${t.unread_count} new in its chat`}>{t.unread_count}<span className="sr-only"> new comments</span></span>}
                       {t.favourite && <Star size={12} aria-label="Favourite" className="ml-1 inline fill-current text-warning" />}
                       {t.repeats && <Repeat size={12} aria-label="Repeats" className="ml-1 inline text-ink-500" />}
                       {t.is_milestone && <Flag size={12} aria-label="Milestone" className="ml-1 inline text-ink-500" />}
@@ -151,7 +151,7 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
                     actions={[
                       { label: t.favourite ? 'Remove from favourites' : 'Add to favourites', onSelect: () => actions.mark(t, { favourite: !t.favourite }) },
                       { label: t.muted ? 'Unmute' : 'Mute notifications', onSelect: () => actions.mark(t, { muted: !t.muted }) },
-                      ...(t.unread_count ? [{ label: 'Mark comments as read', onSelect: () => actions.mark(t, { read: true }) }] : []),
+                      ...(t.unread_count ? [{ label: 'Mark as read', onSelect: () => actions.mark(t, { read: true }) }] : []),
                       ...(actions.copy ? [{ label: 'Copy the task', onSelect: () => actions.copy!(t) }] : []),
                       { label: 'Delete', danger: true, onSelect: () => actions.remove(t) },
                     ]}

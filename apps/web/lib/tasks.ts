@@ -51,7 +51,9 @@ export interface TaskCard {
   time_spent?: number;
   my_timer_since?: string | null;
   timer_user_ids?: string[];
+  /** New messages and changes for the person; `loud_count` leaves out a muted task. */
   unread_count?: number;
+  loud_count?: number;
   favourite?: boolean;
   muted?: boolean;
   file_count?: number;
@@ -109,6 +111,23 @@ export interface TaskFile {
   added_by: string;
   added_at: string;
   checklist_item_id?: string | null;
+  comment_id?: string | null;
+}
+/** A message in a task's chat, and a change shown between the messages (TSK-05). */
+export interface TaskChatMessage {
+  id: string; author_id: string; body: string; mentions: string[]; created_at: string; edited_at: string | null; deleted: boolean; pinned: boolean; favourite: boolean; is_summary: boolean;
+  parent: { id: string; author_id: string; body: string; deleted: boolean } | null;
+  files: { id: string; name: string; type: string; size: number }[];
+}
+export interface TaskChange { id: string; actor_id: string; field: string; old_value: string | null; new_value: string | null; created_at: string }
+export type TaskChatItem = ({ kind: 'message' } & TaskChatMessage) | ({ kind: 'change' } & TaskChange);
+export interface TaskChatView {
+  task: { id: string; number: number; title: string; status: TaskStatus; deadline: string | null; is_overdue: boolean; muted: boolean; last_read_at: string | null; may_work: boolean };
+  items: TaskChatItem[]; before: string | null; pinned: TaskChatMessage[]; favourites: TaskChatMessage[];
+}
+export interface TaskChatRow {
+  id: string; number: number; title: string; status: TaskStatus; is_overdue: boolean; muted: boolean; unread: number; loud: number; activity_at: string;
+  last: { kind: 'message' | 'change'; who: string; body: string | null; field: string | null; old_value: string | null; new_value: string | null; created_at: string } | null;
 }
 export type LinkKind = 'finish_start' | 'start_start' | 'finish_finish' | 'start_finish';
 export interface LinkedTask {
@@ -442,6 +461,7 @@ const HISTORY_FIELD: Record<string, string> = {
   checklist_list_added: 'added the checklist',
   checklist_list_removed: 'removed the checklist',
   checklist_list_name: 'renamed the checklist',
+  checklist_complete: 'finished the checklist',
   created_by: 'changed the creator',
   parent_task_id: 'changed the parent task',
   sprint_id: 'changed the sprint',

@@ -12,6 +12,7 @@ import { RecordLink } from '@/components/tasks/RecordLink';
 import { newRepeat, RepeatFields } from '@/components/tasks/RepeatFields';
 import { CardHead, ChecklistCards, FilesCard, LinksCard, panelClass, RemindersCard, ResultsCard, TimeCard, type Run } from '@/components/tasks/TaskCards';
 import { areaClass, Tick } from '@/components/tasks/TaskFields';
+import { TaskChat } from '@/components/tasks/TaskChat';
 import { TaskPicker } from '@/components/tasks/TaskPicker';
 import { Clock } from '@/components/tasks/TimerPill';
 import { useTaskBasics } from '@/components/tasks/use-task-basics';
@@ -21,31 +22,31 @@ import { formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom
 import { daysBetween, draftOfTask, endAfter, readTags } from '@/lib/task-form';
 import { refreshTimer } from '@/lib/task-timer';
 import {
-  api, describeHistory, describeRepeat, formatDate, formatDateTime, formatDay, fromIstInput, hoursText, personById, PRIORITY_LABEL, RELATED_LABEL, relatedHref, STATUS_LABEL, STATUS_TONE, timeAgo, toIstInput,
+  api, describeRepeat, formatDate, formatDateTime, formatDay, fromIstInput, hoursText, personById, PRIORITY_LABEL, RELATED_LABEL, relatedHref, STATUS_LABEL, STATUS_TONE, toIstInput,
   type Person, type Repeat, type TaskDetail, type TaskPriority, type TaskStatus,
 } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
-import { ErrorState, PersonAvatar, StateBox } from '../task-ui';
+import { ErrorState, StateBox } from '../task-ui';
 
 type Dialog = 'deadline' | 'complete' | 'back' | 'people' | 'settings' | 'repeat' | 'parent' | null;
 
+/** `embedded`: beside its chat in a list of chats, without a chat of its own; `version` changes when the chat changed the task. */
+interface Embedded { embedded?: boolean; version?: number; onChanged?: () => void; onGone?: () => void }
+
 /** Task page (TSK-05, TSK-11, TSK-13 to TSK-15). What the person may not do is shown but not offered; the server checks every change again. */
-export function TaskPage({ id }: { id: string }) {
+export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: string } & Embedded) {
   const router = useRouter();
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
   const [gone, setGone] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
   const [title, setTitle] = useState<string | null>(null);
   const [description, setDescription] = useState<string | null>(null);
   const [custom, setCustom] = useState<Record<string, unknown> | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
-  const [comment, setComment] = useState('');
   const [form, setForm] = useState<TaskDefaults | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [showHistory, setShowHistory] = useState(false);
   const { people, me, projects } = useTaskBasics();
   const fields = useCustomFields('task');
 
@@ -53,10 +54,7 @@ export function TaskPage({ id }: { id: string }) {
     try {
       const t = await api<TaskDetail>(`/tasks/${id}`);
       setTask(t);
-      setNow(Date.now());
       setError(null);
-      // Opening the task reads its comments.
-      if (t.unread_count) void api(`/tasks/${id}/marks`, { method: 'PUT', body: { read: true } }).catch(() => {});
     } catch (err) {
       setError(err);
     }
@@ -65,7 +63,7 @@ export function TaskPage({ id }: { id: string }) {
     // Loading data from the API when the page opens is what this effect is for.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
-  }, [load]);
+  }, [load, version]);
   useEffect(() => {
     if (task && fields?.some((f) => f.type === 'record')) void recordNamesFor(fields, [task]).then(setNames);
   }, [task, fields]);
@@ -82,9 +80,9 @@ export function TaskPage({ id }: { id: string }) {
       if (r?.out_of_reach) setGone(true);
       else if (r?.rights) {
         setTask(r as TaskDetail);
-        setNow(Date.now());
       }
       setNotice(null);
+      onChanged?.();
       return true;
     } catch (err) {
       setNotice({ text: err instanceof Error ? err.message : 'Could not save the change', bad: true });
@@ -144,32 +142,25 @@ export function TaskPage({ id }: { id: string }) {
     if (!(await confirmAction(`Delete this task${task.subtasks.length ? ' and its subtasks' : ''}? It stays in the recycle bin for 30 days.`))) return;
     if (await run(async () => { await api(`/tasks/${id}`, { method: 'DELETE' }); })) {
       void refreshTimer();
-      router.push(task.project_id ? `/board?project=${task.project_id}` : '/tasks');
+      if (onGone) onGone();
+      else router.push(task.project_id ? `/board?project=${task.project_id}` : '/tasks');
     }
   };
   const template = () => run(async () => {
     await api('/task-templates', { method: 'POST', body: { from_task_id: id } });
   }).then((ok) => ok && setNotice({ text: 'Saved as a template. Find it under Templates in My tasks.' }));
 
-  const renderComment = (body: string, mentions: string[]) => {
-    const mentioned = people.filter((p) => mentions.includes(p.id));
-    return body.split(/(@[\p{L}\p{N}._-]+)/u).map((part, i) => {
-      const handle = part.startsWith('@') ? part.slice(1).toLowerCase() : null;
-      const hit = handle && mentioned.find((p) => p.email.split('@')[0].toLowerCase() === handle || p.name.split(' ')[0].toLowerCase() === handle);
-      return hit ? <span key={i} className="font-medium text-primary" title={hit.name}>{part}</span> : <span key={i}>{part}</span>;
-    });
-  };
   const record = relatedHref(task);
   const filled = (fields ?? []).filter((f) => formatCustomValue(f, task.custom?.[f.code], { people, names }));
   const rules = [task.needs_approval && `Needs review by ${name(task.created_by)}`, task.require_result && 'Needs a summary', task.auto_complete && 'Completes with its subtasks', task.skip_weekends && 'Skips days off', !task.allow_deadline_change && 'The deadline is fixed'].filter(Boolean) as string[];
 
   return (
     <div className="mx-auto flex max-w-design flex-col gap-4">
-      <nav aria-label="Breadcrumb" className="text-sm text-ink-500">
+      {!embedded && <nav aria-label="Breadcrumb" className="text-sm text-ink-500">
         {task.project_id && task.project_name ? <Link href={`/board?project=${task.project_id}`} className="text-primary hover:underline">{task.project_name ?? 'Project'}</Link> : <Link href="/tasks" className="text-primary hover:underline">My tasks</Link>}
         {task.parent_task_id && <> / <Link href={`/tasks/${task.parent_task_id}`} className="text-primary hover:underline">Task #{task.parent_number ?? '…'}</Link></>}
         {' / '}Task #{task.number}
-      </nav>
+      </nav>}
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
@@ -234,8 +225,8 @@ export function TaskPage({ id }: { id: string }) {
       {review && <p className="rounded-md border border-info-line bg-info-faint p-3 text-base text-info-strong">{r.approve ? 'This task is finished and waits for you: accept it, or send it back with what is missing.' : `Finished, and waiting for ${name(task.created_by)} to accept it.`}</p>}
       {task.flow_waiting && <p className="rounded-md border border-info-line bg-info-faint p-3 text-base text-info-strong">Waiting in the flow “{task.flow_name}” to be given to someone. <Link href="/tasks/flows" className="underline">Open flows</Link></p>}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
+      <div className={cn('grid grid-cols-1 items-start gap-4', !embedded && 'lg:grid-cols-5')}>
+        <div className={cn('flex min-w-0 flex-col gap-4', !embedded && 'lg:col-span-3')}>
           <section className={panelClass} aria-labelledby="desc-h">
             <CardHead id="desc-h" title="Description">{description === null && r.edit && <Button size="sm" onClick={() => setDescription(task.description ?? '')}>Edit</Button>}</CardHead>
             {description !== null ? (
@@ -246,67 +237,6 @@ export function TaskPage({ id }: { id: string }) {
             ) : task.description ? <p className="whitespace-pre-wrap break-words text-base text-ink-700">{task.description}</p> : <p className="text-base text-ink-500">No description yet.</p>}
           </section>
 
-          <ChecklistCards {...cards} />
-          <ResultsCard {...cards} onError={onError} />
-
-          <section className={panelClass} aria-labelledby="sub-h">
-            <CardHead id="sub-h" title={`Subtasks${task.subtasks.length ? ` · ${task.subtasks.filter((s) => s.status === 'done').length} of ${task.subtasks.length} done` : ''}`}>
-              {work && <Button size="sm" onClick={() => setForm({ parent_task_id: task.id, project_id: task.project_id ?? undefined })}>+ Subtask</Button>}
-            </CardHead>
-            {task.subtasks.length === 0 ? <p className="text-base text-ink-500">No subtasks. Break big work into smaller tasks with their own owners.</p> : (
-              <ul className="divide-y divide-line">
-                {task.subtasks.map((s) => (
-                  <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                    <Link href={`/tasks/${s.id}`} className="break-words text-base text-primary hover:underline">{s.title}</Link>
-                    <span className="flex items-center gap-2 text-sm text-ink-500">
-                      {name(s.responsible_id)}{s.deadline && ` · ${formatDate(s.deadline)}`}
-                      <StatusChip tone={s.is_overdue ? 'danger' : STATUS_TONE[s.status]}>{s.is_overdue ? 'Overdue' : STATUS_LABEL[s.status]}</StatusChip>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <FilesCard {...cards} onError={onError} />
-
-          <section className={panelClass} aria-labelledby="com-h">
-            <CardHead id="com-h" title={`Comments · ${task.comments.length}`} />
-            {task.comments.length === 0 && <p className="mb-2 text-base text-ink-500">No comments yet.</p>}
-            <ul className="flex flex-col gap-3">
-              {task.comments.map((c) => (
-                <li key={c.id} className="flex gap-3">
-                  <PersonAvatar person={personById(people, c.author_id)} size="md" />
-                  <div className="min-w-0">
-                    <p className="text-base"><span className="font-semibold">{name(c.author_id)}</span><span className="text-ink-500"> · {timeAgo(c.created_at, now)}</span></p>
-                    <p className="whitespace-pre-wrap break-words text-base text-ink-700">{renderComment(c.body, c.mentions)}</p>
-                    {work && (task.results.some((x) => x.comment_id === c.id) ? <span className="text-sm text-success-strong">Status summary</span> : <button type="button" className="text-sm text-primary hover:underline" disabled={busy} onClick={() => void run(() => api(`/tasks/${id}/results`, { method: 'POST', body: { comment_id: c.id } }))}>Use as the status summary</button>)}
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <form className="mt-3 flex flex-col gap-2" onSubmit={async (e) => { e.preventDefault(); if (comment.trim() && (await run(() => api(`/tasks/${id}/comments`, { method: 'POST', body: { body: comment } })))) setComment(''); }}>
-              <CommentBox value={comment} onChange={setComment} people={people.filter((p) => p.id !== me && p.status !== 'deactivated')} />
-              <div><Button type="submit" size="sm" variant="primary" disabled={busy || !comment.trim()}>Post comment</Button></div>
-            </form>
-          </section>
-
-          <section className={panelClass} aria-labelledby="hist-h">
-            <CardHead id="hist-h" title={`History · ${task.history.length}`}><Button size="sm" onClick={() => setShowHistory((s) => !s)} aria-expanded={showHistory}>{showHistory ? 'Hide' : 'Show'}</Button></CardHead>
-            {showHistory && (
-              <ul className="flex flex-col gap-2 text-sm">
-                {task.history.map((h) => (
-                  <li key={h.id} className="flex flex-wrap justify-between gap-x-3">
-                    <span className="min-w-0 break-words"><span className="font-medium">{name(h.actor_id)}</span> {describeHistory(h, people)}</span>
-                    <span className="whitespace-nowrap text-ink-500">{formatDateTime(h.created_at)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </div>
-
-        <aside className="flex min-w-0 flex-col gap-4">
           <section className={panelClass} aria-label="Task details">
             <dl className="flex flex-col divide-y divide-line text-base">
               <Row label="Responsible">
@@ -385,6 +315,30 @@ export function TaskPage({ id }: { id: string }) {
             {r.edit && <Button size="sm" className="mt-3" onClick={() => setDialog('settings')}>Control, planning and time</Button>}
           </section>
 
+          <ChecklistCards {...cards} />
+          <ResultsCard {...cards} onError={onError} />
+
+          <section className={panelClass} aria-labelledby="sub-h">
+            <CardHead id="sub-h" title={`Subtasks${task.subtasks.length ? ` · ${task.subtasks.filter((s) => s.status === 'done').length} of ${task.subtasks.length} done` : ''}`}>
+              {work && <Button size="sm" onClick={() => setForm({ parent_task_id: task.id, project_id: task.project_id ?? undefined })}>+ Subtask</Button>}
+            </CardHead>
+            {task.subtasks.length === 0 ? <p className="text-base text-ink-500">No subtasks. Break big work into smaller tasks with their own owners.</p> : (
+              <ul className="divide-y divide-line">
+                {task.subtasks.map((s) => (
+                  <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <Link href={`/tasks/${s.id}`} className="break-words text-base text-primary hover:underline">{s.title}</Link>
+                    <span className="flex items-center gap-2 text-sm text-ink-500">
+                      {name(s.responsible_id)}{s.deadline && ` · ${formatDate(s.deadline)}`}
+                      <StatusChip tone={s.is_overdue ? 'danger' : STATUS_TONE[s.status]}>{s.is_overdue ? 'Overdue' : STATUS_LABEL[s.status]}</StatusChip>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <FilesCard {...cards} onError={onError} />
+
           {!!fields?.length && (
             <section className={panelClass} aria-labelledby="cf-h">
               <CardHead id="cf-h" title="Custom fields">{work && custom === null && <Button size="sm" onClick={() => setCustom(task.custom ?? {})}>Edit</Button>}</CardHead>
@@ -401,7 +355,14 @@ export function TaskPage({ id }: { id: string }) {
           <TimeCard {...cards} />
           <LinksCard {...cards} />
           <RemindersCard {...cards} />
-        </aside>
+        </div>
+        {!embedded && (
+          <TaskChat
+            key={id} taskId={id} people={people} me={me} version={task} onTask={setTask} onSeen={load}
+            head={<h2 className="border-b border-line px-4 py-3 text-md font-semibold">Task chat</h2>}
+            className="h-[70vh] rounded-lg border border-line bg-surface lg:sticky lg:top-16 lg:col-span-2 lg:h-[calc(100vh-6rem)]"
+          />
+        )}
       </div>
 
       <NewTaskDialog open={!!form} onClose={() => setForm(null)} onCreated={(t) => (form?.parent_task_id ? void load() : router.push(`/tasks/${t.id}`))} people={people} me={me} projects={projects} defaults={form ?? undefined} />
@@ -409,7 +370,7 @@ export function TaskPage({ id }: { id: string }) {
       {dialog === 'complete' && <TextDialog title="What was done?" label="Status summary" hint="This task asks for a summary before it is completed." save="Save and complete" required onClose={() => setDialog(null)} onSave={async (body) => (await run(() => api(`/tasks/${id}/results`, { method: 'POST', body: { body } }))) && status('done')} />}
       {dialog === 'back' && (
         <TextDialog
-          title="Send the task back" label="What is missing" hint={`${name(task.responsible_id)} gets this as a comment.`} save="Send back" onClose={() => setDialog(null)}
+          title="Send the task back" label="What is missing" hint={`${name(task.responsible_id)} gets this as a message.`} save="Send back" onClose={() => setDialog(null)}
           onSave={async (body) => (!body || (await run(() => api(`/tasks/${id}/comments`, { method: 'POST', body: { body } })))) && status('in_progress')}
         />
       )}
@@ -433,48 +394,6 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     <div className="grid grid-cols-3 items-center gap-2 py-2">
       <dt className="text-ink-500">{label}</dt>
       <dd className="col-span-2 min-w-0 break-words text-ink">{children}</dd>
-    </div>
-  );
-}
-
-/** A comment box that offers people after "@": pick with the mouse or the arrow keys and Enter. Ctrl+Enter posts. */
-function CommentBox({ value, onChange, people }: { value: string; onChange: (v: string) => void; people: Person[] }) {
-  const box = useRef<HTMLTextAreaElement>(null);
-  const [word, setWord] = useState<string | null>(null);
-  const [at, setAt] = useState(0);
-  const found = word === null ? [] : people.filter((p) => p.name.toLowerCase().includes(word) || p.email.toLowerCase().startsWith(word)).slice(0, 6);
-  const look = (el: HTMLTextAreaElement) => {
-    const m = /(?:^|\s)@([\p{L}\p{N}._-]*)$/u.exec(el.value.slice(0, el.selectionStart));
-    setWord(m ? m[1].toLowerCase() : null);
-    setAt(0);
-  };
-  const pick = (p: Person) => {
-    const el = box.current;
-    if (!el) return;
-    const before = el.value.slice(0, el.selectionStart).replace(/@[\p{L}\p{N}._-]*$/u, `@${p.email.split('@')[0]} `);
-    onChange(before + el.value.slice(el.selectionStart));
-    setWord(null);
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(before.length, before.length); });
-  };
-  return (
-    <div className="relative">
-      <textarea
-        ref={box} aria-label="Write a comment" placeholder="Write a comment. Type @ to mention someone." className={cn(areaClass, 'min-h-16')} value={value}
-        onChange={(e) => { onChange(e.target.value); look(e.target); }}
-        onBlur={() => setWord(null)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return e.currentTarget.form?.requestSubmit();
-          if (!found.length) return;
-          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setAt((at + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length); }
-          else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(found[at]); }
-          else if (e.key === 'Escape') setWord(null);
-        }}
-      />
-      {found.length > 0 && (
-        <ul role="listbox" aria-label="People to mention" className="absolute left-0 top-full z-10 mt-1 w-64 rounded-md border border-line bg-surface p-1 shadow-sm">
-          {found.map((p, i) => <li key={p.id} role="option" aria-selected={i === at} className={cn('cursor-pointer rounded px-2 py-1 text-base', i === at && 'bg-surface-subtle')} onMouseDown={(e) => { e.preventDefault(); pick(p); }}>{p.name} <span className="text-sm text-ink-500">@{p.email.split('@')[0]}</span></li>)}
-        </ul>
-      )}
     </div>
   );
 }

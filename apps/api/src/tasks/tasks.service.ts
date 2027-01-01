@@ -58,6 +58,13 @@ const UPDATE_KEYS = new Set([...FIELD_KEYS, 'status', 'responsible_id', 'project
 const MAX_ASSIGNEES = 50;
 const NAMES: Record<string, string> = { created_by: 'the creator', project_id: 'the project', related_id: 'the linked record', parent_task_id: 'the parent task' };
 
+/** How a change is told to those it is for. A change of people, deadline or status, and a new summary, are told where they happen; what is not here is only shown in the chat. */
+const CHANGE_TEXT: Record<string, string> = {
+  title: 'renamed a task', description: 'changed the description', priority: 'changed the priority', tags: 'changed the tags', project_id: 'moved a task to another project', related_id: 'changed the linked record', parent_task_id: 'changed the parent task',
+  checklist_list_added: 'added a checklist', checklist_list_removed: 'removed a checklist', checklist_added: 'added a checklist item', checklist_removed: 'removed a checklist item', checklist_text: 'changed a checklist item', checklist_done: 'ticked a checklist item',
+  checklist_undone: 'unticked a checklist item', checklist_complete: 'finished a checklist', file_added: 'added a file', file_removed: 'removed a file', result_changed: 'changed a status summary', plan_start: 'changed the planned dates', plan_end: 'changed the planned dates', custom: 'changed a field',
+};
+
 /** Tasks (TSK-01 to TSK-06, TSK-13 to TSK-15). Every change of status, from any screen, goes through changeStatus. */
 @Injectable()
 export class TasksService {
@@ -77,13 +84,22 @@ export class TasksService {
     await client.query(`INSERT INTO task_history (tenant_id, task_id, actor_id, field, old_value, new_value) VALUES ($1, $2, $3, $4, $5, $6)`, [
       ctx.tenantId, taskId, ctx.userId, field, historyValue(oldValue), historyValue(newValue),
     ]);
+    if (CHANGE_TEXT[field]) await this.announce(client, ctx, taskId, field, CHANGE_TEXT[field]);
+  }
+
+  /** Tells everyone a change is for, by their part in the task (25844487). `told` are those who already heard it in words of their own. */
+  async announce(client: PoolClient, _ctx: Ctx, taskId: string, field: string, text: string, told: (string | null | undefined)[] = []) {
+    await client.query(
+      `SELECT task_announce($1, $2, COALESCE((SELECT COALESCE(full_name, email) FROM tenant_members() WHERE id = NULLIF(current_setting('app.user_id', true), '')::uuid), 'The app') || ' ' || $3 || ': ' || title, $4::uuid[]) FROM tasks WHERE id = $1`,
+      [taskId, field, text, told.filter((u) => !!u)]
+    );
   }
 
   /** Tells people about a task, except those who muted it. */
   async tell(client: PoolClient, ctx: Ctx, taskId: string, users: (string | null | undefined)[], type: string, title: string) {
     const ids = [...new Set(users.filter((u): u is string => !!u))];
     if (!ids.length) return;
-    const muted = new Set((await client.query(`SELECT user_id FROM task_muted_by($1, $2::uuid[])`, [taskId, ids])).rows.map((r) => r.user_id as string));
+    const muted = new Set((await client.query(`SELECT user_id FROM task_muted_by($1, $2::uuid[], $3)`, [taskId, ids, type === 'task_comment'])).rows.map((r) => r.user_id as string));
     await this.notifications.notify(ctx, ids.filter((u) => !muted.has(u)), { type, title, link: `/tasks/${taskId}` }, client);
   }
 
@@ -295,7 +311,7 @@ export class TasksService {
     const participants = await all(`SELECT user_id, role FROM task_participants WHERE task_id = $1`);
     const lists = await all(`SELECT id, name, position, numbered, helper_ids, watcher_ids FROM task_checklists WHERE task_id = $1 ORDER BY position, created_at`);
     const items = await all(`SELECT id, checklist_id, parent_item_id, text, is_done, is_important, helper_ids, watcher_ids, position, created_by FROM task_checklist_items WHERE task_id = $1 ORDER BY position, created_at`);
-    const files = await all(`SELECT id, result_id, checklist_item_id, name, content_type AS type, size_bytes AS size, created_by AS added_by, created_at AS added_at FROM task_files WHERE task_id = $1 ORDER BY created_at`);
+    const files = await all(`SELECT id, result_id, checklist_item_id, comment_id, name, content_type AS type, size_bytes AS size, created_by AS added_by, created_at AS added_at FROM task_files WHERE task_id = $1 ORDER BY created_at`);
     const results = await all(`SELECT id, author_id, body, comment_id, created_at, updated_at FROM task_results WHERE task_id = $1 ORDER BY created_at`);
     return {
       ...task,
@@ -305,7 +321,7 @@ export class TasksService {
       checklist: items,
       checklists: lists.map((l) => ({ ...l, items: items.filter((i) => i.checklist_id === l.id) })),
       subtasks: await all(`SELECT id, number, title, status, responsible_id, deadline, ${IS_OVERDUE} AS is_overdue FROM tasks t WHERE parent_task_id = $1 ORDER BY created_at`),
-      comments: await all(`SELECT id, author_id, body, mentions, created_at FROM task_comments WHERE task_id = $1 ORDER BY created_at`),
+      comments: await all(`SELECT id, author_id, body, mentions, parent_id, created_at, edited_at FROM task_comments WHERE task_id = $1 AND deleted_at IS NULL ORDER BY created_at`),
       history: await all(`SELECT id, actor_id, field, old_value, new_value, created_at FROM task_history WHERE task_id = $1 ORDER BY created_at DESC LIMIT 200`),
       files: files.filter((f) => !f.result_id && !f.checklist_item_id),
       item_files: files.filter((f) => f.checklist_item_id),
@@ -414,7 +430,9 @@ export class TasksService {
       const title = (next.title as string) ?? current.title;
       const responsible = (next.responsible_id as string) ?? current.responsible_id;
       if (next.responsible_id) await this.tell(client, ctx, taskId, [responsible], 'task_assigned', `Task given to you: ${title}`);
+      if (next.responsible_id) await this.announce(client, ctx, taskId, 'responsible_id', 'changed the responsible person', [responsible]);
       if (next.deadline !== undefined) await this.tell(client, ctx, taskId, [next.responsible_id ? null : responsible, byAssignee ? current.created_by : null], 'task_deadline', `The deadline of “${title}” has changed${reason ? `: ${reason}` : ''}`);
+      if (next.deadline !== undefined) await this.announce(client, ctx, taskId, 'deadline', 'changed the deadline', [responsible, byAssignee ? current.created_by : null]);
       if (next.plan_start !== undefined || next.plan_end !== undefined) await shiftDependents(this, client, ctx, current);
       if (next.stage_id && !current.parent_task_id && next.stage_id !== current.stage_id) await runStageRules(this, client, ctx, taskId, next.stage_id as string);
     });
@@ -506,6 +524,8 @@ export class TasksService {
       else if (from === 'review' && to === 'done') await this.tell(client, ctx, taskId, [task.responsible_id], 'task_accepted', `Your work was accepted: ${task.title}`);
       else if (from === 'review') await this.tell(client, ctx, taskId, [task.responsible_id], 'task_returned', `The task was sent back to you: ${task.title}`);
       else if (to === 'done') await this.tell(client, ctx, taskId, [task.created_by, task.responsible_id], 'task_done', `Task completed: ${task.title}`);
+      await this.announce(client, ctx, taskId, 'status', { new: 'put back to new', in_progress: from === 'done' ? 'reopened' : 'took up', waiting: 'deferred', review: 'finished, for review', done: 'completed' }[to],
+        to === 'review' ? [task.created_by] : from === 'review' ? [task.responsible_id] : to === 'done' ? [task.created_by, task.responsible_id] : []);
     });
     if (to === 'done' && from !== 'done') await this.closed(client, ctx, task, opts);
     return to;
@@ -737,6 +757,8 @@ export class TasksService {
           // Ticking an item ticks what is under it.
           await set('is_done', body.is_done, [itemId, ...(body.is_done ? await under() : [])]);
           await this.addHistory(client, ctx, taskId, body.is_done ? 'checklist_done' : 'checklist_undone', null, item.text);
+          const list = body.is_done ? (await client.query(`SELECT l.name FROM task_checklists l WHERE l.id = $1 AND NOT EXISTS (SELECT 1 FROM task_checklist_items i WHERE i.checklist_id = l.id AND NOT i.is_done)`, [item.checklist_id])).rows[0] : null;
+          if (list) await this.addHistory(client, ctx, taskId, 'checklist_complete', null, list.name);
         }
       }
       await this.setChecklistPeople(client, ctx, taskId, 'task_checklist_items', item, item.text, body);
@@ -780,9 +802,12 @@ export class TasksService {
 
   // ---- comments and @mentions (TSK-05) --------------------------------------------------------------------------------------------
 
-  async addComment(ctx: Ctx, taskId: string, body: { body?: string }) {
+  /** A message in the task's chat: text, files already added to the task, and the message it answers. */
+  async addComment(ctx: Ctx, taskId: string, body: { body?: string; parent_id?: string | null; file_ids?: string[] }) {
     const text = typeof body?.body === 'string' ? body.body.trim() : '';
-    if (!text) throw new BadRequestException('Write something before posting');
+    const fileIds = cleanIds(body?.file_ids, 'file_ids');
+    const parentId = cleanId(body?.parent_id, 'parent_id');
+    if (!text && !fileIds.length) throw new BadRequestException('Write something before posting');
     if (text.length > 10000) throw new BadRequestException('Comment is too long');
 
     return this.db.transaction(async (client) => {
@@ -793,13 +818,21 @@ export class TasksService {
       const mentions = people
         .filter((p) => handles.some((h) => h === p.email.split('@')[0].toLowerCase() || h === p.name.split(' ')[0].toLowerCase()))
         .map((p) => p.id);
-      await client.query(`INSERT INTO task_comments (tenant_id, task_id, author_id, body, mentions) VALUES ($1, $2, $3, $4, $5)`, [ctx.tenantId, taskId, ctx.userId, text, mentions]);
+      if (parentId && !(await client.query(`SELECT 1 FROM task_comments WHERE id = $1 AND task_id = $2`, [parentId, taskId])).rows.length) throw new BadRequestException('That message is not in this task');
+      const id = (await client.query(`INSERT INTO task_comments (tenant_id, task_id, author_id, body, mentions, parent_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [ctx.tenantId, taskId, ctx.userId, text, mentions, parentId])).rows[0].id as string;
+      if (fileIds.length) {
+        const r = await client.query(`UPDATE task_files SET comment_id = $1 WHERE id = ANY($2::uuid[]) AND task_id = $3 AND created_by = $4 AND comment_id IS NULL AND result_id IS NULL AND checklist_item_id IS NULL`, [id, fileIds, taskId, ctx.userId]);
+        if (r.rowCount !== fileIds.length) throw new BadRequestException('One of the files is not there any more. Attach it again.');
+      }
+      // Whoever writes wants the answers: a chat that was quiet because they only observe is quiet no more.
+      await client.query(`UPDATE task_user_state SET muted = false, auto_muted = false WHERE task_id = $1 AND user_id = $2 AND auto_muted`, [taskId, ctx.userId]);
       await client.query(`UPDATE tasks SET updated_at = now() WHERE id = $1`, [taskId]);
       const me = people.find((p) => p.id === ctx.userId)?.name ?? 'Someone';
       // A mention reaches people even when they muted the task.
       await this.notifications.notify(ctx, mentions, { type: 'mention', title: `${me} mentioned you on “${task.title}”`, link: `/tasks/${taskId}` }, client);
+      // Observers too: those who never wrote here have a quiet chat, and hear nothing.
       const helpers = (await client.query(`SELECT user_id FROM task_participants WHERE task_id = $1`, [taskId])).rows.map((r) => r.user_id as string);
-      await this.tell(client, ctx, taskId, [task.responsible_id, task.created_by, ...helpers].filter((u) => !mentions.includes(u)), 'task_comment', `${me} commented on “${task.title}”`);
+      await this.tell(client, ctx, taskId, [task.responsible_id, task.created_by, ...helpers].filter((u) => !mentions.includes(u)), 'task_comment', `${me} wrote in “${task.title}”`);
       return this.loadTask(client, taskId, ctx);
     }, ctx);
   }

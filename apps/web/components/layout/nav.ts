@@ -1,6 +1,6 @@
 import {
   BarChart3, BookOpen, ChartNoAxesColumn, FolderKanban, Workflow, Calendar, CheckSquare, CircleCheck, Clock, Columns3, Contact, FileText, Folder,
-  GanttChart, GitBranch, Globe, Headphones, Home, LayoutGrid, Megaphone, MessageCircle, Network, Package, Repeat,
+  GanttChart, GitBranch, Globe, Headphones, Home, LayoutGrid, Megaphone, MessageCircle, MessagesSquare, Network, Package, Repeat,
   SlidersHorizontal, Sparkles, Target, Trash2, Users, Video, Zap, KanbanSquare,
   type LucideIcon,
 } from 'lucide-react';
@@ -52,6 +52,7 @@ export const navGroups: NavGroup[] = [
     title: 'Tasks & projects',
     items: [
       { label: 'My tasks', href: '/tasks', icon: CheckSquare, built: true },
+      { label: 'Task chats', href: '/tasks/chats', icon: MessagesSquare, built: true },
       { label: 'Projects', href: '/projects', icon: FolderKanban, built: true },
       { label: 'Kanban board', href: '/board', icon: Columns3, built: true },
       { label: 'Gantt', href: '/gantt', icon: GanttChart, built: true },

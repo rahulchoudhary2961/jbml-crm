@@ -37,7 +37,7 @@ const CHIPS: { id: TaskFilter; label: string; chip: string }[] = [
   { id: 'overdue', label: 'Overdue', chip: 'border-danger-line bg-danger-faint text-danger-text' },
   { id: 'almost', label: 'Almost overdue', chip: 'border-warning-line bg-surface text-warning-strong' },
   { id: 'due_today', label: 'Due today', chip: 'border-warning-line bg-warning-faint text-warning-strong' },
-  { id: 'unread', label: 'New comments', chip: 'border-line bg-surface text-ink' },
+  { id: 'unread', label: 'New messages', chip: 'border-line bg-surface text-ink' },
   { id: 'review', label: 'Waiting for my review', chip: 'border-line bg-surface text-ink' },
   { id: 'deferred', label: 'Deferred', chip: 'border-line bg-surface text-ink' },
   { id: 'favourite', label: 'Favourites', chip: 'border-line bg-surface text-ink' },

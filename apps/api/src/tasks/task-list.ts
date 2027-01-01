@@ -24,7 +24,7 @@ export type ListQuery = {
 
 // Shared by the list and its counts so the numbers on each tab always match the list (TSK-02).
 /** Work to do: everything open, and what was completed but still has messages to read (25886923). */
-const IS_OPEN = `(t.status <> 'done' OR un.n > 0)`;
+const IS_OPEN = `(t.status <> 'done' OR un.loud > 0)`;
 export const IS_OVERDUE = `(t.status <> 'done' AND t.deadline IS NOT NULL AND t.deadline < now())`;
 const TODAY = `(now() AT TIME ZONE 'Asia/Kolkata')::date`;
 const DUE_DAY = `(t.deadline AT TIME ZONE 'Asia/Kolkata')::date`;
@@ -32,7 +32,7 @@ const DUE_DAY = `(t.deadline AT TIME ZONE 'Asia/Kolkata')::date`;
 const IS_ACTIVE = `t.status IN ('new', 'in_progress')`;
 const IS_DUE_TODAY = `(t.status <> 'done' AND t.deadline IS NOT NULL AND ${DUE_DAY} = ${TODAY})`;
 const part = (role?: string) => `t.id IN (SELECT task_id FROM my_parts()${role ? ` WHERE role = '${role}'` : ''})`;
-/** Messages of others since the person last opened the task. A task they take no part in counts nothing. */
+/** New messages and changes since the person last opened the task, by what their part in it is told (234). */
 const UNREAD_JOIN = `LEFT JOIN my_unread() un ON un.task_id = t.id`;
 // "Waiting for my review": what this person set, finished by someone else and not yet accepted.
 const REVIEW = (me: string) => `(t.status = 'review' AND t.created_by = ${me})`;
@@ -46,7 +46,7 @@ const filterClause = (filter: Filter | undefined, me: string): string => {
     case 'deferred': return `t.status = 'waiting'`;
     case 'due_today': return IS_DUE_TODAY;
     case 'done': return `t.status = 'done'`;
-    case 'unread': return 'un.n > 0';
+    case 'unread': return 'COALESCE(un.loud, 0) > 0';
     case 'review': return REVIEW(me);
     case 'favourite': return `COALESCE(us.favourite, false)`;
     // What needs doing now: overdue, due today, or high priority and started.
@@ -65,8 +65,8 @@ export const CARD_COLUMNS = (me: string) => `
   ${IS_OVERDUE} AS is_overdue, pr.name AS project_name, pt0.title AS parent_name,
   (SELECT count(*) FROM task_checklist_items c WHERE c.task_id = t.id)::int AS checklist_total,
   (SELECT count(*) FROM task_checklist_items c WHERE c.task_id = t.id AND c.is_done)::int AS checklist_done,
-  (SELECT count(*) FROM task_comments c WHERE c.task_id = t.id)::int AS comment_count,
-  COALESCE(un.n, 0) AS unread_count, COALESCE(us.favourite, false) AS favourite, COALESCE(us.muted, false) AS muted,
+  (SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.deleted_at IS NULL)::int AS comment_count,
+  COALESCE(un.n, 0) AS unread_count, COALESCE(un.loud, 0) AS loud_count, COALESCE(us.favourite, false) AS favourite, COALESCE(us.muted, false) AS muted,
   (SELECT count(*) FROM task_files f WHERE f.task_id = t.id)::int AS file_count,
   (SELECT count(*) FROM tasks s WHERE s.parent_task_id = t.id)::int AS subtask_count,
   (SELECT COALESCE(sum(e.seconds), 0) FROM task_time_entries e WHERE e.task_id = t.id)::int AS time_spent,

@@ -10,6 +10,7 @@ import { PeopleService } from '../src/tasks/people.service.js';
 import { PlannerService } from '../src/tasks/planner.service.js';
 import { PlanningService } from '../src/tasks/planning.service.js';
 import { ProjectsService } from '../src/tasks/projects.service.js';
+import { TaskChatService } from '../src/tasks/task-chat.service.js';
 import { TaskIoService } from '../src/tasks/task-io.service.js';
 import { TaskReportsService } from '../src/tasks/task-reports.service.js';
 import { TaskRolesService } from '../src/tasks/task-roles.service.js';
@@ -46,6 +47,7 @@ export async function taskKit(tag: string) {
     work: new TaskWorkService(db, new PostgresFileStorage(db), tasks),
     templates: new TaskTemplatesService(db, tasks),
     timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db)),
+    chat: new TaskChatService(db),
     planner: new PlannerService(db),
     planning: new PlanningService(db, tasks),
     reports: new TaskReportsService(db),

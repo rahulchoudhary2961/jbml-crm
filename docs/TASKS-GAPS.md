@@ -52,10 +52,10 @@ State: **have** before this work · **gap** to build · **built** in this work.
 
 | What the documents say | State |
 |---|---|
-| A chat beside the task: replies, edit, delete, files, pin, favourites, changes shown as messages | gap (comments only) |
-| Task chats in Tasks and in Messenger: list, chat and details side by side, status avatar, search, newest first, counters | gap |
-| Who hears what: assignee and participants all; creator key events; observers created and completed | gap |
-| New observers are muted until they write | gap |
+| A chat beside the task: replies, edit, delete, files, pin, favourites, changes shown as messages | built |
+| Task chats in Tasks and in Messenger: list, chat and details side by side, status avatar, search, newest first, counters | built |
+| Who hears what: assignee and participants all; creator key events; observers created and completed | built |
+| New observers are muted until they write | built |
 
 ## E. Templates and recurring tasks (TSK-07): 20883624, 25859627
 

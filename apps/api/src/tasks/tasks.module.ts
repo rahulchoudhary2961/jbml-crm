@@ -12,23 +12,24 @@ import { PlannerService } from './planner.service.js';
 import { PlanningService } from './planning.service.js';
 import { ProjectsService } from './projects.service.js';
 import { RecordTasksService } from './record-tasks.service.js';
+import { TaskChatService } from './task-chat.service.js';
 import { TaskIoService } from './task-io.service.js';
 import { TaskReportsService } from './task-reports.service.js';
 import { TaskRolesService } from './task-roles.service.js';
 import { TaskTemplatesService } from './task-templates.service.js';
 import { TaskTimerService } from './task-timer.service.js';
 import { TaskWorkService } from './task-work.service.js';
-import { DepartmentsController, FlowsController, PeopleController, ProjectsController, TaskReportsController, TaskBoardController, TaskRolesController, TasksController, TaskSettingsController, TaskTemplatesController } from './tasks.controller.js';
+import { DepartmentsController, FlowsController, PeopleController, ProjectsController, TaskReportsController, TaskBoardController, TaskChatsController, TaskRolesController, TasksController, TaskSettingsController, TaskTemplatesController } from './tasks.controller.js';
 import { TasksService } from './tasks.service.js';
 
 /** Tasks and projects (TSK-01 to TSK-21), with departments in their small form (ADM-07). */
 @Module({
   imports: [DatabaseModule, AuthModule, NotificationsModule],
   providers: [
-    TasksService, ProjectsService, PeopleService, RecordTasksService, TaskWorkService, TaskTemplatesService, TaskTimerService, PlannerService, PlanningService, TaskReportsService, TaskRolesService, FlowsService, DepartmentsService, TaskIoService,
+    TasksService, ProjectsService, PeopleService, RecordTasksService, TaskWorkService, TaskTemplatesService, TaskTimerService, PlannerService, TaskChatService, PlanningService, TaskReportsService, TaskRolesService, FlowsService, DepartmentsService, TaskIoService,
     CustomFieldsService, { provide: ReportMailer, useClass: OutboxReportMailer }, { provide: FileStorage, useClass: PostgresFileStorage },
   ],
-  controllers: [PeopleController, TasksController, TaskBoardController, TaskTemplatesController, TaskRolesController, TaskReportsController, FlowsController, DepartmentsController, TaskSettingsController, ProjectsController],
+  controllers: [PeopleController, TasksController, TaskBoardController, TaskChatsController, TaskTemplatesController, TaskRolesController, TaskReportsController, FlowsController, DepartmentsController, TaskSettingsController, ProjectsController],
   exports: [TasksService, PeopleService, RecordTasksService],
 })
 export class TasksModule {}

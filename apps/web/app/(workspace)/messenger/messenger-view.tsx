@@ -3,9 +3,11 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Labeled, Modal, fieldBase, fieldClass, confirmAction } from '@/components/ui';
+import { Button, Labeled, Modal, Tabs, fieldBase, fieldClass, confirmAction } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { TaskChats } from '@/components/tasks/TaskChats';
 import { api } from '@/lib/api';
+import { useLive } from '@/lib/live';
 import { useOnce } from '@/lib/use-once';
 import { activePeople, formatDateTime, personById, STATUS_LABEL, timeAgo, type Person, type TaskStatus } from '@/lib/tasks';
 import { ErrorState, PeoplePicker, PersonAvatar, StateBox } from '../tasks/task-ui';
@@ -42,8 +44,25 @@ interface ChatView {
 const POLL_MESSAGES_MS = 4000;
 const POLL_CHATS_MS = 10000;
 
-/** Messenger (COL-03): one-to-one and group chats, threads, read receipts, tasks from messages (TSK-06). */
+/** Messenger: the person's chats, and the chats of their tasks (25844487). */
 export function MessengerView() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const live = useLive();
+  const tab = params.get('tab') === 'tasks' ? 'tasks' : 'chats';
+  const count = (n: number) => (n ? n : undefined);
+  return (
+    <div className="flex flex-col gap-3">
+      <Tabs idPrefix="messenger" label="Kinds of chats" value={tab} onChange={(t) => router.replace(t === 'tasks' ? '/messenger?tab=tasks' : '/messenger')} tabs={[{ id: 'chats', label: 'Chats', count: count(live.unreadChats) }, { id: 'tasks', label: 'Tasks', count: count(live.unreadTasks) }]} />
+      <div role="tabpanel" aria-labelledby={`messenger-${tab}`}>
+        {tab === 'tasks' ? <TaskChats active={params.get('task')} onOpen={(id) => router.replace(`/messenger?tab=tasks${id ? `&task=${id}` : ''}`)} /> : <Chats />}
+      </div>
+    </div>
+  );
+}
+
+/** Chats (COL-03): one-to-one and group chats, threads, read receipts, tasks from messages (TSK-06). */
+function Chats() {
   const router = useRouter();
   const params = useSearchParams();
   const [chats, setChats] = useState<ChatSummary[] | null>(null);
@@ -243,7 +262,7 @@ export function MessengerView() {
   if (error) return <ErrorState error={error} what="chats" onRetry={() => void loadChats()} />;
 
   return (
-    <div className="flex h-[calc(100vh-7rem)] min-h-96 overflow-hidden rounded-lg border border-line bg-surface">
+    <div className="flex h-[calc(100vh-10rem)] min-h-96 overflow-hidden rounded-lg border border-line bg-surface">
       {/* Chat list */}
       <aside className={cn('flex w-full shrink-0 flex-col border-r border-line md:w-72', activeId && 'hidden md:flex')} aria-label="Chats">
         <div className="flex flex-col gap-2 border-b border-line p-3">
