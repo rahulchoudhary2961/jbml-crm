@@ -14,6 +14,7 @@ import { ProjectsService } from './projects.service.js';
 import { TaskChatService } from './task-chat.service.js';
 import { TaskIoService } from './task-io.service.js';
 import { TaskRolesService } from './task-roles.service.js';
+import { TaskRulesService } from './task-rules.service.js';
 import { TaskReportsService } from './task-reports.service.js';
 import { TaskTemplatesService } from './task-templates.service.js';
 import { TaskTimerService } from './task-timer.service.js';
@@ -262,6 +263,34 @@ export class TaskBoardController {
   @Put('tasks/:id')
   place(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
     return this.planner.place(ctx(req), id, body);
+  }
+}
+
+/** Automation of tasks: rules and triggers on stages (TSK-21). */
+@Controller('task-rules')
+@UseGuards(AuthGuard)
+export class TaskRulesController {
+  constructor(private rules: TaskRulesService) {}
+
+  @Get()
+  board(@NestRequest() req: any, @Query() q: any) {
+    return this.rules.board(ctx(req), q);
+  }
+  @Get('runs')
+  runs(@NestRequest() req: any, @Query() q: any) {
+    return this.rules.runs(ctx(req), q);
+  }
+  @Post()
+  add(@NestRequest() req: any, @Body() body: any) {
+    return this.rules.add(ctx(req), body);
+  }
+  @Put(':id')
+  change(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.rules.change(ctx(req), id, body);
+  }
+  @Delete(':id')
+  remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.rules.remove(ctx(req), id);
   }
 }
 
@@ -531,14 +560,6 @@ export class ProjectsController {
   @Delete(':id/stages/:stageId')
   deleteStage(@NestRequest() req: any, @Param('id') id: string, @Param('stageId') stageId: string) {
     return this.projects.deleteStage(ctx(req), id, stageId);
-  }
-  @Post(':id/stages/:stageId/rules')
-  addRule(@NestRequest() req: any, @Param('id') id: string, @Param('stageId') stageId: string, @Body() body: any) {
-    return this.projects.addRule(ctx(req), id, stageId, body);
-  }
-  @Delete(':id/rules/:ruleId')
-  removeRule(@NestRequest() req: any, @Param('id') id: string, @Param('ruleId') ruleId: string) {
-    return this.projects.removeRule(ctx(req), id, ruleId);
   }
 
   // Scrum (TSK-10)

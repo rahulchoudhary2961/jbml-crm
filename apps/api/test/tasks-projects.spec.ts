@@ -76,13 +76,13 @@ describe('Projects, lists and reports', () => {
   it('a card entering a column runs each rule once (TSK-21), and a column that goes leaves its cards’ status alone', async () => {
     const p = await k.projects.createProject(k.as('carol'), { name: 'Rules', member_ids: [k.id.dev, k.id.omar, k.id.hina] });
     const review = p.stages[2];
-    const add = (action: string, config: any) => k.projects.addRule(k.as('carol'), p.id, review.id, { action, config });
-    await add('assign', { user_id: k.id.omar });
-    await add('observe', { user_id: k.id.hina });
+    const add = (type: string, config: any) => k.rules.add(k.as('carol'), { scope: 'project', project_id: p.id, place: review.id, type, config });
+    await add('assign', { person: k.id.omar });
+    await add('observers', { people: [k.id.hina] });
     await add('subtask', { title: 'Check photos' });
     await add('deadline', { days: 1 });
-    await add('notify', { to: 'creator', message: 'Ready' });
-    await expect(k.projects.addRule(k.as('dev'), p.id, review.id, { action: 'notify', config: { to: 'creator' } })).rejects.toMatchObject({ status: 403 });
+    await add('notify', { people: ['creator'], message: 'Ready' });
+    await expect(k.rules.add(k.as('dev'), { scope: 'project', project_id: p.id, place: review.id, type: 'notify', config: { people: ['creator'] } })).rejects.toMatchObject({ status: 403 });
     const t = await make({ project_id: p.id });
     await k.tasks.moveTask(k.as('dev'), t.id, { stage_id: review.id });
     const after = await k.tasks.getTask(k.as('carol'), t.id);
@@ -92,7 +92,7 @@ describe('Projects, lists and reports', () => {
     // Moving within the column is not entering it.
     await k.tasks.moveTask(k.as('omar'), t.id, { stage_id: review.id, position: 5 });
     expect((await k.tasks.getTask(k.as('carol'), t.id)).subtasks).toHaveLength(1);
-    expect((await k.told('carol')).filter((n) => n.type === 'task_stage')).toHaveLength(1);
+    expect((await k.told('carol')).filter((n) => n.type === 'task_rule')).toHaveLength(1);
     // A status no column has keeps the card where it is.
     expect(await k.tasks.updateTask(k.as('omar'), t.id, { status: 'waiting' })).toMatchObject({ status: 'waiting', stage_id: review.id });
     const extra = (await k.projects.addStage(k.as('carol'), p.id, { name: 'Second look', status: 'review' })).stages.at(-1)!;

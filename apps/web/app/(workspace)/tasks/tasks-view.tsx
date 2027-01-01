@@ -261,6 +261,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
           {hasRight(access, 'tasks_import') && !projectId && <Button onClick={() => setImporting(true)}>Import</Button>}
           {hasRight(access, 'tasks_export') && <ExportMenu onExport={exportFile} disabled={!counts?.total} />}
           {!projectId && <Link href="/tasks/templates" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Templates</Link>}
+          {!projectId && hasRight(access, 'task_automation') && <Link href={`/tasks/automation?scope=${layout === 'board' ? 'status' : 'planner'}`} className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Automation</Link>}
           {!projectId && hasRight(access, 'task_access') && access && <Link href="/tasks/access" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Access permissions</Link>}
           {canCreate && !projectId && (
             <span className="flex items-center gap-1">

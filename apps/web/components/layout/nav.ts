@@ -58,6 +58,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Gantt', href: '/gantt', icon: GanttChart, built: true },
       { label: 'Scrum', href: '/scrum', icon: Repeat, built: true },
       { label: 'Flows', href: '/tasks/flows', icon: Workflow, built: true },
+      { label: 'Task automation', href: '/tasks/automation', icon: Zap, built: true },
       { label: 'Task reports', href: '/tasks/reports', icon: ChartNoAxesColumn, built: true },
     ],
   },

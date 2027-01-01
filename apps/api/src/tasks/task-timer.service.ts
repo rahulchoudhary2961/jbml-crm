@@ -6,6 +6,7 @@ import { webAddress } from '../documents/public-link.js';
 import { runDue, welcome } from './recurrence-runs.js';
 import { openTask, UUID, type Ctx } from './task-access.js';
 import { cleanInt, cleanMoment } from './task-fields.js';
+import { TaskRulesService } from './task-rules.service.js';
 import { TasksService } from './tasks.service.js';
 
 const DAY = 86_400_000;
@@ -18,7 +19,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
 
-  constructor(private db: DatabaseService, private tasks: TasksService, private notifications: NotificationsService, @Optional() @Inject(ReportMailer) private mailer?: ReportMailer) {}
+  constructor(private db: DatabaseService, private tasks: TasksService, private notifications: NotificationsService, @Optional() @Inject(ReportMailer) private mailer?: ReportMailer, @Optional() private rules?: TaskRulesService) {}
 
   onModuleInit() {
     this.timer = setInterval(() => {
@@ -55,6 +56,7 @@ export class TaskTimerService implements OnModuleInit, OnModuleDestroy {
     await this.db.transaction((client) => welcome(this.tasks, client, tenantId), sys);
     await this.remind(tenantId, at, sys);
     await this.overdue(tenantId, now, sys);
+    await this.rules?.sweep(tenantId, now);
   }
 
   private async remind(tenantId: string, at: string, sys: { tenantId: string; system: boolean }) {

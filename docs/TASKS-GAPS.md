@@ -86,9 +86,9 @@ State: **have** before this work · **gap** to build · **built** in this work.
 
 | What the documents say | State |
 |---|---|
-| Rules on project stages | have (5 actions, at once) |
-| Rules on task statuses and on a person's own Planner; delay, condition, order | gap |
-| Triggers that move a task | gap |
+| Rules on project stages | built (13 actions) |
+| Rules on task statuses and on a person's own Planner; delay, condition, order | built |
+| Triggers that move a task | built |
 
 ## H. Guests (COL-10): 25990723
 

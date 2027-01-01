@@ -5,7 +5,6 @@ import { withCompanyWide } from '../common/access.js';
 import { NotificationsService } from '../collab/notifications.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { PeopleService } from './people.service.js';
-import { STAGE_ACTIONS } from './stage-rules.js';
 import { requireProject, UUID, type Ctx } from './task-access.js';
 import { cleanDay, cleanId, cleanIds, cleanInt, cleanTags, cleanText, oneOf, TASK_STATUSES } from './task-fields.js';
 import { CARD_COLUMNS, CARD_JOINS } from './task-list.js';
@@ -380,49 +379,12 @@ export class ProjectsService {
       const tasks = await client.query(
         `SELECT ${CARD_COLUMNS(me)} FROM tasks t ${CARD_JOINS(me)} WHERE t.project_id = $2 AND t.parent_task_id IS NULL ORDER BY t.board_position, t.created_at`, [ctx.userId, projectId]
       );
-      const rules = await client.query(`SELECT id, stage_id, action, config FROM project_stage_rules WHERE project_id = $1 ORDER BY position, created_at`, [projectId]);
+      const rules = await client.query(`SELECT id, stage_id, kind, type, config FROM task_rules WHERE project_id = $1 ORDER BY position, created_at`, [projectId]);
       const first = project.stages[0]?.id ?? null;
       return {
         project,
         columns: project.stages.map((s) => ({ ...s, tasks: tasks.rows.filter((t) => (t.stage_id ?? first) === s.id), rules: rules.rows.filter((r) => r.stage_id === s.id) })),
       };
     }, ctx);
-  }
-
-  // ---- rules on a column (TSK-21) ---------------------------------------------------------------------------------------------------
-
-  async addRule(ctx: Ctx, projectId: string, stageId: string, body: { action?: unknown; config?: Record<string, unknown> }) {
-    const action = oneOf(body?.action, STAGE_ACTIONS, 'action');
-    const c = body?.config ?? {};
-    const user = cleanId(c.user_id, 'The person');
-    const config: Record<string, unknown> = {};
-    if (action === 'assign' || action === 'observe') {
-      if (!user) throw new BadRequestException('Choose a person');
-      config.user_id = user;
-    } else if (action === 'notify') {
-      if (c.to === 'creator' || c.to === 'responsible') config.to = c.to;
-      else if (user) config.user_id = user;
-      else throw new BadRequestException('Choose who to notify');
-      config.message = cleanText(c.message, 'The message', 200);
-    } else if (action === 'subtask') {
-      config.title = cleanText(c.title, 'The title', 500) ?? cleanName('', 'The title of the subtask');
-      if (user) config.user_id = user;
-    } else {
-      config.days = cleanInt(c.days, 'Working days', 0, 365);
-      if (config.days === null) throw new BadRequestException('Enter the number of working days');
-    }
-    return this.settings(ctx, projectId, async (client) => {
-      await this.people.assertMembers(client, [user]);
-      if (!(await client.query(`SELECT 1 FROM project_stages WHERE id = $1 AND project_id = $2`, [cleanId(stageId, 'stage'), projectId])).rows.length) throw new NotFoundException('Column not found');
-      if ((await client.query(`SELECT count(*)::int AS n FROM project_stage_rules WHERE stage_id = $1`, [stageId])).rows[0].n >= 10) throw new BadRequestException('A column can have at most 10 rules');
-      await client.query(`INSERT INTO project_stage_rules (tenant_id, project_id, stage_id, action, config, position) VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(max(position) + 1, 0) FROM project_stage_rules WHERE stage_id = $3))`, [ctx.tenantId, projectId, stageId, action, JSON.stringify(config)]);
-    });
-  }
-
-  async removeRule(ctx: Ctx, projectId: string, ruleId: string) {
-    return this.settings(ctx, projectId, async (client) => {
-      const r = await client.query(`DELETE FROM project_stage_rules WHERE id = $1 AND project_id = $2`, [cleanId(ruleId, 'rule'), projectId]);
-      if (!r.rowCount) throw new NotFoundException('Rule not found');
-    });
   }
 }

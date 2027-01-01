@@ -1,23 +1,24 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Zap } from 'lucide-react';
 import { RowMenu } from '@/components/crm/RowMenu';
 import { NewTaskDialog } from '@/components/tasks/NewTaskDialog';
 import { NoProjects } from '@/components/tasks/NoProjects';
 import { mayCreate, ProjectHead } from '@/components/tasks/ProjectHead';
-import { ruleText, StageRulesDialog, type StageRule } from '@/components/tasks/StageRules';
 import { useProjectScreen } from '@/components/tasks/use-project';
 import { useTaskBasics } from '@/components/tasks/use-task-basics';
 import { Button, confirmAction, fieldClass, Labeled, Modal } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { ruleText, type TaskRule } from '@/lib/task-rules';
 import { refreshTimer } from '@/lib/task-timer';
 import { api, STATUS_LABEL, type ProjectDetail, type Stage, type TaskCard, type TaskStatus } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState } from '../tasks/task-ui';
 import { TaskCardView } from '../tasks/tasks-view';
 
-type Column = Stage & { tasks: TaskCard[]; rules: StageRule[] };
+type Column = Stage & { tasks: TaskCard[]; rules: TaskRule[] };
 interface Board { project: ProjectDetail; columns: Column[] }
 const STATUS_DOT: Record<TaskStatus, string> = { new: 'bg-ink-400', in_progress: 'bg-warning', waiting: 'bg-info', review: 'bg-ai', done: 'bg-success' };
 
@@ -28,7 +29,6 @@ export function BoardView() {
   const [over, setOver] = useState<string | null>(null);
   const [newIn, setNewIn] = useState<string | null>(null);
   const [column, setColumn] = useState<Column | 'new' | null>(null);
-  const [rules, setRules] = useState(false);
 
   if (s.error) return <div className="mx-auto max-w-design"><ErrorState error={s.error} what="board" onRetry={s.retry} /></div>;
   if (s.projects?.length === 0 && !s.id) return <NoProjects title="Kanban board" path="/board" people={people} me={me}>Projects group tasks on a board with their own columns and members. Make one private to keep it to its members.</NoProjects>;
@@ -68,10 +68,10 @@ export function BoardView() {
   return (
     <div className="flex flex-col gap-4">
       <ProjectHead project={project} tab="board" people={people} projects={s.projects ?? []}>
-        {admin && !still && <Button leadingIcon={<Zap size={14} />} onClick={() => setRules(true)}>Stage automation</Button>}
+        <Link href={`/tasks/automation?scope=project&project=${project.id}`} className="inline-flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle"><Zap size={14} aria-hidden />Automation</Link>
         {mayCreate(project) && <Button variant="primary" onClick={() => setNewIn(columns[0]?.id)}>New task</Button>}
       </ProjectHead>
-      {s.notice && !rules && !column && <p role="alert" className="rounded-md border border-danger-line bg-danger-faint p-3 text-base text-danger-strong">{s.notice}</p>}
+      {s.notice && !column && <p role="alert" className="rounded-md border border-danger-line bg-danger-faint p-3 text-base text-danger-strong">{s.notice}</p>}
 
       <div className="flex gap-3 overflow-x-auto pb-2">
         {columns.map((col, i) => (
@@ -86,7 +86,7 @@ export function BoardView() {
               <h2 className="flex min-w-0 items-center gap-2 text-md font-semibold">
                 <span aria-hidden="true" className={cn('h-2 w-2 shrink-0 rounded-full', STATUS_DOT[col.status])} />
                 <span className="break-words">{col.name}</span><span className="sr-only">({STATUS_LABEL[col.status]})</span>
-                {col.rules.length > 0 && <span title={col.rules.map((r) => ruleText(r, people)).join('\n')} aria-label={`${col.rules.length} rules`}><Zap size={12} aria-hidden className="text-warning" /></span>}
+                {col.rules.length > 0 && <span title={col.rules.map((r) => ruleText(r, people, columns)).join('\n')} aria-label={`${col.rules.length} rules`}><Zap size={12} aria-hidden className="text-warning" /></span>}
               </h2>
               <span className="flex items-center gap-1 text-sm text-ink-500">
                 {col.tasks.length}
@@ -116,7 +116,6 @@ export function BoardView() {
       </div>
 
       {column && <ColumnDialog column={column === 'new' ? null : column} notice={s.notice} onClose={() => setColumn(null)} onSave={(body) => s.act(() => api(column === 'new' ? `${url}/stages` : `${url}/stages/${column.id}`, { method: column === 'new' ? 'POST' : 'PUT', body }))} />}
-      {rules && <StageRulesDialog projectId={project.id} columns={columns} people={people} notice={s.notice} act={s.act} onClose={() => setRules(false)} />}
       <NewTaskDialog open={!!newIn} onClose={() => setNewIn(null)} onCreated={() => void s.load()} people={people} me={me} projects={s.projects ?? []} defaults={newIn ? { project_id: project.id, stage_id: newIn } : undefined} />
     </div>
   );

@@ -17,6 +17,7 @@ import { TaskChatService } from '../src/tasks/task-chat.service.js';
 import { TaskIoService } from '../src/tasks/task-io.service.js';
 import { TaskReportsService } from '../src/tasks/task-reports.service.js';
 import { TaskRolesService } from '../src/tasks/task-roles.service.js';
+import { TaskRulesService } from '../src/tasks/task-rules.service.js';
 import { TaskTemplatesService } from '../src/tasks/task-templates.service.js';
 import { TaskTimerService } from '../src/tasks/task-timer.service.js';
 import { TaskWorkService } from '../src/tasks/task-work.service.js';
@@ -44,17 +45,18 @@ export async function taskKit(tag: string) {
   const notifications = new NotificationsService(db);
   const people = new PeopleService(db);
   const tasks = new TasksService(db, people, notifications);
+  const rules = new TaskRulesService(db, tasks, people);
   return {
-    admin, db, tenant, other, id, tasks,
+    rules, admin, db, tenant, other, id, tasks,
     projects: new ProjectsService(db, people, tasks, notifications),
     rooms: new ProjectChatsService(db, people, notifications, new PostgresFileStorage(db)),
     content: new ProjectContentService(db, notifications, new PostgresFileStorage(db)),
     messenger: new ChatService(db, people, tasks, notifications),
     work: new TaskWorkService(db, new PostgresFileStorage(db), tasks),
     templates: new TaskTemplatesService(db, tasks, new PostgresFileStorage(db)),
-    timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db)),
+    timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db), rules),
     chat: new TaskChatService(db),
-    planner: new PlannerService(db),
+    planner: new PlannerService(db, tasks),
     planning: new PlanningService(db, tasks),
     reports: new TaskReportsService(db),
     flows: new FlowsService(db, people, tasks),

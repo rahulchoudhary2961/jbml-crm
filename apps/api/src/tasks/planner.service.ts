@@ -3,6 +3,8 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { openTask, UUID, type Ctx } from './task-access.js';
 import { cleanInt, cleanText, oneOf } from './task-fields.js';
+import { taskChanged } from './task-rules.js';
+import { TasksService } from './tasks.service.js';
 import { boardTasks, BOARDS, plannerStages, type ListQuery } from './task-list.js';
 
 const COLORS = ['info', 'success', 'warning', 'danger', 'ai', 'amber', 'neutral'] as const;
@@ -11,7 +13,7 @@ const MAX_STAGES = 50;
 /** Tasks in columns (TSK-02), and the stages of the person's own Planner (18891600): moving a card there changes nothing for anyone else. */
 @Injectable()
 export class PlannerService {
-  constructor(private db: DatabaseService) {}
+  constructor(private db: DatabaseService, private tasks: TasksService) {}
 
   board(ctx: Ctx, q: ListQuery & { by?: string; col?: string }) {
     const { by, ...rest } = q;
@@ -94,10 +96,12 @@ export class PlannerService {
     return this.db.transaction(async (client) => {
       await openTask(client, taskId);
       const s = await this.stage(client, ctx, body?.stage_id);
+      const was = (await client.query(`SELECT stage_id FROM task_planner_places WHERE task_id = $1 AND user_id = $2`, [taskId, ctx.userId])).rows[0]?.stage_id ?? (await plannerStages(client, ctx))[0].id;
       await client.query(
         `INSERT INTO task_planner_places (tenant_id, user_id, task_id, stage_id) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, task_id) DO UPDATE SET stage_id = EXCLUDED.stage_id, moved_at = now()`,
         [ctx.tenantId, ctx.userId, taskId, s.id]
       );
+      if (was !== s.id) await taskChanged(this.tasks, client, ctx, taskId, { planner: ctx.userId });
       return { id: taskId, stage_id: s.id };
     }, ctx);
   }
