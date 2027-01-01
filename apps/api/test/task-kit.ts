@@ -7,6 +7,7 @@ import { OutboxReportMailer } from '../src/reports/mailer.js';
 import { DepartmentsService } from '../src/tasks/departments.service.js';
 import { FlowsService } from '../src/tasks/flows.service.js';
 import { PeopleService } from '../src/tasks/people.service.js';
+import { PlannerService } from '../src/tasks/planner.service.js';
 import { PlanningService } from '../src/tasks/planning.service.js';
 import { ProjectsService } from '../src/tasks/projects.service.js';
 import { TaskIoService } from '../src/tasks/task-io.service.js';
@@ -45,6 +46,7 @@ export async function taskKit(tag: string) {
     work: new TaskWorkService(db, new PostgresFileStorage(db), tasks),
     templates: new TaskTemplatesService(db, tasks),
     timer: new TaskTimerService(db, tasks, notifications, new OutboxReportMailer(db)),
+    planner: new PlannerService(db),
     planning: new PlanningService(db, tasks),
     reports: new TaskReportsService(db),
     flows: new FlowsService(db, people, tasks),

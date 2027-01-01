@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Labeled, Modal, fieldBase, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
+import { useAccess } from '@/lib/access';
 import { api } from '@/lib/api';
 import { plural } from '@/lib/format';
 
 export type ViewEntity = 'leads' | 'deals' | 'contacts' | 'companies' | 'quotes' | 'invoices' | 'tasks' | `type:${string}`;
-export type ViewLayout = 'list' | 'board' | 'activities' | 'calendar';
+export type ViewLayout = 'list' | 'board' | 'activities' | 'planner' | 'calendar';
 export interface ViewState {
   filters: Record<string, string>;
   columns: string[];
@@ -18,6 +19,9 @@ export interface SavedView extends ViewState {
   entity: ViewEntity;
   name: string;
   is_default: boolean;
+  /** Given to everyone by an admin; only admins change it. */
+  is_public?: boolean;
+  is_mine?: boolean;
 }
 export interface ColumnSpec {
   id: string;
@@ -68,6 +72,8 @@ export function SavedViewsBar({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [dialog, setDialog] = useState<'save' | 'rename' | 'delete' | null>(null);
+  const access = useAccess();
+  const admin = !!access && access.role !== 'member';
   const applied = useRef(false);
   const onApplyRef = useRef(onApply);
   useEffect(() => {
@@ -100,6 +106,7 @@ export function SavedViewsBar({
   }, [load]);
 
   const active = views?.find((v) => v.id === activeId) ?? null;
+  const mayChange = !!active && (active.is_public ? admin : active.is_mine !== false);
   const changed = !!active && normal(active) !== normal(current);
 
   const run = async (fn: () => Promise<void>) => {
@@ -151,11 +158,12 @@ export function SavedViewsBar({
         {views?.map((v) => (
           <option key={v.id} value={v.id}>
             {v.name}
+            {v.is_public ? ' (everyone)' : ''}
             {v.is_default ? ' (default)' : ''}
           </option>
         ))}
       </select>
-      {active && changed && (
+      {active && changed && mayChange && (
         <Button size="sm" variant="primary" loading={saving} onClick={() => void update({ filters: current.filters, columns: current.columns, layout: current.layout })}>
           Update “{active.name}”
         </Button>
@@ -165,15 +173,26 @@ export function SavedViewsBar({
       </Button>
       {active && (
         <>
-          <Button size="sm" onClick={() => void update({ is_default: !active.is_default })} disabled={saving}>
-            {active.is_default ? 'Stop opening by default' : 'Open by default'}
-          </Button>
-          <Button size="sm" onClick={() => setDialog('rename')}>
-            Rename
-          </Button>
-          <Button size="sm" variant="danger" onClick={() => setDialog('delete')}>
-            Delete view
-          </Button>
+          {active.is_mine !== false && (
+            <Button size="sm" onClick={() => void update({ is_default: !active.is_default })} disabled={saving || !mayChange}>
+              {active.is_default ? 'Stop opening by default' : 'Open by default'}
+            </Button>
+          )}
+          {admin && (active.is_public || active.is_mine !== false) && (
+            <Button size="sm" title="Everyone can use it; only admins can change or delete it" onClick={() => void update({ is_public: !active.is_public })} disabled={saving}>
+              {active.is_public ? 'Keep only for its author' : 'Give to everyone'}
+            </Button>
+          )}
+          {mayChange && (
+            <>
+              <Button size="sm" onClick={() => setDialog('rename')}>
+                Rename
+              </Button>
+              <Button size="sm" variant="danger" onClick={() => setDialog('delete')}>
+                Delete view
+              </Button>
+            </>
+          )}
         </>
       )}
       {current.layout === 'list' && !noColumns && <ColumnPicker columns={columns} chosen={current.columns} defaults={defaultColumns} onChange={onColumns} />}
@@ -225,7 +244,7 @@ export function SavedViewsBar({
       )}
       {dialog === 'delete' && active && (
         <Modal title={`Delete “${active.name}”?`} onClose={() => setDialog(null)}>
-          <p className="text-base text-ink-700">The view goes away for you. No records are changed.</p>
+          <p className="text-base text-ink-700">The view goes away for {active.is_public ? 'everyone' : 'you'}. No records are changed.</p>
           {error && (
             <p role="alert" className="text-sm text-danger-text">
               {error}
@@ -292,7 +311,7 @@ function NameDialog({
             Open this view by default
           </label>
         )}
-        <p className="text-sm text-ink-500">Only you see your views. They keep the filters, columns and layout you have now.</p>
+        <p className="text-sm text-ink-500">Only you see your views, until an admin gives one to everyone. They keep the filters, columns and layout you have now.</p>
         {error && (
           <p role="alert" className="text-sm text-danger-text">
             {error}

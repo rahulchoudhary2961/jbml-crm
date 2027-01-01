@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 
@@ -34,7 +34,7 @@ const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly s
     columns: ['client', 'date', 'due', 'total', 'status', 'payment', 'owner', 'seller', 'created'],
   },
   tasks: {
-    filters: ['view', 'filter', 'search', 'status', 'priority', 'responsible', 'creator', 'helper', 'watcher', 'project_id', 'tag', 'due', 'due_from', 'due_to', 'created_from', 'created_to', 'done_from', 'done_to', 'related_type', 'flow_id', 'timer', 'sort', 'dir'],
+    filters: ['view', 'filter', 'search', 'status', 'priority', 'responsible', 'creator', 'helper', 'watcher', 'project_id', 'tag', 'due', 'due_from', 'due_to', 'created_from', 'created_to', 'done_from', 'done_to', 'related_type', 'flow_id', 'timer', 'favourite', 'sort', 'dir'],
     columns: ['responsible', 'creator', 'project', 'deadline', 'priority', 'status', 'time', 'tags', 'created', 'activity', 'completed', 'record'],
   },
 };
@@ -42,9 +42,11 @@ const SPEC: Record<ListEntity, { filters: readonly string[]; columns: readonly s
 const ITEM_SPEC = { filters: ['search', 'stage', 'owner', 'from', 'to', 'sort', 'dir'], columns: ['stage', 'owner', 'amount', 'created', 'updated'] } as const;
 const specOf = (e: Entity) => (TYPE_ENTITY.test(e) ? ITEM_SPEC : SPEC[e as ListEntity]);
 const MAX_VIEWS = 50;
-const COLUMNS = 'id, entity, name, filters, columns, layout, is_default, created_at, updated_at';
+const MINE = `user_id = NULLIF(current_setting('app.user_id', true), '')::uuid`;
+/** A view given to everyone opens by default only for the person who keeps it. */
+const COLUMNS = `id, entity, name, filters, columns, layout, is_default AND ${MINE} AS is_default, is_public, ${MINE} AS is_mine, created_at, updated_at`;
 
-const LAYOUTS = ['list', 'board', 'activities', 'calendar'] as const;
+const LAYOUTS = ['list', 'board', 'activities', 'planner', 'calendar'] as const;
 function cleanLayout(v: unknown): (typeof LAYOUTS)[number] {
   return (LAYOUTS as readonly unknown[]).includes(v) ? (v as (typeof LAYOUTS)[number]) : 'list';
 }
@@ -90,8 +92,8 @@ function cleanName(v: unknown): string {
 }
 
 /**
- * Saved views on the lead and deal lists (CRM-03). Each person keeps their own; RLS
- * on tenant_id and user_id means one person can never read or change another's.
+ * Saved views of every list (CRM-03, TSK-16). Each person keeps their own; RLS means one person never reads or changes another's.
+ * An admin can give a view to everyone: all may use it, only admins change or delete it.
  */
 @Injectable()
 export class SavedViewsService {
@@ -99,7 +101,7 @@ export class SavedViewsService {
 
   async list(ctx: Ctx, entity: Entity) {
     const r = await this.db.query(
-      `SELECT ${COLUMNS} FROM saved_views WHERE entity = $1 ORDER BY is_default DESC, lower(name)`,
+      `SELECT ${COLUMNS} FROM saved_views WHERE entity = $1 ORDER BY is_default DESC, is_public, lower(name)`,
       [entity],
       ctx
     );
@@ -107,7 +109,7 @@ export class SavedViewsService {
   }
 
   private async clearDefault(client: PoolClient, entity: Entity, exceptId: string | null) {
-    await client.query(`UPDATE saved_views SET is_default = false WHERE entity = $1 AND is_default AND id IS DISTINCT FROM $2`, [entity, exceptId]);
+    await client.query(`UPDATE saved_views SET is_default = false WHERE entity = $1 AND is_default AND ${MINE} AND id IS DISTINCT FROM $2`, [entity, exceptId]);
   }
 
   async create(ctx: Ctx, body: { entity?: unknown; name?: unknown; filters?: unknown; columns?: unknown; layout?: unknown; is_default?: unknown }) {
@@ -116,7 +118,7 @@ export class SavedViewsService {
     const layout = cleanLayout(body.layout);
     const isDefault = body.is_default === true;
     return this.db.transaction(async (client) => {
-      const count = (await client.query(`SELECT count(*)::int AS n FROM saved_views WHERE entity = $1`, [entity])).rows[0].n as number;
+      const count = (await client.query(`SELECT count(*)::int AS n FROM saved_views WHERE entity = $1 AND ${MINE}`, [entity])).rows[0].n as number;
       if (count >= MAX_VIEWS) throw new BadRequestException(`You can keep up to ${MAX_VIEWS} views per list. Delete one first.`);
       if (isDefault) await this.clearDefault(client, entity, null);
       try {
@@ -133,10 +135,13 @@ export class SavedViewsService {
     }, ctx);
   }
 
-  async update(ctx: Ctx, id: string, body: { name?: unknown; filters?: unknown; columns?: unknown; layout?: unknown; is_default?: unknown }) {
+  async update(ctx: Ctx, id: string, body: { name?: unknown; filters?: unknown; columns?: unknown; layout?: unknown; is_default?: unknown; is_public?: unknown }) {
     return this.db.transaction(async (client) => {
-      const cur = (await client.query(`SELECT id, entity FROM saved_views WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+      const cur = (await client.query(`SELECT id, entity, is_public, ${MINE} AS is_mine FROM saved_views WHERE id = $1`, [id])).rows[0];
       if (!cur) throw new NotFoundException('View not found');
+      const admin = (await client.query(`SELECT task_is_admin() AS ok`)).rows[0].ok === true;
+      if ((cur.is_public || body?.is_public !== undefined) && !admin) throw new ForbiddenException('Only an admin can change a view that everyone has');
+      if (body?.is_default !== undefined && !cur.is_mine) throw new ForbiddenException('Only your own view can open by default');
       const entity = cur.entity as Entity;
       const sets: string[] = [];
       const vals: unknown[] = [id];
@@ -152,6 +157,7 @@ export class SavedViewsService {
         if (body.is_default === true) await this.clearDefault(client, entity, id);
         set('is_default', body.is_default === true);
       }
+      if (body?.is_public !== undefined) set('is_public', body.is_public === true);
       if (sets.length === 0) throw new BadRequestException('Nothing to change');
       try {
         const r = await client.query(`UPDATE saved_views SET ${sets.join(', ')}, updated_at = now() WHERE id = $1 RETURNING ${COLUMNS}`, vals);
@@ -165,6 +171,7 @@ export class SavedViewsService {
 
   async remove(ctx: Ctx, id: string) {
     const r = await this.db.query(`DELETE FROM saved_views WHERE id = $1 RETURNING id`, [id], ctx);
+    if (r.rows.length === 0 && (await this.db.query(`SELECT 1 FROM saved_views WHERE id = $1`, [id], ctx)).rows.length) throw new ForbiddenException('Only an admin can delete a view that everyone has');
     if (r.rows.length === 0) throw new NotFoundException('View not found');
     return { deleted: true };
   }

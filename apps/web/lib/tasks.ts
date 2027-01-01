@@ -2,8 +2,8 @@
 
 export type TaskStatus = 'new' | 'in_progress' | 'waiting' | 'review' | 'done';
 export type TaskPriority = 'low' | 'normal' | 'high';
-export type TaskView = 'responsible' | 'assisting' | 'created' | 'following' | 'all';
-export type TaskFilter = 'overdue' | 'due_today' | 'open' | 'done' | 'unread' | 'review' | 'favourite' | 'focus' | 'any';
+export type TaskView = 'involved' | 'responsible' | 'assisting' | 'created' | 'following' | 'all';
+export type TaskFilter = 'overdue' | 'almost' | 'due_today' | 'deferred' | 'open' | 'done' | 'unread' | 'review' | 'favourite' | 'focus' | 'any';
 
 export interface Person {
   id: string;
@@ -169,7 +169,21 @@ export interface TaskDetail extends TaskCard {
   history: { id: string; actor_id: string; field: string; old_value: string | null; new_value: string | null; created_at: string }[];
 }
 
+/** A column of the task board: by deadline, by status, or a stage of the person's own Planner (TSK-02). */
+export interface BoardColumn {
+  id: string;
+  name: string | null;
+  color?: string | null;
+  count: number;
+  tasks: TaskCard[];
+  /** What a task dropped here gets; absent when none can be dropped. */
+  deadline?: string | null;
+}
+
 export interface TaskCounts {
+  involved: number;
+  almost: number;
+  deferred: number;
   responsible: number;
   assisting: number;
   created: number;
@@ -331,7 +345,7 @@ export { api, ApiError } from './api';
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   new: 'New',
   in_progress: 'In progress',
-  waiting: 'Waiting',
+  waiting: 'Deferred',
   review: 'In review',
   done: 'Done',
 };

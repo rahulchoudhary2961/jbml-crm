@@ -83,6 +83,6 @@ describe('Task rules', () => {
   it('offers a deadline of five working days and the quick choices', async () => {
     const d = (await k.work.defaults(k.as('dev'))) as any;
     expect(d.days).toBe(5);
-    expect(Object.keys(d.presets)).toEqual(['today', 'tomorrow', 'this_week', 'in_a_week', 'next_week', 'this_month']);
+    expect(Object.keys(d.presets)).toEqual(['today', 'tomorrow', 'this_week', 'in_a_week', 'next_week', 'two_weeks', 'this_month']);
   });
 });

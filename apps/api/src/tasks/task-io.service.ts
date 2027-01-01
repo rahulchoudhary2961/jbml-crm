@@ -9,7 +9,7 @@ import { TasksService, type CreateTaskInput } from './tasks.service.js';
 import type { ListQuery } from './task-list.js';
 
 export const MAX_IMPORT = 1000;
-const STATUS = { new: 'New', in_progress: 'In progress', waiting: 'Waiting', review: 'In review', done: 'Done' } as const;
+const STATUS = { new: 'New', in_progress: 'In progress', waiting: 'Deferred', review: 'In review', done: 'Done' } as const;
 const PRIORITY = { low: 'Low', normal: 'Normal', high: 'High' } as const;
 const text = (v: unknown) => (v === null || v === undefined ? '' : String(v as string).trim());
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -80,7 +80,7 @@ export class TaskIoService {
     const list = (v: unknown) => text(v).split(/[,;]/).map((x) => x.trim()).filter(Boolean);
     const word = <T extends string>(map: Record<T, string>, keys: readonly T[], what: string, v: string): T | undefined => {
       if (!v) return undefined;
-      const k = keys.find((x) => x === v.toLowerCase() || map[x].toLowerCase() === v.toLowerCase());
+      const k = keys.find((x) => x === v.toLowerCase().replace(' ', '_') || map[x].toLowerCase() === v.toLowerCase());
       if (!k) throw new BadRequestException(`${what}: “${v}” is not one of ${keys.map((x) => map[x]).join(', ')}`);
       return k;
     };

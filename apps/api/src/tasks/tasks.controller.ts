@@ -7,6 +7,7 @@ import { MAX_FILE_BYTES } from '../documents/storage.js';
 import { DepartmentsService } from './departments.service.js';
 import { FlowsService } from './flows.service.js';
 import { PeopleService } from './people.service.js';
+import { PlannerService } from './planner.service.js';
 import { PlanningService } from './planning.service.js';
 import { ProjectsService } from './projects.service.js';
 import { TaskIoService } from './task-io.service.js';
@@ -197,6 +198,38 @@ export class TasksController {
   @Delete(':id/links/:otherId')
   unlink(@NestRequest() req: any, @Param('id') id: string, @Param('otherId') otherId: string) {
     return this.planning.unlink(ctx(req), id, otherId);
+  }
+}
+
+/** Tasks in columns, and the person's own Planner (TSK-02). */
+@Controller('task-board')
+@UseGuards(AuthGuard)
+export class TaskBoardController {
+  constructor(private planner: PlannerService) {}
+
+  @Get()
+  board(@NestRequest() req: any, @Query() q: Record<string, string>) {
+    return this.planner.board(ctx(req), q);
+  }
+  @Get('stages')
+  stages(@NestRequest() req: any) {
+    return this.planner.stages(ctx(req));
+  }
+  @Post('stages')
+  add(@NestRequest() req: any, @Body() body: any) {
+    return this.planner.add(ctx(req), body);
+  }
+  @Put('stages/:id')
+  change(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.planner.change(ctx(req), id, body);
+  }
+  @Delete('stages/:id')
+  remove(@NestRequest() req: any, @Param('id') id: string) {
+    return this.planner.remove(ctx(req), id);
+  }
+  @Put('tasks/:id')
+  place(@NestRequest() req: any, @Param('id') id: string, @Body() body: any) {
+    return this.planner.place(ctx(req), id, body);
   }
 }
 

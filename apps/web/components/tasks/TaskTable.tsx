@@ -18,7 +18,8 @@ export const TASK_COLUMNS: ColumnSpec[] = [
 ];
 export const USUAL_COLUMNS = ['responsible', 'deadline', 'status', 'priority', 'time', 'activity'];
 /** Columns the server can order by. */
-const SORT: Record<string, string> = { title: 'title', deadline: 'deadline', status: 'status', priority: 'priority', created: 'created', completed: 'completed', activity: 'updated' };
+const SORT: Record<string, string> = { title: 'title', responsible: 'responsible', creator: 'creator', project: 'project', deadline: 'deadline', status: 'status', priority: 'priority', time: 'time', tags: 'tags', record: 'record', created: 'created', completed: 'completed', activity: 'updated' };
+const sortKey = (id: string) => SORT[id] ?? (id.startsWith('cf_') ? id : undefined);
 
 export interface RowActions {
   toggleDone: (t: TaskCard) => void;
@@ -46,7 +47,7 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
 }) {
   const all = tasks.length > 0 && tasks.every((t) => selected.has(t.id));
   const head = (id: string, label: string) => {
-    const key = SORT[id];
+    const key = sortKey(id);
     if (!key) return label;
     const on = sort === key;
     return (
@@ -56,7 +57,7 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
       </button>
     );
   };
-  const ariaSort = (id: string) => (SORT[id] && sort === SORT[id] ? (dir === 'desc' ? 'descending' : 'ascending') : undefined);
+  const ariaSort = (id: string) => (sortKey(id) && sort === sortKey(id) ? (dir === 'desc' ? 'descending' : 'ascending') : undefined);
   const who = (id: string | null | undefined) => {
     const p = personById(people, id);
     if (!p) return '—';

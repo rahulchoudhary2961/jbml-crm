@@ -8,8 +8,9 @@ import { ExportMenu } from '@/components/crm/ExportMenu';
 import { SavedViewsBar, shownColumns, type SavedView } from '@/components/crm/SavedViews';
 import { NewTaskDialog, type TaskDefaults } from '@/components/tasks/NewTaskDialog';
 import { QuickAdd } from '@/components/tasks/QuickAdd';
-import { CalendarView, DeadlineBoard, StatusBoard } from '@/components/tasks/TaskBoards';
+import { CalendarView } from '@/components/tasks/TaskBoards';
 import { TaskBulkBar } from '@/components/tasks/TaskBulkBar';
+import { TaskColumns, type BoardBy } from '@/components/tasks/TaskColumns';
 import { panelCount, TaskFilterPanel, type TaskQuery } from '@/components/tasks/TaskFilterPanel';
 import { TaskImport } from '@/components/tasks/TaskImport';
 import { TASK_COLUMNS, TaskTable, USUAL_COLUMNS, type RowActions } from '@/components/tasks/TaskTable';
@@ -22,20 +23,23 @@ import { recordNamesFor, useCustomFields } from '@/lib/custom-fields';
 import { formatNumber } from '@/lib/format';
 import { draftOfTask } from '@/lib/task-form';
 import { refreshTimer } from '@/lib/task-timer';
-import { api, hoursText, shiftDay, todayIst, type TaskCard, type TaskCounts, type TaskDetail, type TaskFilter, type TaskStatus, type TaskView } from '@/lib/tasks';
+import { api, hoursText, shiftDay, todayIst, type BoardColumn, type TaskCard, type TaskCounts, type TaskDetail, type TaskFilter, type TaskStatus, type TaskView } from '@/lib/tasks';
 import { ErrorState, StateBox } from './task-ui';
 
 export { TaskCardView } from '@/components/tasks/TaskCard';
 
 /** Saved views call the deadline columns "activities", as the CRM lists do. */
-type Layout = 'list' | 'board' | 'activities' | 'calendar';
-const LAYOUTS: [Layout, string][] = [['list', 'List'], ['board', 'Board'], ['activities', 'Deadlines'], ['calendar', 'Calendar']];
-const VIEW_LABEL: Record<TaskView, string> = { responsible: "I'm responsible", assisting: "I'm assisting", created: 'I created', following: "I'm following", all: 'All team tasks' };
+type Layout = 'list' | 'board' | 'activities' | 'planner' | 'calendar';
+const LAYOUTS: [Layout, string][] = [['list', 'List'], ['activities', 'Deadline'], ['planner', 'Planner'], ['board', 'Status'], ['calendar', 'Calendar']];
+const COLUMNS_OF: Partial<Record<Layout, BoardBy>> = { activities: 'deadline', planner: 'planner', board: 'status' };
+const VIEW_LABEL: Record<TaskView, string> = { involved: 'All roles', responsible: "I'm responsible", assisting: "I'm assisting", created: 'I created', following: "I'm following", all: 'All team tasks' };
 const CHIPS: { id: TaskFilter; label: string; chip: string }[] = [
   { id: 'overdue', label: 'Overdue', chip: 'border-danger-line bg-danger-faint text-danger-text' },
+  { id: 'almost', label: 'Almost overdue', chip: 'border-warning-line bg-surface text-warning-strong' },
   { id: 'due_today', label: 'Due today', chip: 'border-warning-line bg-warning-faint text-warning-strong' },
   { id: 'unread', label: 'New comments', chip: 'border-line bg-surface text-ink' },
   { id: 'review', label: 'Waiting for my review', chip: 'border-line bg-surface text-ink' },
+  { id: 'deferred', label: 'Deferred', chip: 'border-line bg-surface text-ink' },
   { id: 'favourite', label: 'Favourites', chip: 'border-line bg-surface text-ink' },
   { id: 'done', label: 'Done', chip: 'border-line bg-surface text-ink' },
 ];
@@ -52,6 +56,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
   const [columns, setColumns] = useState(USUAL_COLUMNS);
   const [text, setText] = useState(q.search ?? '');
   const [tasks, setTasks] = useState<TaskCard[]>([]);
+  const [cols, setCols] = useState<{ by: BoardBy; columns: BoardColumn[] } | null>(null);
   const [counts, setCounts] = useState<TaskCounts | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'more'>('loading');
   const [error, setError] = useState<unknown>(null);
@@ -67,7 +72,8 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
   const { people, me, projects } = useTaskBasics();
   const access = useAccess();
   const fields = useCustomFields('task');
-  const view = (q.view as TaskView) || (projectId ? 'all' : 'responsible');
+  const view = (q.view as TaskView) || (projectId ? 'all' : 'involved');
+  const by = COLUMNS_OF[layout];
   const filter = q.filter as TaskFilter | undefined;
 
   const params = useMemo(() => {
@@ -83,6 +89,15 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
     const mine = ++asked.current;
     if (skip) setState('more');
     try {
+      if (by) {
+        const b = await api<{ by: BoardBy; columns: BoardColumn[]; counts: TaskCounts }>(`/task-board?by=${by}&${params}`);
+        if (mine !== asked.current) return;
+        setCols(b);
+        setCounts(b.counts);
+        setNow(Date.now());
+        setError(null);
+        return setState('ready');
+      }
       const data = await api<{ tasks: TaskCard[]; counts: TaskCounts }>(`/tasks?${params}&take=${PAGE}&skip=${skip}`);
       if (mine !== asked.current) return;
       setTasks((old) => (skip ? [...old, ...data.tasks.filter((t) => !old.some((o) => o.id === t.id))] : data.tasks));
@@ -95,7 +110,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
       else setError(err);
     }
     if (mine === asked.current) setState('ready');
-  }, [params]);
+  }, [params, by]);
   const reload = useCallback(() => {
     void load();
     setVersion((n) => n + 1);
@@ -139,6 +154,32 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
       say(err, 'Could not update the task', `/tasks/${t.id}`);
     }
     void refreshTimer();
+    reload();
+  };
+  /** A card goes to its new column at once; the reload puts it where the server says. */
+  const moveCard = (t: TaskCard, from: BoardColumn, to: BoardColumn) => {
+    setCols((c) => c && { ...c, columns: c.columns.map((x) => (x.id === from.id ? { ...x, count: x.count - 1, tasks: x.tasks.filter((y) => y.id !== t.id) } : x.id === to.id ? { ...x, count: x.count + 1, tasks: [t, ...x.tasks] } : x)) });
+    if (by === 'planner') return void api(`/task-board/tasks/${t.id}`, { method: 'PUT', body: { stage_id: to.id } }).catch((e) => { say(e, 'Could not move the task'); reload(); });
+    if (by === 'status') return setStatus(t, to.id as TaskStatus);
+    if (to.id === 'done') return setStatus(t, 'done');
+    void save(t, { deadline: to.deadline, ...(t.status === 'done' ? { status: 'in_progress' } : {}) }, { deadline: to.deadline });
+  };
+  const moreIn = async (c: BoardColumn) => {
+    try {
+      const r = await api<{ columns: BoardColumn[] }>(`/task-board?by=${by}&${params}&col=${c.id}&skip=${c.tasks.length}`);
+      setCols((now) => now && { ...now, columns: now.columns.map((x) => (x.id === c.id ? { ...x, tasks: [...x.tasks, ...r.columns[0].tasks.filter((t) => !x.tasks.some((o) => o.id === t.id))] } : x)) });
+    } catch (e) {
+      say(e, 'Could not load more tasks');
+    }
+  };
+  const addIn = async (title: string, c: BoardColumn) => {
+    try {
+      const t = await api<TaskDetail>('/tasks', { method: 'POST', body: { title, project_id: projectId, ...(by === 'deadline' ? { deadline: c.deadline } : by === 'status' ? { status: c.id } : {}) } });
+      if (by === 'planner' && cols?.columns[0].id !== c.id) await api(`/task-board/tasks/${t.id}`, { method: 'PUT', body: { stage_id: c.id } });
+      setNotice(null);
+    } catch (e) {
+      say(e, 'Could not add the task');
+    }
     reload();
   };
   const setStatus = (t: TaskCard, status: TaskStatus) => void (t.status !== status && save(t, { status }, { status }));
@@ -211,11 +252,6 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          {!projectId && (
-            <label className="inline-flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-3 text-base font-medium">
-              <input type="checkbox" className="h-4 w-4" checked={view === 'all'} onChange={(e) => change({ view: e.target.checked ? 'all' : 'responsible' })} /> Team view
-            </label>
-          )}
           <Button aria-pressed={filter === 'focus'} variant={filter === 'focus' ? 'primary' : 'secondary'} title="Only what needs doing now: overdue, due today or high priority" onClick={() => change({ filter: filter === 'focus' ? '' : 'focus' })}>
             Focus mode{counts?.focus ? ` · ${counts.focus}` : ''}
           </Button>
@@ -245,7 +281,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
         <Tabs tabs={(Object.keys(VIEW_LABEL) as TaskView[]).map((v) => ({ id: v, label: projectId && v === 'all' ? 'All tasks' : VIEW_LABEL[v], count: counts?.[v] }))} value={view} onChange={(v) => change({ view: v })} label="Task views" idPrefix="tasks" className="min-w-0" />
         <div className="inline-flex overflow-hidden rounded-md border border-line text-sm" role="group" aria-label="Layout">
           {LAYOUTS.map(([l, label]) => (
-            <button key={l} type="button" onClick={() => { setLayout(l); setSelected(new Set()); }} aria-pressed={layout === l} className={cn('h-9 px-3 font-medium', layout === l ? 'bg-ink text-white' : 'bg-surface text-ink hover:bg-surface-subtle')}>{label}</button>
+            <button key={l} type="button" onClick={() => { if (l === layout) return; if (COLUMNS_OF[l]) setState('loading'); setLayout(l); setSelected(new Set()); }} aria-pressed={layout === l} className={cn('h-9 px-3 font-medium', layout === l ? 'bg-ink text-white' : 'bg-surface text-ink hover:bg-surface-subtle')}>{label}</button>
           ))}
           {!projectId && <button type="button" className="h-9 bg-surface px-3 font-medium text-ink hover:bg-surface-subtle" onClick={() => router.push('/gantt')}>Gantt</button>}
         </div>
@@ -255,7 +291,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
         <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search title, people, project, tags…" aria-label="Search tasks" className="h-9 w-full rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring md:w-72" />
         <Button aria-expanded={panel} onClick={() => setPanel(!panel)}>Filters{narrowed ? ` (${narrowed})` : ''}</Button>
         {filtersActive && <Button variant="ghost" onClick={clear}>Clear</Button>}
-        {!projectId && <SavedViewsBar entity="tasks" current={{ filters: { ...q, view: view === 'responsible' ? '' : view }, columns, layout }} columns={allColumns} defaultColumns={USUAL_COLUMNS} onApply={applyView} onColumns={setColumns} />}
+        {!projectId && <SavedViewsBar entity="tasks" current={{ filters: { ...q, view: view === 'involved' ? '' : view }, columns, layout }} columns={allColumns} defaultColumns={USUAL_COLUMNS} onApply={applyView} onColumns={setColumns} />}
       </div>
       {panel && <TaskFilterPanel query={q} onChange={(next) => { setQ(next); setSelected(new Set()); }} people={people} projects={projects} fields={fields ?? []} inProject={!!projectId} />}
 
@@ -274,20 +310,18 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
           <ErrorState error={error} onRetry={reload} what="tasks" />
         ) : layout === 'calendar' ? (
           <CalendarView params={params} version={version} onDeadline={(t, deadline) => save(t, { deadline }, { deadline })} />
-        ) : tasks.length === 0 && !hasAnyTask && !filtersActive ? (
+        ) : (by ? !cols?.columns.some((c) => c.count) && layout !== 'planner' : tasks.length === 0) && !hasAnyTask && !filtersActive ? (
           <StateBox title="No tasks yet" action={canCreate && <Button variant="primary" onClick={() => setForm(projectId ? { project_id: projectId } : {})}>Create your first task</Button>}>
             {projectId ? 'Tasks of this project show up here.' : 'Tasks you’re responsible for, help with or follow show up here.'} Type above and press Enter to add one quickly.
           </StateBox>
+        ) : by ? (
+          cols?.by === by && <TaskColumns by={by} columns={cols.columns} people={people} now={now} canCreate={canCreate} onMove={moveCard} onMore={moreIn} onAdd={addIn} onStages={reload} onError={say} />
         ) : tasks.length === 0 ? (
           <StateBox title="No tasks match" action={filtersActive && <Button onClick={clear}>Clear filters</Button>}>{filtersActive ? 'Try another filter or search.' : `Nothing open under “${VIEW_LABEL[view]}”.`}</StateBox>
-        ) : layout === 'list' ? (
-          <TaskTable tasks={tasks} people={people} now={now} columns={shownColumns(columns, allColumns)} fields={fields ?? []} names={names} selected={selected} onSelect={setSelected} sort={q.sort ?? ''} dir={q.dir ?? ''} onSort={(sort, dir) => change({ sort, dir })} actions={actions} />
-        ) : layout === 'board' ? (
-          <StatusBoard tasks={tasks} people={people} now={now} onMove={setStatus} />
         ) : (
-          <DeadlineBoard tasks={tasks} people={people} now={now} onDeadline={(t, deadline) => void save(t, { deadline }, { deadline })} />
+          <TaskTable tasks={tasks} people={people} now={now} columns={shownColumns(columns, allColumns)} fields={fields ?? []} names={names} selected={selected} onSelect={setSelected} sort={q.sort ?? ''} dir={q.dir ?? ''} onSort={(sort, dir) => change({ sort, dir })} actions={actions} />
         )}
-        {state !== 'loading' && !error && layout !== 'calendar' && counts && tasks.length > 0 && counts.total > tasks.length && (
+        {state !== 'loading' && !error && layout === 'list' && counts && tasks.length > 0 && counts.total > tasks.length && (
           <div className="flex items-center gap-3 text-base text-ink-500">
             {formatNumber(tasks.length)} of {formatNumber(counts.total)} shown
             <Button size="sm" loading={state === 'more'} onClick={() => void load(tasks.length)}>Show more</Button>

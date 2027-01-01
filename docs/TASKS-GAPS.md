@@ -40,12 +40,12 @@ State: **have** before this work · **gap** to build · **built** in this work.
 | What the documents say | State |
 |---|---|
 | Search by name, description, number, people, tags, project, checklist text, CRM record | have |
-| Roles with "All roles"; others' tasks only with "Show tasks I don't participate in" | gap |
-| Almost overdue (due tomorrow); completed tasks with unread messages stay in the list | gap |
-| Saved filters, public for everyone by an admin; favourites | have |
-| List sorted by latest activity; sort by any column | gap (partly) |
-| Deadline view with Completed, quick task in a column, last working day of the week | gap |
-| Planner: personal stages, no effect on deadlines, nobody notified | gap |
+| Roles with "All roles"; others' tasks only with "Show tasks I don't participate in" | built |
+| Almost overdue (due tomorrow); completed tasks with unread messages stay in the list | built |
+| Saved filters, public for everyone by an admin; favourites | built (views were private until now) |
+| List sorted by latest activity; sort by any column | built |
+| Deadline view with Completed, quick task in a column, last working day of the week | built |
+| Planner: personal stages, no effect on deadlines, nobody notified | built |
 | Calendar, Gantt | have |
 
 ## D. Task chat (TSK-05): 25844487

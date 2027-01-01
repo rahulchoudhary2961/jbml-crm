@@ -5,76 +5,9 @@ import { useEffect, useState } from 'react';
 import { istMonth, monthRange, shiftMonth } from '@/components/crm/MonthCalendar';
 import { Button } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { api, shiftDay, STATUS_LABEL, todayIst, type Person, type TaskCard, type TaskStatus } from '@/lib/tasks';
-import { TaskCardView } from './TaskCard';
-
-const STATUSES: TaskStatus[] = ['new', 'in_progress', 'waiting', 'review', 'done'];
-
-function Column({ title, count, children, onDrop }: { title: string; count: number; children: React.ReactNode; onDrop?: (id: string) => void }) {
-  const [over, setOver] = useState(false);
-  return (
-    <section
-      aria-label={title}
-      onDragOver={onDrop && ((e) => { e.preventDefault(); setOver(true); })}
-      onDragLeave={() => setOver(false)}
-      onDrop={onDrop && ((e) => { e.preventDefault(); setOver(false); onDrop(e.dataTransfer.getData('text/plain')); })}
-      className={cn('flex min-w-56 flex-1 flex-col gap-2 self-start rounded-lg bg-surface-subtle p-2', over && 'ring')}
-    >
-      <h2 className="flex items-center justify-between px-1 text-md font-semibold">{title} <span className="text-sm font-normal text-ink-500">{count}</span></h2>
-      {children}
-    </section>
-  );
-}
-
-/** One column per status; drag a card, or use its menu, to change the status. */
-export function StatusBoard({ tasks, people, now, onMove }: { tasks: TaskCard[]; people: Person[]; now: number; onMove: (t: TaskCard, s: TaskStatus) => void }) {
-  return (
-    <div className="flex gap-3 overflow-x-auto pb-2">
-      {STATUSES.map((status) => {
-        const col = tasks.filter((t) => t.status === status);
-        return (
-          <Column key={status} title={STATUS_LABEL[status]} count={col.length} onDrop={(id) => { const t = tasks.find((x) => x.id === id); if (t) onMove(t, status); }}>
-            {col.map((t) => <TaskCardView key={t.id} task={t} people={people} now={now} statuses={STATUSES} onMove={(s) => onMove(t, s)} />)}
-          </Column>
-        );
-      })}
-    </div>
-  );
-}
+import { api, shiftDay, todayIst, type TaskCard } from '@/lib/tasks';
 
 const istDate = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-/** Open tasks by when they are due, as in Bitrix24's Deadline view. Dropping a card on a column gives it that deadline, at 7:00 pm. */
-export function DeadlineBoard({ tasks, people, now, onDeadline }: { tasks: TaskCard[]; people: Person[]; now: number; onDeadline: (t: TaskCard, iso: string | null) => void }) {
-  const today = todayIst();
-  const dow = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7;
-  const sunday = shiftDay(today, 6 - dow);
-  const at = (d: string) => `${d}T19:00:00+05:30`;
-  const cols: { id: string; title: string; has: (d: string | null, late: boolean) => boolean; to?: string | null }[] = [
-    { id: 'late', title: 'Overdue', has: (_d, late) => late },
-    { id: 'today', title: 'Due today', has: (d, late) => !late && d === today, to: at(today) },
-    { id: 'tomorrow', title: 'Due tomorrow', has: (d) => d === shiftDay(today, 1), to: at(shiftDay(today, 1)) },
-    { id: 'week', title: 'Later this week', has: (d) => !!d && d > shiftDay(today, 1) && d <= sunday, to: sunday > shiftDay(today, 1) ? at(sunday) : undefined },
-    { id: 'next', title: 'Next week', has: (d) => !!d && d > sunday && d > shiftDay(today, 1) && d <= shiftDay(sunday, 7), to: at(shiftDay(sunday, 5)) },
-    { id: 'later', title: 'After that', has: (d) => !!d && d > shiftDay(sunday, 7), to: at(shiftDay(sunday, 12)) },
-    { id: 'none', title: 'No deadline', has: (d) => !d, to: null },
-  ];
-  const open = tasks.filter((t) => t.status !== 'done');
-  return (
-    <div className="flex gap-3 overflow-x-auto pb-2">
-      {cols.map((c) => {
-        const col = open.filter((t) => c.has(t.deadline ? istDate(t.deadline) : null, t.is_overdue));
-        const drop = c.to === undefined ? undefined : (t: TaskCard) => { if (!col.includes(t)) onDeadline(t, c.to!); };
-        return (
-          <Column key={c.id} title={c.title} count={col.length} onDrop={drop && ((id) => { const t = open.find((x) => x.id === id); if (t) drop(t); })}>
-            {col.map((t) => (
-              <TaskCardView key={t.id} task={t} people={people} now={now} moveOptions={cols.filter((x) => x.to !== undefined || x.id === c.id).map((x) => ({ id: x.id, name: x.title, current: x.id === c.id, onSelect: () => onDeadline(t, x.to ?? null) }))} />
-            ))}
-          </Column>
-        );
-      })}
-    </div>
-  );
-}
 
 /** Month calendar of deadlines in India time. It asks for the month's own tasks, with the list's filters. */
 export function CalendarView({ params, version, onDeadline }: { params: string; version: number; onDeadline: (t: TaskCard, iso: string) => Promise<void> }) {

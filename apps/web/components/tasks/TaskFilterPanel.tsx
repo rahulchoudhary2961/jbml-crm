@@ -10,9 +10,9 @@ export type TaskQuery = Record<string, string>;
 const DUE: [string, string][] = [['today', 'Today'], ['tomorrow', 'Tomorrow'], ['this_week', 'This week'], ['next_week', 'Next week'], ['this_month', 'This month'], ['none', 'No deadline']];
 const RANGES = [['due', 'Deadline'], ['created', 'Created'], ['done', 'Completed']] as const;
 /** The filters this panel holds; the rest of the query is the tab, the chips, the search and the order. */
-export const PANEL_KEYS = ['status', 'priority', 'responsible', 'creator', 'helper', 'watcher', 'project_id', 'tag', 'due', 'due_from', 'due_to', 'created_from', 'created_to', 'done_from', 'done_to', 'related_type', 'flow_id', 'timer'];
+export const PANEL_KEYS = ['status', 'priority', 'responsible', 'creator', 'helper', 'watcher', 'project_id', 'tag', 'due', 'due_from', 'due_to', 'created_from', 'created_to', 'done_from', 'done_to', 'related_type', 'flow_id', 'timer', 'favourite'];
 const CUSTOM = /^cf_/;
-export const panelCount = (q: TaskQuery) => Object.keys(q).filter((k) => q[k] && (PANEL_KEYS.includes(k) || CUSTOM.test(k))).length;
+export const panelCount = (q: TaskQuery) => Object.keys(q).filter((k) => q[k] && (PANEL_KEYS.includes(k) || CUSTOM.test(k))).length + (q.view === 'all' ? 1 : 0);
 
 /** Every filter of the task list (TSK-16). Each change shows at once. */
 export function TaskFilterPanel({ query: q, onChange, people, projects, fields, inProject }: { query: TaskQuery; onChange: (q: TaskQuery) => void; people: Person[]; projects: Project[]; fields: CustomField[]; inProject?: boolean }) {
@@ -59,12 +59,23 @@ export function TaskFilterPanel({ query: q, onChange, people, projects, fields, 
           </div>
         ))}
       </div>
-      <label className="flex items-center gap-2 text-base">
-        <input type="checkbox" className="h-4 w-4" checked={q.timer === '1'} onChange={(e) => set({ timer: e.target.checked ? '1' : '' })} />
-        Someone&apos;s timer is running
-      </label>
+      <fieldset className="flex flex-wrap gap-x-4 gap-y-2">
+        <legend className="pb-1 text-sm font-medium text-ink-700">Task parameters</legend>
+        {!inProject && (
+          <label className="flex items-center gap-2 text-base">
+            <input type="checkbox" className="h-4 w-4" checked={q.view === 'all'} onChange={(e) => set({ view: e.target.checked ? 'all' : '' })} />
+            Show tasks I don&apos;t participate in
+          </label>
+        )}
+        {([['favourite', 'In favourites'], ['timer', 'Someone’s timer is running']] as const).map(([k, label]) => (
+          <label key={k} className="flex items-center gap-2 text-base">
+            <input type="checkbox" className="h-4 w-4" checked={q[k] === '1'} onChange={(e) => set({ [k]: e.target.checked ? '1' : '' })} />
+            {label}
+          </label>
+        ))}
+      </fieldset>
       <CustomFilters fields={fields} value={custom} onChange={(v) => onChange({ ...Object.fromEntries(Object.entries(q).filter(([k]) => !CUSTOM.test(k))), ...v })} />
-      <Button size="sm" className="self-start" disabled={panelCount(q) === 0} onClick={() => onChange(Object.fromEntries(Object.entries(q).filter(([k]) => !PANEL_KEYS.includes(k) && !CUSTOM.test(k))))}>
+      <Button size="sm" className="self-start" disabled={panelCount(q) === 0} onClick={() => onChange(Object.fromEntries(Object.entries(q).filter(([k, v]) => !PANEL_KEYS.includes(k) && !CUSTOM.test(k) && !(k === 'view' && v === 'all'))))}>
         Clear these filters
       </Button>
     </section>

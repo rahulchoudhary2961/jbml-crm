@@ -121,7 +121,7 @@ describe('Projects, lists and reports', () => {
     const mine = await make({ title: 'Visit Sharma', tags: ['Site'], deadline: inDays(-1), checklist: ['Measure kitchen'] });
     const theirs = await k.tasks.createTask(k.as('omar'), { title: 'Not yours', watcher_ids: [k.id.carol] });
     await k.tasks.addComment(k.as('dev'), mine.id, { body: 'on it' });
-    for (const who of ['carol', 'dev'] as const) for (const view of ['responsible', 'assisting', 'created', 'following', 'all']) for (const filter of ['overdue', 'due_today', 'open', 'done', 'unread', 'review', 'favourite', 'focus']) {
+    for (const who of ['carol', 'dev'] as const) for (const view of ['involved', 'responsible', 'assisting', 'created', 'following', 'all']) for (const filter of ['overdue', 'almost', 'due_today', 'deferred', 'open', 'done', 'unread', 'review', 'favourite', 'focus']) {
       const r = await k.tasks.listTasks(k.as(who), { view, filter });
       expect(r.counts.total, `${who} ${view} ${filter}`).toBe(r.tasks.length);
       expect(r.counts[filter], `${who} ${view} ${filter}`).toBe(r.tasks.length);
