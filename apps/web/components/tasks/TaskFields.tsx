@@ -7,7 +7,8 @@ import { Button, fieldBase, fieldClass, Labeled } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { fileSize } from '@/lib/activities';
 import { daysBetween, endAfter, MAX_TASK_FILES, nextKey, sortTaskFiles, type TaskDraft } from '@/lib/task-form';
-import { activePeople, PRIORITY_LABEL, REMIND_LABEL, type Flow, type Person, type Project, type RemindWho, type TaskPriority } from '@/lib/tasks';
+import { useGuest } from '@/lib/session';
+import { activePeople, peopleIn, personById, PRIORITY_LABEL, REMIND_LABEL, type Flow, type Person, type Project, type RemindWho, type TaskPriority } from '@/lib/tasks';
 import { ChecklistForm } from './ChecklistForm';
 import { PeoplePicker } from './PeoplePicker';
 import { RecordLink } from './RecordLink';
@@ -50,7 +51,7 @@ export function Tick({ checked, onChange, children, hint, disabled }: { checked:
 
 /** The fields of a new task (TSK-01) and of a template (TSK-07). A template has days to its deadline and subtasks; a task has dates, files, reminders and flows. */
 export function TaskFields({
-  draft: d, onChange, mode, people, me, projects, flows, subtask, files, onFiles, templateDeadline, presets, short, admin, forNew,
+  draft: d, onChange, mode, people: everyone, me, projects, flows, subtask, files, onFiles, templateDeadline, presets, short, admin, forNew,
 }: {
   draft: TaskDraft;
   onChange: (d: TaskDraft) => void;
@@ -75,6 +76,9 @@ export function TaskFields({
 }) {
   const set = (p: Partial<TaskDraft>) => onChange({ ...d, ...p });
   const [fileNotes, setFileNotes] = useState<string[]>([]);
+  // Guests can only be chosen for a task of their project, and a guest's own tasks are always in one.
+  const people = peopleIn(everyone, d.project_id);
+  const guest = useGuest();
   const active = activePeople(people);
   const flow = flows?.find((f) => f.id === d.flow_id);
   const control = [d.needs_approval && 'approval', d.require_result && 'summary', !d.allow_deadline_change && 'fixed deadline', d.skip_weekends && 'skips days off', d.auto_complete && 'closes with subtasks'].filter(Boolean).join(', ');
@@ -101,7 +105,7 @@ export function TaskFields({
           <Labeled label="Responsible">
             <select className={fieldClass} disabled={mode === 'task' && !!d.created_by && d.created_by !== me && !admin} value={d.responsible_id} onChange={(e) => set({ responsible_id: e.target.value })}>
               {mode === 'template' && <option value="">Whoever uses the template</option>}
-              {d.responsible_id && !active.some((p) => p.id === d.responsible_id) && <option value={d.responsible_id}>Someone who has left</option>}
+              {d.responsible_id && !active.some((p) => p.id === d.responsible_id) && <option value={d.responsible_id}>{personById(everyone, d.responsible_id)?.role === 'guest' ? `${personById(everyone, d.responsible_id)!.name} (not in this project)` : 'Someone who has left'}</option>}
               {active.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
             </select>
           </Labeled>
@@ -132,8 +136,8 @@ export function TaskFields({
         </Labeled>}
         {!subtask && !flow && (
           <Labeled label="Project">
-            <select className={fieldClass} value={d.project_id} onChange={(e) => set({ project_id: e.target.value })}>
-              <option value="">No project</option>
+            <select className={fieldClass} required={guest} value={d.project_id} onChange={(e) => set({ project_id: e.target.value })}>
+              <option value="">{guest ? 'Choose a project' : 'No project'}</option>
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </Labeled>
@@ -239,14 +243,14 @@ export function TaskFields({
         <Tick checked={d.is_milestone} onChange={(is_milestone) => set({ is_milestone })}>A milestone on the Gantt chart</Tick>
       </Part>
       <Reminders draft={d} set={set} template={mode === 'template'} />
-      <Part title="Tags and linked record" set={[d.tags && 'tags', d.related && 'linked record'].filter(Boolean).join(', ')}>
+      <Part title={guest ? 'Tags' : 'Tags and linked record'} set={[d.tags && 'tags', d.related && 'linked record'].filter(Boolean).join(', ')}>
         <Labeled label="Tags (comma separated)">
           <input className={fieldClass} value={d.tags} onChange={(e) => set({ tags: e.target.value })} placeholder="Design, Store" />
         </Labeled>
-        <div className="flex flex-col gap-1">
+        {!guest && <div className="flex flex-col gap-1">
           <span className="text-sm font-medium text-ink-700">Lead, deal, contact or company</span>
           <RecordLink value={d.related} onChange={(related) => set({ related })} />
-        </div>
+        </div>}
       </Part>
       </>}
     </>

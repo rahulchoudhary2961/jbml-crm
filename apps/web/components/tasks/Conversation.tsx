@@ -6,13 +6,14 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { Timer } from 'lucide-react';
 import { PersonAvatar } from '@/app/(workspace)/tasks/task-ui';
 import { RowMenu, type RowAction } from '@/components/crm/RowMenu';
-import { Button, confirmAction, fieldBase, fieldClass, Labeled, Modal } from '@/components/ui';
+import { Button, confirmAction, fieldBase, fieldClass, Labeled, Modal, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { refreshLive } from '@/lib/live';
-import { activePeople, api, AUTO_DELETE, autoDeleteText, describeEvent, formatDateTime, personById, STATUS_LABEL, timeAgo, type ChatEvent, type Person, type Project, type TaskStatus } from '@/lib/tasks';
+import { activePeople, api, AUTO_DELETE, autoDeleteText, describeEvent, formatDateTime, peopleIn, personById, STATUS_LABEL, timeAgo, type ChatEvent, type Person, type Project, type TaskStatus } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { MessageBox } from './MessageBox';
 import { PeoplePicker } from './PeoplePicker';
+import { InviteGuests } from './ProjectGuests';
 
 interface Message {
   id: string; author_id: string; body: string; parent_id: string | null; mentions: string[]; created_at: string; edited_at: string | null; deleted: boolean;
@@ -23,7 +24,7 @@ export interface ChatView {
     id: string; kind: 'direct' | 'group'; name: string | null; created_by: string;
     /** What a record's own chat is about, when the person may open it. */
     record: { type: string; id: string; name: string; link: string } | null;
-    project: { id: string; name: string; may_invite: boolean; may_manage: boolean } | null;
+    project: { id: string; name: string; may_invite: boolean; may_manage: boolean; has_guests: boolean } | null;
     project_main: boolean; auto_delete_hours: number | null; may_write: boolean; may_expire: boolean;
   };
   members: { user_id: string; last_read_at: string; muted: boolean }[];
@@ -38,8 +39,8 @@ export interface ChatView {
 const POLL_MS = 4000;
 
 /** One conversation (COL-03): messages, threads, read receipts, tasks from messages (TSK-06), and what happened in the project. Give it the chat's id as `key`. */
-export function Conversation({ chatId, people, me, title, note, onBack, onChanged, onGone, actions = [] }: {
-  chatId: string; people: Person[]; me: string; title?: string; note?: ReactNode; onBack?: () => void; onChanged?: () => void; onGone: (why?: string) => void; actions?: RowAction[];
+export function Conversation({ chatId, people, me, title, note, onBack, onChanged, onPeople, onGone, actions = [] }: {
+  chatId: string; people: Person[]; me: string; title?: string; note?: ReactNode; onBack?: () => void; onChanged?: () => void; /** Someone was added, invited or taken out. */ onPeople?: () => void; onGone: (why?: string) => void; actions?: RowAction[];
 }) {
   const [view, setView] = useState<ChatView | null>(null);
   const [items, setItems] = useState<Message[]>([]);
@@ -127,7 +128,7 @@ export function Conversation({ chatId, people, me, title, note, onBack, onChange
   const seenBy = (m: Message) => others.filter((o) => new Date(o.last_read_at) >= new Date(m.created_at));
   const lastMine = [...top].reverse().find((m) => m.author_id === me && m.kind === 'text');
   const heading = title ?? (chat.kind === 'group' ? chat.name ?? 'Group' : name(others[0]?.user_id));
-  const write = activePeople(people).filter((p) => p.id !== me && view.members.some((m) => m.user_id === p.id));
+  const write = people.filter((p) => p.status !== 'deactivated' && p.id !== me && view.members.some((m) => m.user_id === p.id));
 
   const menu: RowAction[] = [
     ...actions,
@@ -210,7 +211,7 @@ export function Conversation({ chatId, people, me, title, note, onBack, onChange
 
   return (
     <section aria-label="Conversation" className="flex min-w-0 flex-1 flex-col">
-      <header className={cn('flex items-center gap-2 border-b border-line px-4 py-2', chat.project_main && 'bg-info-faint')}>
+      <header className={cn('flex items-center gap-2 border-b border-line px-4 py-2', chat.project_main && (chat.project?.has_guests ? 'bg-success-subtle' : 'bg-info-faint'))}>
         {onBack && <Button size="sm" className="md:hidden" onClick={onBack} aria-label="Back to chats">←</Button>}
         <div className="min-w-0 flex-1">
           <h2 className="flex items-center gap-1 font-semibold"><span className="truncate">{heading}</span>{chat.auto_delete_hours && <Timer size={14} className="shrink-0 text-ink-500" aria-label={`Messages are deleted after ${autoDeleteText(chat.auto_delete_hours)}`} />}</h2>
@@ -238,20 +239,23 @@ export function Conversation({ chatId, people, me, title, note, onBack, onChange
         <Modal title="People in this chat" onClose={() => setDialog(null)}>
           <ChatPeople
             view={view} people={people} me={me}
-            onAdd={async (ids, history) => { await api(`/chats/${chatId}/members`, { method: 'POST', body: { user_ids: ids, show_history: history } }); setDialog(null); await load(); onChanged?.(); }}
+            onInvited={() => { void load(); onChanged?.(); onPeople?.(); }}
+            onAdd={async (ids, history) => { await api(`/chats/${chatId}/members`, { method: 'POST', body: { user_ids: ids, show_history: history } }); setDialog(null); await load(); onChanged?.(); onPeople?.(); }}
             onRemove={async (userId) => { await api(`/chats/${chatId}/members/${userId}`, { method: 'DELETE' }); await load(); onChanged?.(); }}
           />
         </Modal>
       )}
       {dialog === 'expire' && <AutoDelete chatId={chatId} hours={chat.auto_delete_hours} onClose={() => setDialog(null)} onDone={async () => { setDialog(null); await load(); onChanged?.(); }} />}
       {dialog === 'move' && <MoveToProject chatId={chatId} members={view.members.map((m) => m.user_id)} people={people} onClose={() => setDialog(null)} />}
-      {taskFrom && <TaskFromMessage message={taskFrom} people={activePeople(people)} me={me} projectId={chat.project?.id} onClose={() => setTaskFrom(null)} onDone={async () => { setTaskFrom(null); await load(); }} />}
+      {taskFrom && <TaskFromMessage message={taskFrom} people={activePeople(peopleIn(people, chat.project?.id))} me={me} projectId={chat.project?.id} onClose={() => setTaskFrom(null)} onDone={async () => { setTaskFrom(null); await load(); }} />}
     </section>
   );
 }
 
-function ChatPeople({ view, people, me, onAdd, onRemove }: { view: ChatView; people: Person[]; me: string; onAdd: (ids: string[], history: boolean) => Promise<void>; onRemove: (id: string) => Promise<void> }) {
+function ChatPeople({ view, people: everyone, me, onAdd, onRemove, onInvited }: { view: ChatView; people: Person[]; me: string; onAdd: (ids: string[], history: boolean) => Promise<void>; onRemove: (id: string) => Promise<void>; onInvited: () => void }) {
   const { chat } = view;
+  const people = peopleIn(everyone, chat.project?.id);
+  const [tab, setTab] = useState<'employees' | 'guests'>('employees');
   const [ids, setIds] = useState<string[]>([]);
   const [history, setHistory] = useState(true);
   const [error, setError] = useState('');
@@ -267,28 +271,34 @@ function ChatPeople({ view, people, me, onAdd, onRemove }: { view: ChatView; peo
   });
   const inside = new Set(view.members.map((m) => m.user_id));
   // Without the right to invite, only people of the project can be added to its chats.
-  const choices = activePeople(people).filter((p) => !inside.has(p.id) && (!projectId || chat.project?.may_invite || inProject?.includes(p.id)));
+  const isGuest = (id: string) => personById(people, id)?.role === 'guest';
+  const choices = activePeople(people).filter((p) => !inside.has(p.id) && !(chat.project_main && p.role === 'guest') && (!projectId || chat.project?.may_invite || inProject?.includes(p.id)));
   const joining = projectId && inProject ? ids.filter((u) => !inProject.includes(u)) : [];
   const name = (id: string) => personById(people, id)?.name ?? 'Someone';
+  const guests = view.members.filter((m) => isGuest(m.user_id));
+  const shown = !chat.project_main ? view.members : tab === 'guests' ? guests : view.members.filter((m) => !isGuest(m.user_id));
   return (
-    <div className="flex flex-col gap-4">
-      <ul className="flex flex-col divide-y divide-line" aria-label="In this chat">
-        {view.members.map((m) => (
+    <div className="flex flex-col gap-4" {...(chat.project_main ? { role: 'tabpanel', 'aria-labelledby': `chat-people-${tab}` } : {})}>
+      {chat.project_main && <Tabs idPrefix="chat-people" label="People of the project" value={tab} onChange={(t) => setTab(t as typeof tab)} tabs={[{ id: 'employees', label: 'Employees', count: view.members.length - guests.length }, { id: 'guests', label: 'Guests', count: guests.length || undefined }]} />}
+      {chat.project_main && tab === 'guests' && !shown.length && <p className="text-base text-ink-500">No guest has joined yet.</p>}
+      {shown.length > 0 && <ul className="flex flex-col divide-y divide-line" aria-label="In this chat">
+        {shown.map((m) => (
           <li key={m.user_id} className="flex items-center justify-between gap-2 py-1 text-base">
-            <span className="flex min-w-0 items-center gap-2"><PersonAvatar person={personById(people, m.user_id)} /><span className="truncate">{name(m.user_id)}{m.user_id === me && ' (you)'}</span></span>
+            <span className="flex min-w-0 items-center gap-2"><PersonAvatar person={personById(people, m.user_id)} /><span className="truncate">{name(m.user_id)}{m.user_id === me && ' (you)'}{isGuest(m.user_id) && <span className="text-success-strong"> · guest</span>}</span></span>
             {m.user_id !== me && !chat.project_main && (chat.created_by === me || chat.record || chat.project?.may_manage) && <Button size="sm" disabled={busy} aria-label={`Take ${name(m.user_id)} out`} onClick={() => run(async () => { if (await confirmAction(`Take ${name(m.user_id)} out of this chat?`)) await onRemove(m.user_id); })}>Take out</Button>}
           </li>
         ))}
-      </ul>
-      {chat.project_main && <p className="text-sm text-ink-500">Everyone in the project is in its main chat. <Link href={`/projects/${projectId}?tab=overview`} className="text-primary hover:underline">Change the people of the project</Link></p>}
-      {(!chat.project_main || chat.project?.may_invite) && (
+      </ul>}
+      {chat.project_main && tab === 'employees' && <p className="text-sm text-ink-500">Everyone in the project is in its main chat. <Link href={`/projects/${projectId}?tab=overview`} className="text-primary hover:underline">Change the people of the project</Link></p>}
+      {chat.project_main && tab === 'guests' && chat.project?.may_invite && <InviteGuests projectId={projectId!} people={people} onInvited={onInvited} />}
+      {(!chat.project_main || (chat.project?.may_invite && tab === 'employees')) && (
         <>
           <PeoplePicker label="Add people" people={choices} value={ids} onChange={setIds} />
           {!chat.project_main && <label className="flex items-center gap-2 text-base"><input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />Show them the earlier messages</label>}
           {chat.record && <p className="text-sm text-ink-500">People you add also become observers of the record, so they can open it. Taking someone out leaves them an observer.</p>}
           {joining.length > 0 && <p role="status" className="rounded-md border border-warning-line bg-warning-faint p-3 text-base text-warning-strong">{joining.map(name).join(', ')} {joining.length === 1 ? 'is' : 'are'} not in the project yet. Adding them here gives them access to the entire project “{chat.project?.name}”.</p>}
           {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}
-          <div><Button variant="primary" disabled={!ids.length || busy} onClick={() => run(() => onAdd(ids, history))}>Add</Button></div>
+          <div><Button variant="primary" disabled={!ids.length || busy} onClick={() => run(() => onAdd(ids, history))}>{chat.project_main ? 'Invite' : 'Add'}</Button></div>
         </>
       )}
     </div>

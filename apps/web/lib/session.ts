@@ -6,9 +6,10 @@ import { api, clearSession } from './api';
 export interface Me {
   user: { id: string; email: string; name: string; initials: string; has_name: boolean };
   company: { id: string; name: string; plan: string; plan_label: string };
-  role: 'owner' | 'admin' | 'member';
+  /** A guest is someone from outside who is in one or more projects and sees nothing else (COL-10). */
+  role: 'owner' | 'admin' | 'member' | 'guest';
   companies: { id: string; name: string; role: string }[];
-  seats: { used: number; pending: number; seat_limit: number; admins: number; admin_limit: number; free: number };
+  seats: { used: number; pending: number; seat_limit: number; admins: number; admin_limit: number; free: number } | null;
 }
 
 // One request shared by every component on the page; refreshMe() reloads it.
@@ -69,4 +70,6 @@ export async function signOut() {
   }
 }
 
+/** Whether the signed-in person is a guest of some projects; false while that is not known. */
+export const useGuest = () => useMe()?.role === 'guest';
 export const isAdmin = (me: Me | null) => me?.role === 'owner' || me?.role === 'admin';

@@ -43,6 +43,7 @@ export function Topbar() {
   const router = useRouter();
   const searchRef = useRef<HTMLInputElement>(null);
   const me = useMe();
+  const guest = me?.role === 'guest';
   const live = useLive();
   const [menu, setMenu] = useState<'profile' | 'bell' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -101,7 +102,7 @@ export function Topbar() {
 
   return (
     <header className="relative z-20 flex h-topbar shrink-0 items-center gap-3 border-b border-line bg-surface px-4">
-      <div ref={searchBox} className="relative w-full min-w-0 max-w-96">
+      {!guest && <div ref={searchBox} className="relative w-full min-w-0 max-w-96">
         <div className="flex h-9 items-center gap-2 rounded-md border border-line bg-surface-subtle px-3 focus-within:ring">
           <Search aria-hidden="true" size={16} className="shrink-0 text-ink-500" />
           <label htmlFor="global-search" className="sr-only">
@@ -162,16 +163,16 @@ export function Topbar() {
             )}
           </ul>
         )}
-      </div>
+      </div>}
 
       <div className="ml-auto flex items-center gap-2" ref={menuRef}>
         <TimerPill />
         {/* No room for it on a phone, and it does nothing yet. */}
-        <span className="hidden md:block">
+        {!guest && <span className="hidden md:block">
           <Button variant="secondary" disabled title="The AI assistant comes in a later release" leadingIcon={<Sparkles size={16} className="text-ai" />}>
             Ask AI
           </Button>
-        </span>
+        </span>}
 
         <div className="relative">
           <Button
@@ -260,12 +261,12 @@ export function Topbar() {
                 </div>
               )}
               <div className="flex flex-col py-1">
-                <Link role="menuitem" href="/settings/team" onClick={() => setMenu(null)} className="rounded px-2 py-1 text-base hover:bg-surface-subtle">
+                {!guest && <><Link role="menuitem" href="/settings/team" onClick={() => setMenu(null)} className="rounded px-2 py-1 text-base hover:bg-surface-subtle">
                   {isAdmin(me) ? 'Team and invites' : 'Team'}
                 </Link>
                 <Link role="menuitem" href="/settings" onClick={() => setMenu(null)} className="rounded px-2 py-1 text-base hover:bg-surface-subtle">
                   Settings
-                </Link>
+                </Link></>}
                 <button role="menuitem" type="button" onClick={() => void signOut()} className="rounded px-2 py-1 text-left text-base text-danger-text hover:bg-surface-subtle">
                   Sign out
                 </button>

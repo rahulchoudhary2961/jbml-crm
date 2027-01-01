@@ -10,7 +10,7 @@ import { fileSize } from '@/lib/activities';
 import { apiFile, saveBlob } from '@/lib/documents';
 import { refreshLive } from '@/lib/live';
 import { sendTaskFile, sortTaskFiles } from '@/lib/task-form';
-import { api, describeHistory, formatDateTime, formatDay, personById, type Person, type TaskChatItem, type TaskChatMessage, type TaskChatView, type TaskDetail } from '@/lib/tasks';
+import { activePeople, api, describeHistory, formatDateTime, formatDay, peopleIn, personById, type Person, type TaskChatItem, type TaskChatMessage, type TaskChatView, type TaskDetail } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { MessageBox } from './MessageBox';
 
@@ -146,7 +146,7 @@ export function TaskChat({ taskId, people, me, version, onTask, onSeen, head, cl
           )}
           {editing?.id === m.id ? (
             <form className="flex flex-col gap-2" onSubmit={async (e) => { e.preventDefault(); if (await change(m, { body: editing.body })) setEditing(null); }}>
-              <MessageBox label="Edit message" autoFocus value={editing.body} onChange={(body) => setEditing({ id: m.id, body })} people={people.filter((p) => p.status !== 'deactivated')} onEscape={() => setEditing(null)} />
+              <MessageBox label="Edit message" autoFocus value={editing.body} onChange={(body) => setEditing({ id: m.id, body })} people={activePeople(peopleIn(people, view?.task.project_id))} onEscape={() => setEditing(null)} />
               <div className="flex gap-2"><Button size="sm" type="submit" variant="primary" disabled={!editing.body.trim()}>Save</Button><Button size="sm" onClick={() => setEditing(null)}>Cancel</Button></div>
             </form>
           ) : m.deleted ? <p className="text-base italic text-ink-500">Message deleted</p> : m.body && <p className="whitespace-pre-wrap break-words text-base text-ink-700">{text(m)}</p>}
@@ -206,7 +206,7 @@ export function TaskChat({ taskId, people, me, version, onTask, onSeen, head, cl
             <Paperclip size={16} aria-hidden />
             <input type="file" multiple className="sr-only" aria-label="Attach files" onChange={(e) => { attach([...(e.target.files ?? [])]); e.target.value = ''; }} />
           </label>
-          <MessageBox value={draft} onChange={setDraft} people={people.filter((p) => p.id !== me && p.status !== 'deactivated')} onFiles={attach} onEscape={() => setReply(null)} />
+          <MessageBox value={draft} onChange={setDraft} people={activePeople(peopleIn(people, view?.task.project_id)).filter((p) => p.id !== me)} onFiles={attach} onEscape={() => setReply(null)} />
           <Button type="submit" variant="primary" loading={busy} disabled={!draft.trim() && !files.length}>Send</Button>
         </div>
       </form>

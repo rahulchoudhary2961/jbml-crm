@@ -12,10 +12,15 @@ export interface Person {
   name: string;
   initials: string;
   status?: 'active' | 'deactivated';
+  /** Set for someone who can only be chosen inside these projects: a guest, and everyone as a guest sees them (COL-10). */
+  project_ids?: string[];
 }
 
-/** People who can be given work (deactivated people stay in lists only for their names). */
-export const activePeople = (people: Person[]) => people.filter((p) => p.status !== 'deactivated');
+/** People who can be given work (deactivated people stay in lists only for their names). Guests are left out unless the list went through `peopleIn`. */
+export const activePeople = (people: Person[]) => people.filter((p) => p.status !== 'deactivated' && !p.project_ids);
+/** The same people as they count inside one project: its guests can be chosen there, those of other projects cannot. */
+export const peopleIn = (people: Person[], projectId: string | null | undefined): Person[] =>
+  projectId ? people.map((p) => (p.project_ids?.includes(projectId) ? { ...p, project_ids: undefined } : p)) : people;
 
 export interface TaskCard {
   id: string;
@@ -122,7 +127,7 @@ export interface TaskChatMessage {
 export interface TaskChange { id: string; actor_id: string; field: string; old_value: string | null; new_value: string | null; created_at: string }
 export type TaskChatItem = ({ kind: 'message' } & TaskChatMessage) | ({ kind: 'change' } & TaskChange);
 export interface TaskChatView {
-  task: { id: string; number: number; title: string; status: TaskStatus; deadline: string | null; is_overdue: boolean; muted: boolean; last_read_at: string | null; may_work: boolean };
+  task: { id: string; number: number; title: string; status: TaskStatus; deadline: string | null; is_overdue: boolean; muted: boolean; last_read_at: string | null; may_work: boolean; project_id: string | null };
   items: TaskChatItem[]; before: string | null; pinned: TaskChatMessage[]; favourites: TaskChatMessage[];
 }
 export interface TaskChatRow {
@@ -251,6 +256,8 @@ export interface Project {
   created_at?: string;
   /** The picture's id: it changes with the picture. */
   avatar_id?: string | null;
+  /** Someone from outside is in it, or invited: it is marked in green. */
+  has_guests?: boolean;
 }
 export type ProjectRole = 'owner' | 'moderator' | 'member';
 export type ProjectWho = 'all' | 'moderators' | 'owner';
@@ -280,7 +287,7 @@ export interface ProjectDetail extends Project {
 }
 
 /** A line the system wrote in a chat: ids only, named for each reader. */
-export interface ChatEvent { type: 'joined' | 'left' | 'task_created' | 'task_done' | 'meeting' | 'post' | 'auto_delete'; users?: string[]; task_id?: string; meeting_id?: string; post_id?: string; hours?: number | null; by_system?: boolean }
+export interface ChatEvent { type: 'joined' | 'left' | 'task_created' | 'task_done' | 'meeting' | 'post' | 'auto_delete' | 'guest_invited' | 'guest_joined'; method?: 'link' | 'email' | 'phone'; again?: boolean; users?: string[]; task_id?: string; meeting_id?: string; post_id?: string; hours?: number | null; by_system?: boolean }
 export interface ChatLast { body: string; author_id: string; created_at: string; deleted: boolean; event: ChatEvent | null }
 export interface ProjectMeeting {
   id: string; project_id: string; title: string; description: string | null; location: string | null; starts_at: string; ends_at: string; created_by: string; chat_id: string | null; in_chat: boolean; may_edit: boolean;
@@ -299,6 +306,8 @@ export function describeEvent(e: ChatEvent, actor: string, name: (id: string) =>
     case 'task_done': return 'completed a task';
     case 'meeting': return 'added a meeting';
     case 'post': return 'published a post in the feed';
+    case 'guest_invited': return e.method === 'link' ? (e.again ? 'made a new link to invite guests; the one before stopped working' : 'made a link to invite guests') : `invited a guest by ${e.method === 'phone' ? 'phone number' : 'email'}`;
+    case 'guest_joined': return 'accepted the invitation and joined the project as a guest';
     case 'auto_delete': return e.hours ? `switched on auto-delete: new messages are deleted after ${autoDeleteText(e.hours)}` : 'switched off auto-delete for new messages';
   }
 }

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { CustomFilters } from '@/components/crm/CustomFilters';
 import { Button, fieldClass, Labeled } from '@/components/ui';
 import type { CustomField } from '@/lib/custom-fields';
+import { useGuest } from '@/lib/session';
 import { api, PRIORITY_LABEL, RELATED_LABEL, STATUS_LABEL, type Flow, type Person, type Project, type TaskPriority, type TaskStatus } from '@/lib/tasks';
 
 export type TaskQuery = Record<string, string>;
@@ -17,9 +18,10 @@ export const panelCount = (q: TaskQuery) => Object.keys(q).filter((k) => q[k] &&
 /** Every filter of the task list (TSK-16). Each change shows at once. */
 export function TaskFilterPanel({ query: q, onChange, people, projects, fields, inProject }: { query: TaskQuery; onChange: (q: TaskQuery) => void; people: Person[]; projects: Project[]; fields: CustomField[]; inProject?: boolean }) {
   const [flows, setFlows] = useState<Flow[]>([]);
+  const guest = useGuest();
   useEffect(() => {
-    api<{ flows: Flow[] }>('/task-flows').then((d) => setFlows(d.flows)).catch(() => {});
-  }, []);
+    if (!guest) api<{ flows: Flow[] }>('/task-flows').then((d) => setFlows(d.flows)).catch(() => {});
+  }, [guest]);
   const set = (p: TaskQuery) => onChange({ ...q, ...p });
   const select = (key: string, label: string, options: [string, string][], any = 'Any') => (
     <Labeled label={label}>
@@ -42,12 +44,12 @@ export function TaskFilterPanel({ query: q, onChange, people, projects, fields, 
         {who('creator', 'Created by')}
         {who('helper', 'Participant')}
         {who('watcher', 'Observer')}
-        {!inProject && select('project_id', 'Project', [['none', 'No project'], ...projects.map((p) => [p.id, p.name] as [string, string])])}
+        {!inProject && select('project_id', 'Project', [...(guest ? [] : [['none', 'No project'] as [string, string]]), ...projects.map((p) => [p.id, p.name] as [string, string])])}
         {select('due', 'Due', DUE, 'Any time')}
         <Labeled label="Tag">
           <TagInput key={q.tag ?? ''} value={q.tag ?? ''} onCommit={(tag) => set({ tag })} />
         </Labeled>
-        {select('related_type', 'Linked to', Object.entries(RELATED_LABEL))}
+        {!guest && select('related_type', 'Linked to', Object.entries(RELATED_LABEL))}
         {flows.length > 0 && select('flow_id', 'Flow', flows.map((f) => [f.id, f.name]))}
         {RANGES.map(([k, label]) => (
           <div key={k} role="group" aria-label={label} className="flex flex-col gap-1">

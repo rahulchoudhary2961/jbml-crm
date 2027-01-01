@@ -1,4 +1,5 @@
 import { WarmLists } from '@/components/crm/WarmLists';
+import { GuestGate } from '@/components/layout/GuestGate';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Topbar } from '@/components/layout/Topbar';
 import { ConfirmHost } from '@/components/ui';
@@ -16,7 +17,7 @@ export default function WorkspaceLayout({ children }: { children: React.ReactNod
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar />
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 p-6 focus:outline-none">
-          {children}
+          <GuestGate>{children}</GuestGate>
         </main>
       </div>
     </div>

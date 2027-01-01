@@ -14,6 +14,7 @@ import { Button, Labeled, Modal, Tabs, fieldClass } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { api } from '@/lib/api';
 import { useLive } from '@/lib/live';
+import { useGuest } from '@/lib/session';
 import { activePeople, describeEvent, personById, timeAgo, type ChatLast, type Person } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, PeoplePicker, PersonAvatar, StateBox } from '../tasks/task-ui';
@@ -29,6 +30,7 @@ interface ChatSummary {
   other_unread: number;
   project_id: string | null;
   avatar_id: string | null;
+  has_guests: boolean;
   auto_delete_hours: number | null;
   last_message_at: string;
   last_message: ChatLast | null;
@@ -59,6 +61,7 @@ export function MessengerView() {
 function Chats({ projects, activeId, onOpen }: { projects: boolean; activeId: string | null; onOpen: (id: string | null) => void }) {
   const router = useRouter();
   const { people, me } = useTaskBasics();
+  const guest = useGuest();
   const [chats, setChats] = useState<ChatSummary[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
@@ -99,7 +102,7 @@ function Chats({ projects, activeId, onOpen }: { projects: boolean; activeId: st
     return m.event ? `${who} ${describeEvent(m.event, m.author_id, (id) => (id === me ? 'you' : name(id)))}` : m.deleted ? 'Message deleted' : `${m.author_id === me ? 'You: ' : ''}${m.body}`;
   };
   if (error && !chats) return <ErrorState error={error} what="chats" onRetry={() => void load()} />;
-  const start = projects ? <Button variant="primary" onClick={() => setNewOpen('project')}>New project</Button> : <Button variant="primary" onClick={() => setNewOpen('direct')}>Start a chat</Button>;
+  const start = guest ? null : projects ? <Button variant="primary" onClick={() => setNewOpen('project')}>New project</Button> : <Button variant="primary" onClick={() => setNewOpen('direct')}>Start a chat</Button>;
 
   return (
     <div className="flex h-[calc(100vh-10rem)] min-h-96 overflow-hidden rounded-lg border border-line bg-surface">
@@ -107,7 +110,7 @@ function Chats({ projects, activeId, onOpen }: { projects: boolean; activeId: st
         <div className="flex flex-col gap-2 border-b border-line p-3">
           <div className="flex items-center justify-between">
             <h1 className="text-lg font-semibold">{projects ? 'Projects' : 'Messenger'}</h1>
-            {projects ? <Button size="sm" aria-label="New project" onClick={() => setNewOpen('project')}>+</Button> : (
+            {guest ? null : projects ? <Button size="sm" aria-label="New project" onClick={() => setNewOpen('project')}>+</Button> : (
               <span className="flex gap-1">
                 <Button size="sm" onClick={() => setNewOpen('direct')}>New chat</Button>
                 <Button size="sm" onClick={() => setNewOpen('group')}>Group</Button>
@@ -120,11 +123,11 @@ function Chats({ projects, activeId, onOpen }: { projects: boolean; activeId: st
         {notice && <p role="alert" className="border-b border-danger-line bg-danger-faint px-3 py-2 text-sm text-danger-strong">{notice} <button type="button" className="underline" onClick={() => setNotice('')}>Dismiss</button></p>}
         <ul className="flex-1 overflow-y-auto">
           {chats === null ? <li role="status" className="p-3 text-ink-500">Loading…</li>
-            : shown.length === 0 ? <li className="p-3 text-base text-ink-500">{list.length ? 'Nothing matches.' : projects ? 'You are in no project yet. Every project you join shows here.' : 'No chats yet. Start one with a colleague.'}</li>
+            : shown.length === 0 ? <li className="p-3 text-base text-ink-500">{list.length ? 'Nothing matches.' : projects ? 'You are in no project yet. Every project you join shows here.' : guest ? 'No chats yet. The chats of your projects show here.' : 'No chats yet. Start one with a colleague.'}</li>
             : shown.map((c) => (
               <li key={c.id}>
-                <button type="button" aria-current={c.id === activeId ? 'true' : undefined} onClick={() => { setNotice(''); onOpen(c.id); }} className={cn('flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring focus-visible:ring-inset', c.id === activeId && 'bg-surface-active')}>
-                  {c.project_id ? <ProjectPicture id={c.project_id} name={c.name ?? ''} avatarId={c.avatar_id} /> : c.kind === 'direct' ? <PersonAvatar person={personById(people, other(c))} size="md" /> : <span aria-hidden="true" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold">#</span>}
+                <button type="button" aria-current={c.id === activeId ? 'true' : undefined} onClick={() => { setNotice(''); onOpen(c.id); }} className={cn('flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring focus-visible:ring-inset', c.has_guests && 'bg-success-subtle', c.id === activeId && (c.has_guests ? 'bg-success-line' : 'bg-surface-active'))}>
+                  {c.project_id ? <ProjectPicture id={c.project_id} name={c.name ?? ''} avatarId={c.avatar_id} guests={c.has_guests} /> : c.kind === 'direct' ? <PersonAvatar person={personById(people, other(c))} size="md" /> : <span aria-hidden="true" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold">#</span>}
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1">
                       <span className={cn('min-w-0 flex-1 truncate text-base', c.unread || c.other_unread ? 'font-semibold' : 'font-medium')}>{title(c)}</span>

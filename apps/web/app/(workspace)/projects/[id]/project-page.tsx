@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { RowMenu, type RowAction } from '@/components/crm/RowMenu';
 import { NewTaskDialog } from '@/components/tasks/NewTaskDialog';
@@ -9,14 +9,15 @@ import { PeoplePicker } from '@/components/tasks/PeoplePicker';
 import { ProjectCalendar } from '@/components/tasks/ProjectCalendar';
 import { MoveChatIn, NewRoom, ProjectChats } from '@/components/tasks/ProjectChats';
 import { ProjectFeed } from '@/components/tasks/ProjectFeed';
+import { InviteGuests } from '@/components/tasks/ProjectGuests';
 import { ProjectFiles } from '@/components/tasks/ProjectFiles';
 import { GroupPicker, ProjectForm } from '@/components/tasks/ProjectForm';
 import { mayCreate, ProjectHead, type ProjectTab } from '@/components/tasks/ProjectHead';
 import { CardHead, panelClass } from '@/components/tasks/TaskCards';
 import { Tick } from '@/components/tasks/TaskFields';
 import { useTaskBasics } from '@/components/tasks/use-task-basics';
-import { Button, confirmAction, KpiTile, Modal } from '@/components/ui';
-import { api, formatDay, hoursText, personById, type Person, type ProjectDetail, type ProjectRole } from '@/lib/tasks';
+import { Button, confirmAction, KpiTile, Modal, Tabs } from '@/components/ui';
+import { api, formatDay, hoursText, peopleIn, personById, type Person, type ProjectDetail, type ProjectRole } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, PersonAvatar, StateBox } from '../../tasks/task-ui';
 import { TasksView } from '../../tasks/tasks-view';
@@ -36,7 +37,8 @@ export function ProjectPage({ id }: { id: string }) {
   const [said, setSaid] = useState('');
   const [version, setVersion] = useState(0);
   const [busy, once] = useOnce();
-  const { people, me, projects } = useTaskBasics();
+  const { people: everyone, me, projects } = useTaskBasics();
+  const people = useMemo(() => peopleIn(everyone, id), [everyone, id]);
   const load = useCallback(async () => {
     try {
       setProject(await api<ProjectDetail>(`/projects/${id}`));
@@ -112,7 +114,7 @@ export function ProjectPage({ id }: { id: string }) {
       {tab === 'chat' && (
         <ProjectChats
           project={project} people={people} me={me} open={params.get('task') ? { kind: 'task', id: params.get('task')! } : params.get('chat') ? { kind: 'chat', id: params.get('chat')! } : null}
-          onOpen={(o) => go({ tab: 'chat', ...(o ? { [o.kind]: o.id } : {}) })} onGone={() => void load()}
+          onOpen={(o) => go({ tab: 'chat', ...(o ? { [o.kind]: o.id } : {}) })} onGone={() => void load()} onPeople={() => void load()}
           onAdd={add.length > 0 && <RowMenu name="Add a chat, task or meeting" icon={<Plus size={16} aria-hidden />} actions={add} />}
         />
       )}
@@ -152,15 +154,15 @@ export function ProjectPage({ id }: { id: string }) {
                   return (
                     <li key={m.user_id} className="flex items-center gap-2 text-base">
                       <PersonAvatar person={p} size="md" />
-                      <span className="min-w-0 flex-1"><span className="block truncate">{name}</span><span className="text-sm text-ink-500">{ROLE[m.role]}{p?.status === 'deactivated' && ' · deactivated'}</span></span>
+                      <span className="min-w-0 flex-1"><span className="block truncate">{name}</span><span className="text-sm text-ink-500">{p?.role === 'guest' ? <span className="text-success-strong">Guest</span> : ROLE[m.role]}{p?.status === 'deactivated' && ' · deactivated'}</span></span>
                       {m.role !== 'owner' && (project.can.permissions || project.can.settings || remove) && (
                         <RowMenu
                           name={name}
                           actions={[
-                            ...(project.can.permissions ? [
+                            ...(project.can.permissions && p?.role !== 'guest' ? [
                               { label: m.role === 'moderator' ? 'Make a member' : 'Make a moderator', onSelect: () => void role(m.role === 'moderator' ? 'member' : 'moderator') },
                             ] : []),
-                            ...(project.can.settings ? [
+                            ...(project.can.settings && p?.role !== 'guest' ? [
                               { label: 'Make the owner', onSelect: async () => { if (await confirmAction(`Hand the project over to ${name}? The owner now becomes a moderator.`)) void role('owner'); } },
                             ] : []),
                             ...(remove ? [{ label: 'Remove', danger: true, onSelect: async () => { if (await confirmAction(`Remove ${name} from the project?`)) void run(() => api(`${url}/members/${m.user_id}`, { method: 'DELETE' })); } }] : []),
@@ -179,19 +181,23 @@ export function ProjectPage({ id }: { id: string }) {
       {dialog === 'edit' && <ProjectForm project={project} people={people} me={me} onClose={() => setDialog(null)} onSaved={setProject} />}
       {dialog === 'room' && <NewRoom project={project} people={people} me={me} onClose={() => setDialog(null)} onMade={(c) => { setDialog(null); void load(); go({ tab: 'chat', chat: c }, true); }} />}
       {dialog === 'move' && <MoveChatIn project={project} people={people} onClose={() => setDialog(null)} onMoved={(c) => { setDialog(null); void load(); go({ tab: 'chat', chat: c }, true); }} />}
-      {dialog === 'people' && <AddPeople project={project} people={people} notice={notice} onClose={() => setDialog(null)} onAdd={(body) => run(() => api(`${url}/members`, { method: 'POST', body }))} />}
+      {dialog === 'people' && <AddPeople project={project} people={everyone} notice={notice} onInvited={() => void load()} onClose={() => setDialog(null)} onAdd={(body) => run(() => api(`${url}/members`, { method: 'POST', body }))} />}
       <NewTaskDialog open={dialog === 'task'} onClose={() => setDialog(null)} onCreated={() => { void load(); setVersion((v) => v + 1); }} people={people} me={me} projects={projects} defaults={{ project_id: id }} />
     </div>
   );
 }
 
-function AddPeople({ project, people, notice, onClose, onAdd }: { project: ProjectDetail; people: Person[]; notice: string; onClose: () => void; onAdd: (b: { user_ids: string[]; department_ids: string[]; project_ids: string[]; role: string }) => Promise<boolean | undefined> }) {
+function AddPeople({ project, people, notice, onClose, onAdd, onInvited }: { project: ProjectDetail; people: Person[]; notice: string; onInvited: () => void; onClose: () => void; onAdd: (b: { user_ids: string[]; department_ids: string[]; project_ids: string[]; role: string }) => Promise<boolean | undefined> }) {
   const [ids, setIds] = useState<string[]>([]);
   const [groups, setGroups] = useState({ department_ids: [] as string[], project_ids: [] as string[] });
   const [moderator, setModerator] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [tab, setTab] = useState<'employees' | 'guests'>('employees');
+  const tabs = <Tabs idPrefix="add-people" label="Who to add" value={tab} onChange={(t) => setTab(t as typeof tab)} tabs={[{ id: 'employees', label: 'Employees' }, { id: 'guests', label: 'Guests' }]} />;
+  if (tab === 'guests') return <Modal title="Add people" onClose={onClose}>{tabs}<div role="tabpanel" aria-labelledby="add-people-guests"><InviteGuests projectId={project.id} people={people} onInvited={onInvited} /></div></Modal>;
   return (
     <Modal title="Add people" onClose={onClose}>
+      {tabs}
       <PeoplePicker label="Colleagues" people={people} value={ids} onChange={setIds} exclude={project.members.map((m) => m.user_id)} />
       <GroupPicker departments={groups.department_ids} projects={groups.project_ids} exclude={project.id} onChange={setGroups} />
       {project.can.permissions && <Tick checked={moderator} onChange={setModerator}>Add them as moderators</Tick>}

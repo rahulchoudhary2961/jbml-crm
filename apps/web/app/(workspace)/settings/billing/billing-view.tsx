@@ -28,7 +28,7 @@ export function BillingView() {
   }, []);
 
   if (error) return <div className="mx-auto max-w-design"><ErrorState error={error} what="billing" onRetry={() => location.reload()} /></div>;
-  if (!me) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>;
+  if (!me?.seats) return <div role="status" className="mx-auto max-w-design rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading…</div>;
 
   const plan = PLANS.find((p) => p.id === me.company.plan) ?? PLANS[0];
   const s = me.seats;

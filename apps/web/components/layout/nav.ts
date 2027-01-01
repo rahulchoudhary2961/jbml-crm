@@ -20,6 +20,14 @@ export interface NavGroup {
   items: NavItem[];
 }
 
+/** The pages open to a guest (COL-10); everything else belongs to the company. */
+const GUEST_PAGES = ['/messenger', '/tasks', '/tasks/chats', '/projects', '/board', '/gantt', '/scrum'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const guestMay = (path: string) => {
+  const [, page, id, ...rest] = path.split('/');
+  return GUEST_PAGES.includes(path) || ((page === 'projects' || page === 'tasks') && UUID.test(id ?? '') && !rest.length);
+};
+
 /** Sidebar structure from the Figma screens (PRD "Product surfaces and navigation"). */
 export const navGroups: NavGroup[] = [
   {

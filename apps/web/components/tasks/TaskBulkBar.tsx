@@ -6,7 +6,7 @@ import { Button, confirmAction, fieldBase, fieldClass, Labeled, Modal } from '@/
 import { cn } from '@/components/ui/cn';
 import { useBulkRun } from '@/lib/bulk-run';
 import { formatNumber, plural } from '@/lib/format';
-import { activePeople, api, fromIstInput, type Person, type Project } from '@/lib/tasks';
+import { api, fromIstInput, type Person, type Project } from '@/lib/tasks';
 import { readTags } from '@/lib/task-form';
 
 type Ask = 'person' | 'date' | 'days' | 'project' | 'tags' | null;
@@ -109,7 +109,7 @@ export function TaskBulkBar({ selected, matching, allIds, people, projects, onCl
               <Labeled label="Person">
                 <select className={fieldClass} value={value} required onChange={(e) => setValue(e.target.value)}>
                   <option value="">Choose a person</option>
-                  {activePeople(people).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  {people.filter((p) => p.status !== 'deactivated').map((p) => <option key={p.id} value={p.id}>{p.name}{p.role === 'guest' && ' (guest)'}</option>)}
                 </select>
               </Labeled>
             )}

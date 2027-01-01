@@ -25,6 +25,7 @@ import { recordNamesFor, useCustomFields } from '@/lib/custom-fields';
 import { formatNumber } from '@/lib/format';
 import { draftOfTask } from '@/lib/task-form';
 import { refreshTimer } from '@/lib/task-timer';
+import { useGuest } from '@/lib/session';
 import { api, hoursText, shiftDay, todayIst, type BoardColumn, type TaskCard, type TaskCounts, type TaskDetail, type TaskFilter, type TaskStatus, type TaskView } from '@/lib/tasks';
 import { ErrorState, StateBox } from './task-ui';
 
@@ -74,6 +75,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
   const [now, setNow] = useState(() => Date.now());
   const { people, me, projects } = useTaskBasics();
   const access = useAccess();
+  const guest = useGuest();
   const fields = useCustomFields('task');
   const view = (q.view as TaskView) || (projectId ? 'all' : 'involved');
   const by = COLUMNS_OF[layout];
@@ -130,13 +132,13 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
     return () => clearTimeout(t);
   }, [text, q.search]);
   useEffect(() => {
-    if (projectId || !me) return;
+    if (projectId || !me || guest) return;
     const today = todayIst();
     const monday = shiftDay(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7));
     api<{ people: { user_id: string; seconds: number }[] }>(`/task-reports/time?from=${monday}&to=${today}`)
       .then((r) => setWeek(r.people.find((p) => p.user_id === me)?.seconds ?? 0))
       .catch(() => {});
-  }, [me, projectId, version]);
+  }, [me, projectId, version, guest]);
   useEffect(() => {
     if (fields?.some((f) => f.type === 'record' && columns.includes(f.code))) void recordNamesFor(fields, tasks).then(setNames);
   }, [fields, tasks, columns]);
@@ -258,21 +260,21 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
           <Button aria-pressed={filter === 'focus'} variant={filter === 'focus' ? 'primary' : 'secondary'} title="Only what needs doing now: overdue, due today or high priority" onClick={() => change({ filter: filter === 'focus' ? '' : 'focus' })}>
             Focus mode{counts?.focus ? ` · ${counts.focus}` : ''}
           </Button>
-          {hasRight(access, 'tasks_import') && !projectId && <Button onClick={() => setImporting(true)}>Import</Button>}
-          {hasRight(access, 'tasks_export') && <ExportMenu onExport={exportFile} disabled={!counts?.total} />}
-          {!projectId && <Link href="/tasks/templates" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Templates</Link>}
-          {!projectId && hasRight(access, 'task_automation') && <Link href={`/tasks/automation?scope=${layout === 'board' ? 'status' : 'planner'}`} className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Automation</Link>}
-          {!projectId && hasRight(access, 'task_access') && access && <Link href="/tasks/access" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Access permissions</Link>}
+          {!guest && hasRight(access, 'tasks_import') && !projectId && <Button onClick={() => setImporting(true)}>Import</Button>}
+          {!guest && hasRight(access, 'tasks_export') && <ExportMenu onExport={exportFile} disabled={!counts?.total} />}
+          {!projectId && !guest && <Link href="/tasks/templates" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Templates</Link>}
+          {!projectId && !guest && hasRight(access, 'task_automation') && <Link href={`/tasks/automation?scope=${layout === 'board' ? 'status' : 'planner'}`} className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Automation</Link>}
+          {!projectId && !guest && hasRight(access, 'task_access') && access && <Link href="/tasks/access" className="inline-flex h-9 items-center rounded-md border border-line bg-surface px-3 text-base font-medium hover:bg-surface-subtle">Access permissions</Link>}
           {canCreate && !projectId && (
             <span className="flex items-center gap-1">
               <Button variant="primary" onClick={() => setForm({})}>New task</Button>
-              <RowMenu arrow name="creating a task" actions={[{ label: 'New task', onSelect: () => setForm({}) }, { label: 'Task using template', onSelect: () => setPicking(true) }]} />
+              {!guest && <RowMenu arrow name="creating a task" actions={[{ label: 'New task', onSelect: () => setForm({}) }, { label: 'Task using template', onSelect: () => setPicking(true) }]} />}
             </span>
           )}
         </div>
       </div>
 
-      {!projectId && <ApprovalsWaiting onDecided={reload} />}
+      {!projectId && !guest && <ApprovalsWaiting onDecided={reload} />}
 
       {counts && (
         <div className="flex flex-wrap gap-2" role="group" aria-label="Quick filters">
@@ -300,7 +302,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
         <input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search title, people, project, tags…" aria-label="Search tasks" className="h-9 w-full rounded-md border border-line bg-surface px-3 text-base focus-visible:outline-none focus-visible:ring md:w-72" />
         <Button aria-expanded={panel} onClick={() => setPanel(!panel)}>Filters{narrowed ? ` (${narrowed})` : ''}</Button>
         {filtersActive && <Button variant="ghost" onClick={clear}>Clear</Button>}
-        {!projectId && <SavedViewsBar entity="tasks" current={{ filters: { ...q, view: view === 'involved' ? '' : view }, columns, layout }} columns={allColumns} defaultColumns={USUAL_COLUMNS} onApply={applyView} onColumns={setColumns} />}
+        {!projectId && !guest && <SavedViewsBar entity="tasks" current={{ filters: { ...q, view: view === 'involved' ? '' : view }, columns, layout }} columns={allColumns} defaultColumns={USUAL_COLUMNS} onApply={applyView} onColumns={setColumns} />}
       </div>
       {panel && <TaskFilterPanel query={q} onChange={(next) => { setQ(next); setSelected(new Set()); }} people={people} projects={projects} fields={fields ?? []} inProject={!!projectId} />}
 
@@ -310,7 +312,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
           {notice.text} {notice.href && <Link href={notice.href} className="text-primary hover:underline">Open the task</Link>}
         </p>
       )}
-      <TaskBulkBar selected={visible} matching={counts?.total ?? 0} allIds={allIds} people={people} projects={projects} onClear={() => setSelected(new Set())} onEnded={() => { void refreshTimer(); reload(); }} />
+      {!guest && <TaskBulkBar selected={visible} matching={counts?.total ?? 0} allIds={allIds} people={people} projects={projects} onClear={() => setSelected(new Set())} onEnded={() => { void refreshTimer(); reload(); }} />}
 
       <div role="tabpanel" aria-labelledby={`tasks-${view}`} aria-busy={state !== 'ready'} className="flex flex-col gap-3">
         {state === 'loading' ? (
@@ -328,7 +330,7 @@ export function TasksView({ projectId, canCreate = true }: { projectId?: string;
         ) : tasks.length === 0 ? (
           <StateBox title="No tasks match" action={filtersActive && <Button onClick={clear}>Clear filters</Button>}>{filtersActive ? 'Try another filter or search.' : `Nothing open under “${VIEW_LABEL[view]}”.`}</StateBox>
         ) : (
-          <TaskTable tasks={tasks} people={people} now={now} columns={shownColumns(columns, allColumns)} fields={fields ?? []} names={names} selected={selected} onSelect={setSelected} sort={q.sort ?? ''} dir={q.dir ?? ''} onSort={(sort, dir) => change({ sort, dir })} actions={actions} />
+          <TaskTable tasks={tasks} people={people} now={now} columns={shownColumns(columns, allColumns)} fields={fields ?? []} names={names} selected={selected} onSelect={guest ? undefined : setSelected} sort={q.sort ?? ''} dir={q.dir ?? ''} onSort={(sort, dir) => change({ sort, dir })} actions={actions} />
         )}
         {state !== 'loading' && !error && layout === 'list' && counts && tasks.length > 0 && counts.total > tasks.length && (
           <div className="flex items-center gap-3 text-base text-ink-500">

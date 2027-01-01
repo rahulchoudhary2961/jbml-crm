@@ -23,9 +23,10 @@ import { formatCustomValue, recordNamesFor, useCustomFields } from '@/lib/custom
 import { daysBetween, draftOfTask, endAfter, readTags } from '@/lib/task-form';
 import { refreshTimer } from '@/lib/task-timer';
 import {
-  api, describeRepeat, formatDate, formatDateTime, formatDay, fromIstInput, hoursText, personById, PRIORITY_LABEL, RELATED_LABEL, relatedHref, STATUS_LABEL, STATUS_TONE, toIstInput,
+  activePeople, api, describeRepeat, formatDate, formatDateTime, formatDay, fromIstInput, hoursText, peopleIn, personById, PRIORITY_LABEL, RELATED_LABEL, relatedHref, STATUS_LABEL, STATUS_TONE, toIstInput,
   type Person, type Repeat, type TaskDetail, type TaskPriority, type TaskStatus,
 } from '@/lib/tasks';
+import { useGuest } from '@/lib/session';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../task-ui';
 
@@ -49,6 +50,7 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
   const [form, setForm] = useState<TaskDefaults | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
   const { people, me, projects } = useTaskBasics();
+  const guest = useGuest();
   const fields = useCustomFields('task');
 
   const load = useCallback(async () => {
@@ -113,7 +115,8 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
   const mayDate = r.edit || (r.responsible && task.allow_deadline_change);
   const mayPass = r.pass;
   const following = task.watcher_ids.includes(me);
-  const cards = { task, people, me, run, busy };
+  const choices = peopleIn(people, task.project_id);
+  const cards = { task, people: choices, me, run, busy };
   const onError = (text: string) => setNotice({ text, bad: true });
 
   const status = async (to: TaskStatus) => {
@@ -207,9 +210,8 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
               { label: task.muted ? 'Unmute notifications' : 'Mute notifications', onSelect: () => void mark({ muted: !task.muted }) },
               { label: following ? 'Stop following' : 'Follow this task', onSelect: () => void run(() => api(`/tasks/${id}/participants`, { method: 'PUT', body: { watcher_ids: following ? task.watcher_ids.filter((u) => u !== me) : [...task.watcher_ids, me] } })) },
               { label: 'Copy the task', onSelect: () => setForm({ draft: draftOfTask(task) }) },
-              { label: 'Save as a template', onSelect: () => void template() },
-              { label: 'Create using template', onSelect: () => setDialog('template') },
-              ...(!task.template_id && r.edit ? [{ label: 'Recurring task', onSelect: () => setDialog('repeat') }] : []),
+              ...(guest ? [] : [{ label: 'Save as a template', onSelect: () => void template() }, { label: 'Create using template', onSelect: () => setDialog('template') }]),
+              ...(!guest && !task.template_id && r.edit ? [{ label: 'Recurring task', onSelect: () => setDialog('repeat') }] : []),
               ...(r.edit ? [{ label: task.parent_task_id ? 'Change the parent task' : 'Put under another task', onSelect: () => setDialog('parent') }] : []),
               ...(r.delete ? [{ label: 'Delete', danger: true, onSelect: () => void remove() }] : []),
             ]}
@@ -254,14 +256,14 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
               <Row label="Responsible">
                 {mayPass ? (
                   <select className={fieldClass} value={task.responsible_id} disabled={busy} onChange={(e) => void update({ responsible_id: e.target.value })} aria-label="Responsible">
-                    {people.filter((p) => p.status !== 'deactivated' || p.id === task.responsible_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    {choices.filter((p) => p.id === task.responsible_id || activePeople([p]).length).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 ) : name(task.responsible_id)}
               </Row>
               <Row label="Created by">
                 {r.admin || r.creator ? (
                   <select className={fieldClass} value={task.created_by} disabled={busy} onChange={async (e) => { const to = e.target.value; if (await confirmAction(`Make ${name(to)} the creator? They then decide on approval and the deadline.`)) void update({ created_by: to }); else setTask({ ...task }); }} aria-label="Created by">
-                    {people.filter((p) => p.status !== 'deactivated' || p.id === task.created_by).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    {choices.filter((p) => p.id === task.created_by || activePeople([p]).length).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 ) : name(task.created_by)}
               </Row>
@@ -291,7 +293,7 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
               <Row label="Project">
                 {task.parent_task_id || !r.edit ? (task.project_id && !task.project_name ? 'A private project' : task.project_id ? <Link href={`/projects/${task.project_id}`} className="text-primary hover:underline">{task.project_name ?? 'Project'}</Link> : '—') : (
                   <select className={fieldClass} value={task.project_id ?? ''} disabled={busy} onChange={(e) => void update({ project_id: e.target.value || null })} aria-label="Project">
-                    <option value="">No project</option>
+                    {!guest && <option value="">No project</option>}
                     {task.project_id && !projects.some((p) => p.id === task.project_id) && <option value={task.project_id}>{task.project_name ?? 'This project'}</option>}
                     {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
@@ -389,7 +391,7 @@ export function TaskPage({ id, embedded, version, onChanged, onGone }: { id: str
           onSave={async (body) => (!body || (await run(() => api(`/tasks/${id}/comments`, { method: 'POST', body: { body } })))) && status('in_progress')}
         />
       )}
-      {dialog === 'people' && <PeopleDialog task={task} people={people} onClose={() => setDialog(null)} onSave={(body) => run(() => api(`/tasks/${id}/participants`, { method: 'PUT', body }))} />}
+      {dialog === 'people' && <PeopleDialog task={task} people={choices} onClose={() => setDialog(null)} onSave={(body) => run(() => api(`/tasks/${id}/participants`, { method: 'PUT', body }))} />}
       {dialog === 'settings' && <SettingsDialog task={task} onClose={() => setDialog(null)} onSave={update} notice={notice} />}
       {dialog === 'repeat' && (
         <RepeatDialog

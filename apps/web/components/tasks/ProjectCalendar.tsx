@@ -6,7 +6,7 @@ import { ErrorState, PersonAvatar } from '@/app/(workspace)/tasks/task-ui';
 import { istDay, istMonth, MonthCalendar, monthRange, type CalDay } from '@/components/crm/MonthCalendar';
 import { Button, confirmAction, fieldClass, Labeled, Modal } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { api, formatDateTime, formatDay, fromIstInput, personById, shiftDay, toIstInput, todayIst, type Person, type ProjectDetail, type ProjectMeeting } from '@/lib/tasks';
+import { api, formatDateTime, formatDay, fromIstInput, peopleIn, personById, shiftDay, toIstInput, todayIst, type Person, type ProjectDetail, type ProjectMeeting } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { PeoplePicker } from './PeoplePicker';
 import { areaClass } from './TaskFields';
@@ -112,7 +112,7 @@ function MeetingForm({ project, people, me, meeting, onClose, onSaved }: { proje
   const [busy, once] = useOnce();
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const organiser = meeting?.created_by ?? me;
-  const inside = people.filter((p) => project.members.some((m) => m.user_id === p.id));
+  const inside = peopleIn(people, project.id).filter((p) => project.members.some((m) => m.user_id === p.id));
   // Moving the start keeps the length of the meeting.
   const start = (v: string) => { const a = fromIstInput(v), b = fromIstInput(f.starts), c = fromIstInput(f.ends); set({ starts: v, ...(a && b && c ? { ends: toIstInput(new Date(Date.parse(a) + Date.parse(c) - Date.parse(b)).toISOString()) } : {}) }); };
   return (

@@ -59,7 +59,7 @@ export function TaskCardView({ task, people, now, statuses, onMove, moveOptions,
       )}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-sm">
         <span className="flex items-center gap-2">
-          <Avatar size="sm" initials={owner?.initials ?? '?'} tone={owner ? 'info' : 'neutral'} label={owner?.name ?? 'Unknown person'} />
+          <Avatar size="sm" initials={owner?.initials ?? '?'} tone={owner?.role === 'guest' ? 'success' : owner ? 'info' : 'neutral'} label={owner ? `${owner.name}${owner.role === 'guest' ? ', guest' : ''}` : 'Unknown person'} />
           <span className={cn('whitespace-nowrap', DEADLINE_TONE[dl.tone])}>{dl.text}</span>
         </span>
         <span className="flex items-center gap-2 whitespace-nowrap text-ink-500">

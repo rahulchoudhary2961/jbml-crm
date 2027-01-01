@@ -64,13 +64,14 @@ export function ErrorState({ error, onRetry, what }: { error: unknown; onRetry: 
   );
 }
 
+/** A person's initials; a guest's are green (25990723). */
 export function PersonAvatar({ person, size = 'sm' }: { person?: Person; size?: 'sm' | 'md' }) {
   return (
     <Avatar
       size={size}
       initials={person?.initials ?? '?'}
-      tone={person ? 'info' : 'neutral'}
-      label={person?.name ?? 'Unknown person'}
+      tone={person?.role === 'guest' ? 'success' : person ? 'info' : 'neutral'}
+      label={person ? `${person.name}${person.role === 'guest' ? ', guest' : ''}` : 'Unknown person'}
     />
   );
 }

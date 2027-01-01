@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { PersonAvatar } from '@/app/(workspace)/tasks/task-ui';
 import { fieldBase } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { ProjectPicture } from './ProjectPicture';
+import { GuestMark, ProjectPicture } from './ProjectPicture';
 import { formatDay, personById, type Person, type Project, type ProjectDetail } from '@/lib/tasks';
 
 export type ProjectTab = 'chat' | 'overview' | 'list' | 'board' | 'gantt' | 'scrum' | 'calendar' | 'feed' | 'files';
@@ -34,13 +34,14 @@ export function ProjectHead({ project, tab, people, projects, title, note, child
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
-            <ProjectPicture id={project.id} name={project.name} avatarId={project.avatar_id} size="md" />
+            <ProjectPicture id={project.id} name={project.name} avatarId={project.avatar_id} guests={project.has_guests} size="md" />
             <h1 className="min-w-0 break-words text-3xl font-semibold">{title ?? project.name}</h1>
             {others.length > 1 && (
               <select aria-label="Switch project" className={cn(fieldBase, 'h-8 max-w-56 text-sm')} value={project.id} onChange={(e) => router.push(projectHref(e.target.value, tab))}>
                 {others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             )}
+            {project.has_guests && <GuestMark />}
             {project.is_private && <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs font-semibold text-ink-700">Private</span>}
             {project.archived_at && <span className="rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-semibold text-warning-strong">Archived</span>}
           </div>

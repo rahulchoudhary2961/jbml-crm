@@ -8,7 +8,7 @@ import { useLive } from '@/lib/live';
 import { useCrmMode } from '@/lib/crm-mode';
 import { cn } from '@/components/ui/cn';
 import { ICONS, useRecordTypes } from '@/lib/record-types';
-import { navGroups, type NavGroup, type NavItem } from './nav';
+import { guestMay, navGroups, type NavGroup, type NavItem } from './nav';
 
 /**
  * Left sidebar from the Figma screens: 232px, #F8F8F8, current page #E8E8E8.
@@ -36,7 +36,7 @@ export function Sidebar() {
       {/* The current path is only known per request, so the highlighted nav streams in.
           The fallback is the same nav without a highlight, so every link is in the static shell. */}
       <Suspense fallback={<NavList pathname={null} />}>
-        <ActiveNavList />
+        {me?.role === 'guest' ? <GuestNavList /> : <ActiveNavList />}
       </Suspense>
 
       {seats && (
@@ -66,6 +66,13 @@ export function Sidebar() {
   );
 }
 
+/** What a guest may open. The company's own lists are not asked for. */
+function GuestNavList() {
+  const pathname = usePathname();
+  const live = useLive();
+  return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats, '/tasks': live.unreadTasks }} only={guestMay} />;
+}
+
 function ActiveNavList() {
   const pathname = usePathname();
   const live = useLive();
@@ -78,18 +85,18 @@ function ActiveNavList() {
   return <NavList pathname={pathname} badges={{ '/messenger': live.unreadChats, '/tasks': live.unreadTasks }} hidden={mode === 'simple' ? ['/leads'] : []} extra={extra} />;
 }
 
-function NavList({ pathname, badges = {}, hidden = [], extra = [] }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[]; extra?: NavGroup[] }) {
+function NavList({ pathname, badges = {}, hidden = [], extra = [], only }: { pathname: string | null; badges?: Record<string, number>; hidden?: string[]; extra?: NavGroup[]; only?: (href: string) => boolean }) {
   // /tasks/flows is under /tasks too: only the closest item is the current one.
   const current = [...navGroups, ...extra].flatMap((g) => g.items).filter((i) => pathname && (pathname === i.href || pathname.startsWith(`${i.href}/`))).sort((a, b) => b.href.length - a.href.length)[0]?.href;
   return (
     <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 lg:px-2">
-      {navGroups.flatMap((g) => (g.title === 'CRM' ? [g, ...extra] : [g])).map((group) => (
+      {navGroups.flatMap((g) => (g.title === 'CRM' ? [g, ...extra] : [g])).filter((g) => !only || g.items.some((i) => only(i.href))).map((group) => (
         <div key={group.title} className="mt-2">
           <h2 className="hidden px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-500 lg:block">
             {group.title}
           </h2>
           <ul className="flex flex-col">
-            {group.items.filter((item) => !hidden.includes(item.href)).map((item) => (
+            {group.items.filter((item) => !hidden.includes(item.href) && (!only || only(item.href))).map((item) => (
               <li key={item.href}>
                 <NavRow item={badges[item.href] ? { ...item, badge: badges[item.href] } : item} active={item.href === current} />
               </li>

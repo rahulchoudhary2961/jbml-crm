@@ -10,7 +10,7 @@ import { useTaskBasics } from '@/components/tasks/use-task-basics';
 import { Button, confirmAction, fieldClass, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
 import { ruleText, STATE_LABEL, timingText, type RuleBoard, type RulePlace, type RuleRun, type RuleScope, type TaskRule } from '@/lib/task-rules';
-import { api, formatDateTime } from '@/lib/tasks';
+import { api, formatDateTime, peopleIn } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState, StateBox } from '../task-ui';
 
@@ -96,7 +96,7 @@ export function TaskAutomationView() {
         : log ? <Runs key={where} where={where} people={people} board={board} />
         : !board ? <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading automation…</div>
         : <>{!can && <p className="rounded-md border border-line bg-surface p-3 text-base text-ink-700">{scope === 'project' ? 'You can look at these rules. The owner and the moderators of the project change them, when their role allows automation.' : 'Your role does not allow setting up automation. Ask an administrator.'}</p>}<div className="flex gap-3 overflow-x-auto pb-2">{board.places.map(column)}</div></>}
-      {open && board && <RuleDialog key={`${open.place.id}${open.rule?.id ?? ''}`} scope={scope} projectId={projectId} place={open.place} rule={open.rule} board={board} people={people} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); void load(); }} />}
+      {open && board && <RuleDialog key={`${open.place.id}${open.rule?.id ?? ''}`} scope={scope} projectId={projectId} place={open.place} rule={open.rule} board={board} people={peopleIn(people, projectId)} onClose={() => setOpen(null)} onSaved={() => { setOpen(null); void load(); }} />}
     </div>
   );
 }

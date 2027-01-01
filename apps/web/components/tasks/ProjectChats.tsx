@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, Hash, Pin } from 'lucide-react';
 import { Button, fieldClass, Labeled, Modal } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { api, describeEvent, formatDateTime, personById, timeAgo, type ChatLast, type Person, type ProjectDetail, type TaskChatRow } from '@/lib/tasks';
+import { api, describeEvent, formatDateTime, peopleIn, personById, timeAgo, type ChatLast, type Person, type ProjectDetail, type TaskChatRow } from '@/lib/tasks';
 import { useOnce } from '@/lib/use-once';
 import { ErrorState } from '@/app/(workspace)/tasks/task-ui';
 import { AutoDeleteSelect, Conversation } from './Conversation';
@@ -18,7 +18,7 @@ type Open = { kind: 'chat' | 'task'; id: string } | null;
 const POLL_MS = 10000;
 
 /** Every chat of a project the person is in: the main one pinned on top, then group, meeting and task chats (25977611). `open` is kept in the address. */
-export function ProjectChats({ project, people, me, open, onOpen, onAdd, onGone }: { project: ProjectDetail; people: Person[]; me: string; open: Open; onOpen: (o: Open) => void; /** The menu behind the plus. */ onAdd: React.ReactNode; onGone: () => void }) {
+export function ProjectChats({ project, people, me, open, onOpen, onAdd, onGone, onPeople }: { project: ProjectDetail; people: Person[]; me: string; open: Open; onOpen: (o: Open) => void; /** The menu behind the plus. */ onAdd: React.ReactNode; onGone: () => void; onPeople: () => void }) {
   const [rooms, setRooms] = useState<Room[] | null>(null);
   const [tasks, setTasks] = useState<{ chats: TaskChatRow[]; total: number }>({ chats: [], total: 0 });
   const [take, setTake] = useState(40);
@@ -57,7 +57,7 @@ export function ProjectChats({ project, people, me, open, onOpen, onAdd, onGone 
   const last = (m: ChatLast | null) => (!m ? 'No messages yet' : m.event ? `${name(m.author_id)} ${describeEvent(m.event, m.author_id, (u) => (u === me ? 'you' : name(u)))}` : m.deleted ? 'Message deleted' : `${name(m.author_id)}: ${m.body}`);
   const row = (o: NonNullable<Open>, icon: React.ReactNode, title: string, line: string, at: string, unread: number, muted: boolean, special = false) => (
     <li key={o.id}>
-      <button type="button" aria-current={current?.id === o.id ? 'true' : undefined} onClick={() => onOpen(o)} className={cn('flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring focus-visible:ring-inset', special && 'bg-info-faint', current?.id === o.id && (special ? 'bg-info-subtle' : 'bg-surface-active'))}>
+      <button type="button" aria-current={current?.id === o.id ? 'true' : undefined} onClick={() => onOpen(o)} className={cn('flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring focus-visible:ring-inset', special && (project.has_guests ? 'bg-success-subtle' : 'bg-info-faint'), current?.id === o.id && (!special ? 'bg-surface-active' : project.has_guests ? 'bg-success-line' : 'bg-info-subtle'))}>
         {icon}
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1"><span className={cn('min-w-0 flex-1 truncate text-base', unread ? 'font-semibold' : 'font-medium')}>{title}</span>{special && <Pin size={12} className="shrink-0 text-ink-500" aria-label="Pinned" />}<span className="shrink-0 text-xs text-ink-500">{timeAgo(at, now)}</span></span>
@@ -97,7 +97,7 @@ export function ProjectChats({ project, people, me, open, onOpen, onAdd, onGone 
           />
         ) : current ? (
           <Conversation
-            key={current.id} chatId={current.id} people={people} me={me} onBack={() => onOpen(null)} onChanged={changed}
+            key={current.id} chatId={current.id} people={people} me={me} onBack={() => onOpen(null)} onChanged={changed} onPeople={onPeople}
             onGone={() => { if (current.id === main?.id) onGone(); else { onOpen(null); void load(); } }}
             note={room?.meeting && <Link href={`/projects/${id}?tab=calendar&meeting=${room.meeting.id}`} className="text-sm text-primary hover:underline">Meeting, {formatDateTime(room.meeting.starts_at)}</Link>}
           />
@@ -120,7 +120,7 @@ export function NewRoom({ project, people, me, onClose, onMade }: { project: Pro
     <Modal title="New group chat" onClose={onClose}>
       <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void once(async () => { try { onMade((await api<{ id: string }>(`/projects/${project.id}/chats`, { method: 'POST', body: { name, member_ids: ids, auto_delete_hours: expire ? Number(expire) : null } })).id); } catch (err) { setError(err instanceof Error ? err.message : 'Could not create the chat'); } }); }}>
         <Labeled label="Name"><input required maxLength={100} placeholder="Designers" className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} /></Labeled>
-        <PeoplePicker label="People (only they see this chat)" people={people.filter((p) => p.id !== me && (project.can.invite || inside.has(p.id)))} value={ids} onChange={setIds} />
+        <PeoplePicker label="People (only they see this chat)" people={peopleIn(people, project.id).filter((p) => p.id !== me && (project.can.invite || inside.has(p.id)))} value={ids} onChange={setIds} />
         {joining.length > 0 && <p role="status" className="rounded-md border border-warning-line bg-warning-faint p-3 text-base text-warning-strong">{joining.map((u) => personById(people, u)?.name).join(', ')} {joining.length === 1 ? 'is' : 'are'} not in the project yet and will get access to the entire project.</p>}
         <Labeled label="Auto-delete messages after"><AutoDeleteSelect value={expire} onChange={setExpire} /></Labeled>
         {error && <p role="alert" className="text-sm text-danger-text">{error}</p>}

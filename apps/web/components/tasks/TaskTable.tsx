@@ -39,7 +39,8 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
   fields: CustomField[];
   names: Record<string, string>;
   selected: Set<string>;
-  onSelect: (ids: Set<string>) => void;
+  /** Without it nothing can be ticked: a guest has no group actions. */
+  onSelect?: (ids: Set<string>) => void;
   sort: string;
   dir: string;
   onSort: (sort: string, dir: string) => void;
@@ -63,7 +64,7 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
     if (!p) return '—';
     return (
       <PersonFilter name={p.name} onFilter={() => actions.person(p.id)}>
-        <Avatar size="sm" initials={p.initials} tone="info" label="" aria-hidden />
+        <Avatar size="sm" initials={p.initials} tone={p.role === 'guest' ? 'success' : 'info'} label="" aria-hidden />
         <span className="text-sm text-ink-700">{p.name}</span>
       </PersonFilter>
     );
@@ -109,7 +110,7 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
       <table className="w-full text-sm">
         <thead className="bg-surface-subtle text-ink-500">
           <tr>
-            <th className="w-8 p-3"><input type="checkbox" className="h-4 w-4" aria-label="Select every task shown" checked={all} onChange={() => onSelect(all ? new Set() : new Set(tasks.map((t) => t.id)))} /></th>
+            {onSelect && <th className="w-8 p-3"><input type="checkbox" className="h-4 w-4" aria-label="Select every task shown" checked={all} onChange={() => onSelect(all ? new Set() : new Set(tasks.map((t) => t.id)))} /></th>}
             <th className="p-3 text-left font-medium" aria-sort={ariaSort('title')}>{head('title', 'Task')}</th>
             {columns.map((c) => <th key={c.id} className="whitespace-nowrap p-3 text-left font-medium" aria-sort={ariaSort(c.id)}>{head(c.id, c.label)}</th>)}
             <th className="w-10 p-3"><span className="sr-only">Actions</span></th>
@@ -122,9 +123,9 @@ export function TaskTable({ tasks, people, now, columns, fields, names, selected
             const about = [`#${t.number}`, t.parent_name && `under ${t.parent_name}`, t.related_name && t.related_type ? `${RELATED_LABEL[t.related_type] ?? 'Record'} · ${t.related_name}` : t.project_name, t.checklist_total > 0 && `${t.checklist_done}/${t.checklist_total}`, t.comment_count > 0 && `${t.comment_count} comment${t.comment_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
             return (
               <tr key={t.id} className={cn('hover:bg-surface-subtle', on && 'bg-info-faint')}>
-                <td className="p-3">
+                {onSelect && <td className="p-3">
                   <input type="checkbox" className="h-4 w-4" checked={on} aria-label={`Select ${t.title}`} onChange={() => { const s = new Set(selected); if (on) s.delete(t.id); else s.add(t.id); onSelect(s); }} />
-                </td>
+                </td>}
                 <td className="min-w-64 p-3">
                   <div className="flex items-start gap-2">
                     <button
