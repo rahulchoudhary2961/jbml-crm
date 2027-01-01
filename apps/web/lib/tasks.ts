@@ -249,10 +249,15 @@ export interface Project {
   owner_id?: string | null;
   overdue_count?: number;
   created_at?: string;
+  /** The picture's id: it changes with the picture. */
+  avatar_id?: string | null;
 }
 export type ProjectRole = 'owner' | 'moderator' | 'member';
 export type ProjectWho = 'all' | 'moderators' | 'owner';
-export type ProjectAction = 'view' | 'create' | 'move' | 'edit' | 'delete' | 'invite';
+export type ProjectAction = 'view_own' | 'view' | 'create' | 'move' | 'edit' | 'delete' | 'invite' | 'write' | 'post_view' | 'post_premod' | 'post_create' | 'post_hide' | 'post_moderate' | 'comment_view' | 'comment_premod' | 'comment_create' | 'comment_moderate'
+  | 'calendar_view' | 'calendar_add' | 'calendar_edit' | 'files_view' | 'files_add' | 'files_delete';
+export type ProjectTool = 'chat' | 'tasks' | 'files' | 'calendar' | 'feed';
+export type ProjectNews = 'members' | 'task_created' | 'task_done' | 'meetings' | 'posts';
 /** One project as its own page gets it (TSK-18). */
 export interface ProjectDetail extends Project {
   goal: string | null;
@@ -267,6 +272,35 @@ export interface ProjectDetail extends Project {
   time_spent: number;
   chat_id: string | null;
   in_chat: boolean;
+  default_tool: ProjectTool;
+  history_for_new: boolean;
+  notify: Record<ProjectNews, boolean>;
+  auto_delete_hours: number | null;
+  departments: { id: string; name: string }[];
+}
+
+/** A line the system wrote in a chat: ids only, named for each reader. */
+export interface ChatEvent { type: 'joined' | 'left' | 'task_created' | 'task_done' | 'meeting' | 'post' | 'auto_delete'; users?: string[]; task_id?: string; meeting_id?: string; post_id?: string; hours?: number | null; by_system?: boolean }
+export interface ChatLast { body: string; author_id: string; created_at: string; deleted: boolean; event: ChatEvent | null }
+export interface ProjectMeeting {
+  id: string; project_id: string; title: string; description: string | null; location: string | null; starts_at: string; ends_at: string; created_by: string; chat_id: string | null; in_chat: boolean; may_edit: boolean;
+  people: { user_id: string; answer: 'invited' | 'yes' | 'no' }[];
+}
+export const AUTO_DELETE: [number, string][] = [[1, '1 hour'], [24, '1 day'], [168, '1 week'], [720, '1 month']];
+export const autoDeleteText = (h: number) => AUTO_DELETE.find(([n]) => n === h)?.[1] ?? `${h} hours`;
+/** What an event says after the name of whoever caused it. */
+export function describeEvent(e: ChatEvent, actor: string, name: (id: string) => string): string {
+  const who = (e.users ?? []).map(name).join(', ');
+  const self = e.users?.length === 1 && e.users[0] === actor;
+  switch (e.type) {
+    case 'joined': return self ? 'joined the project' : `added ${who} to the project`;
+    case 'left': return self ? 'left the project' : `removed ${who} from the project`;
+    case 'task_created': return 'added a task';
+    case 'task_done': return 'completed a task';
+    case 'meeting': return 'added a meeting';
+    case 'post': return 'published a post in the feed';
+    case 'auto_delete': return e.hours ? `switched on auto-delete: new messages are deleted after ${autoDeleteText(e.hours)}` : 'switched off auto-delete for new messages';
+  }
 }
 
 /** When a recurring task makes its next copy (TSK-07). Weekdays: 1 = Monday to 7 = Sunday; nth 5 = the last one of the month. */

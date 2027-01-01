@@ -5,15 +5,19 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ProjectForm } from '@/components/tasks/ProjectForm';
 import { linkButton, projectHref } from '@/components/tasks/ProjectHead';
+import { ProjectPicture } from '@/components/tasks/ProjectPicture';
 import { useTaskBasics } from '@/components/tasks/use-task-basics';
-import { Button, fieldBase, Tabs } from '@/components/ui';
+import { RowMenu } from '@/components/crm/RowMenu';
+import { Button, fieldBase, fieldClass, Labeled, Modal, Tabs } from '@/components/ui';
 import { cn } from '@/components/ui/cn';
-import { api, formatDay, personById, type Project } from '@/lib/tasks';
+import { useMe } from '@/lib/session';
+import { activePeople, api, formatDay, personById, type Person, type Project, type ProjectDetail } from '@/lib/tasks';
+import { useOnce } from '@/lib/use-once';
 import { ErrorState, PersonAvatar, StateBox } from '../tasks/task-ui';
 
-type Which = 'mine' | 'all' | 'archived';
+type Which = 'mine' | 'all' | 'archived' | 'closed';
 const TABS: { id: Which; label: string }[] = [{ id: 'mine', label: 'My projects' }, { id: 'all', label: 'All projects' }, { id: 'archived', label: 'Archived' }];
-const QUERY: Record<Which, string> = { mine: 'mine=1', all: '', archived: 'archived=1' };
+const QUERY: Record<Which, string> = { mine: 'mine=1', all: '', archived: 'archived=1', closed: '' };
 
 /** All projects a person can find (TSK-03, TSK-18). */
 export function ProjectsView() {
@@ -25,6 +29,9 @@ export function ProjectsView() {
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
   const [creating, setCreating] = useState(false);
+  const [edit, setEdit] = useState<ProjectDetail | null>(null);
+  const account = useMe();
+  const admin = account?.role === 'owner' || account?.role === 'admin';
   const { people, me } = useTaskBasics();
   const asked = useRef(0);
   const load = useCallback(async () => {
@@ -55,6 +62,13 @@ export function ProjectsView() {
       setNotice(err instanceof Error ? err.message : 'Could not join the project');
     }
   };
+  const change = async (p: Project) => {
+    try { setEdit(await api<ProjectDetail>(`/projects/${p.id}`)); setNotice(''); } catch (err) { setNotice(err instanceof Error ? err.message : 'Could not open the project'); }
+  };
+  const copy = async (p: Project) => {
+    const link = `${window.location.origin}/projects/${p.id}`;
+    try { await navigator.clipboard.writeText(link); setNotice(`Link to “${p.name}” copied.`); } catch { setNotice(`Copy this link: ${link}`); }
+  };
   const create = <Button variant="primary" onClick={() => setCreating(true)}>New project</Button>;
 
   return (
@@ -66,11 +80,11 @@ export function ProjectsView() {
         </div>
         <div className="flex flex-wrap gap-2"><Link href="/tasks/reports" className={linkButton}>Reports</Link>{create}</div>
       </div>
-      <Tabs tabs={TABS} value={which} onChange={(v) => { setList(null); setWhich(v as Which); }} label="Projects shown" idPrefix="projects" />
-      <input type="search" aria-label="Search projects" placeholder="Search name, goal or tag" className={cn(fieldBase, 'w-full md:w-72')} value={text} onChange={(e) => setText(e.target.value)} />
-      {notice && <p role="alert" className="text-base text-danger-text">{notice}</p>}
+      <Tabs tabs={admin ? [...TABS, { id: 'closed', label: 'Private projects of others' }] : TABS} value={which} onChange={(v) => { setList(null); setWhich(v as Which); }} label="Projects shown" idPrefix="projects" />
+      {which !== 'closed' && <input type="search" aria-label="Search projects" placeholder="Search name, goal or tag" className={cn(fieldBase, 'w-full md:w-72')} value={text} onChange={(e) => setText(e.target.value)} />}
+      {notice && <p role="alert" className="break-all text-base text-ink-700">{notice}</p>}
       <div role="tabpanel" aria-labelledby={`projects-${which}`} aria-busy={!list && !error}>
-        {error ? <ErrorState error={error} what="projects" onRetry={() => void load()} />
+        {which === 'closed' ? <ClosedProjects people={people} /> : error ? <ErrorState error={error} what="projects" onRetry={() => void load()} />
           : !list ? <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading projects…</div>
           : !list.length && search ? <StateBox title="No projects match" action={<Button onClick={() => setText('')}>Clear search</Button>}>Try another word.</StateBox>
           : !list.length && which === 'archived' ? <StateBox title="Nothing archived">A finished project can be put away here with everything in it.</StateBox>
@@ -82,9 +96,11 @@ export function ProjectsView() {
                 const share = p.task_count ? Math.round((done / p.task_count) * 100) : 0;
                 return (
                   <li key={p.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-surface p-4">
-                    <div className="flex items-start justify-between gap-2">
-                      <Link href={projectHref(p.id)} className="min-w-0 break-words text-md font-semibold hover:underline">{p.name}</Link>
+                    <div className="flex items-center gap-2">
+                      <ProjectPicture id={p.id} name={p.name} avatarId={p.avatar_id} />
+                      <Link href={projectHref(p.id)} className="min-w-0 flex-1 break-words text-md font-semibold hover:underline">{p.name}</Link>
                       {p.is_private && <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs font-semibold text-ink-700">Private</span>}
+                      <RowMenu name={p.name} actions={[...(p.my_role === 'owner' || p.my_role === 'moderator' || admin ? [{ label: 'Edit', onSelect: () => void change(p) }] : []), { label: 'Copy link', onSelect: () => void copy(p) }]} />
                     </div>
                     {p.goal && <p className="line-clamp-2 break-words text-base text-ink-700">{p.goal}</p>}
                     {!!p.tags?.length && <p className="flex flex-wrap gap-1">{p.tags.map((t) => <span key={t} className="rounded-full bg-surface-muted px-2 text-xs font-medium text-ink-700">{t}</span>)}</p>}
@@ -103,7 +119,44 @@ export function ProjectsView() {
             </ul>
           )}
       </div>
-      {creating && <ProjectForm people={people} me={me} onClose={() => setCreating(false)} onSaved={(p) => router.push(projectHref(p.id, 'board'))} />}
+      {creating && <ProjectForm people={people} me={me} onClose={() => setCreating(false)} onSaved={(p) => router.push(projectHref(p.id))} />}
+      {edit && <ProjectForm project={edit} people={people} me={me} onClose={() => setEdit(null)} onSaved={() => void load()} />}
     </div>
+  );
+}
+
+/** For admins: private projects they are not in, by name and owner only, so that one whose owner has left can be given to someone else (24633004). */
+function ClosedProjects({ people }: { people: Person[] }) {
+  const [list, setList] = useState<{ id: string; name: string; owner_id: string | null }[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [chosen, setChosen] = useState<{ id: string; name: string; owner_id: string | null } | null>(null);
+  const [owner, setOwner] = useState('');
+  const [failed, setFailed] = useState('');
+  const [busy, once] = useOnce();
+  const load = useCallback(() => api<{ projects: NonNullable<typeof list> }>('/projects/closed').then((d) => { setList(d.projects); setError(null); }).catch(setError), []);
+  useEffect(() => { void load(); }, [load]);
+  if (error) return <ErrorState error={error} what="private projects" onRetry={() => void load()} />;
+  if (!list) return <div role="status" className="rounded-lg border border-line bg-surface p-6 text-center text-ink-500">Loading projects…</div>;
+  if (!list.length) return <StateBox title="None">You are in every private project of the company, or there are none.</StateBox>;
+  return (
+    <>
+      <p className="mb-3 text-base text-ink-500">What is in them stays closed to you. You can name another owner, for example when the owner has left.</p>
+      <ul className="divide-y divide-line rounded-lg border border-line bg-surface">
+        {list.map((p) => {
+          const o = personById(people, p.owner_id);
+          return <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-base"><span className="min-w-0"><span className="break-words font-medium">{p.name}</span><span className="block text-sm text-ink-500">Owner: {o?.name ?? 'nobody'}{o?.status === 'deactivated' && ' · deactivated'}</span></span><Button size="sm" onClick={() => { setChosen(p); setOwner(''); setFailed(''); }}>Change owner</Button></li>;
+        })}
+      </ul>
+      {chosen && (
+        <Modal title={`New owner of “${chosen.name}”`} onClose={() => setChosen(null)}>
+          <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void once(async () => { try { await api(`/projects/${chosen.id}/owner`, { method: 'PUT', body: { user_id: owner } }); setChosen(null); await load(); } catch (err) { setFailed(err instanceof Error ? err.message : 'Could not change the owner'); } }); }}>
+            <Labeled label="Project owner"><select required className={fieldClass} value={owner} onChange={(e) => setOwner(e.target.value)}><option value="">Choose a person</option>{activePeople(people).filter((p) => p.id !== chosen.owner_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Labeled>
+            <p className="text-sm text-ink-500">The new owner gets full access to the project. The owner now becomes a moderator.</p>
+            {failed && <p role="alert" className="text-sm text-danger-text">{failed}</p>}
+            <div className="flex justify-end gap-2"><Button onClick={() => setChosen(null)}>Cancel</Button><Button type="submit" variant="primary" loading={busy} disabled={!owner}>Save changes</Button></div>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }

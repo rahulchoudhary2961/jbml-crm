@@ -73,14 +73,14 @@ State: **have** before this work · **gap** to build · **built** in this work.
 | What the documents say | State |
 |---|---|
 | Name, goal, description, moderators, members, public or private, dates, tags, permissions | have |
-| Picture, owner chosen at the start, departments and teams as members (later joiners follow a team), restore default permissions | gap |
-| The owner, a moderator or an admin changes the owner; edit from the list; copy link | gap |
-| Main chat made with the project and opened first; default tool | gap |
-| Group chats in a project, moving a chat in, a warning that the person joins the project | gap |
-| Messenger: Projects tab with a blue and a green counter | gap |
-| Project notifications to choose; messages deleted by themselves; who may write; history for new members | gap |
-| Feed with its permissions; calendar with meetings and their chats | gap |
-| Someone added to a task of a private project gets that task only | gap |
+| Picture, owner chosen at the start, departments and teams as members (later joiners follow a team), restore default permissions | built |
+| The owner, a moderator or an admin changes the owner; edit from the list; copy link | built |
+| Main chat made with the project and opened first; default tool | built |
+| Group chats in a project, moving a chat in, a warning that the person joins the project | built |
+| Messenger: Projects tab with a blue and a green counter | built |
+| Project notifications to choose; messages deleted by themselves; who may write; history for new members | built |
+| Feed with its permissions; calendar with meetings and their chats | built |
+| Someone added to a task of a private project gets that task only | built |
 
 ## G. Automation (TSK-21): 18034564, 21051536
 

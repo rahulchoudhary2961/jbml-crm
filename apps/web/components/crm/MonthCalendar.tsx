@@ -66,7 +66,7 @@ export function MonthCalendar({
   const title = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(first);
   return (
     <section aria-label={`Calendar, ${title}`} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" aria-label="Previous month" onClick={() => onMonth(shiftMonth(month, -1))}>
           ←
         </Button>

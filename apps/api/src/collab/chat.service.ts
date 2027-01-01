@@ -73,14 +73,15 @@ export class ChatService {
     }, ctx);
   }
 
-  async createGroup(ctx: Ctx, body: { name?: string; member_ids?: string[] }) {
+  async createGroup(ctx: Ctx, body: { name?: string; member_ids?: string[]; auto_delete_hours?: unknown }) {
     const name = String(body?.name ?? '').trim();
     if (!name) throw new BadRequestException('Give the group a name');
     const members = [...new Set([ctx.userId, ...(Array.isArray(body?.member_ids) ? body.member_ids : [])])];
+    const hours = cleanInt(body?.auto_delete_hours, 'The time until messages are deleted', 1, 8760);
     const id = randomUUID();
     await this.db.transaction(async (client) => {
       await this.people.assertMembers(client, members);
-      await client.query(`INSERT INTO chats (id, tenant_id, kind, name, created_by) VALUES ($1, $2, 'group', $3, $4)`, [id, ctx.tenantId, name.slice(0, 100), ctx.userId]);
+      await client.query(`INSERT INTO chats (id, tenant_id, kind, name, created_by, auto_delete_hours) VALUES ($1, $2, 'group', $3, $4, $5)`, [id, ctx.tenantId, name.slice(0, 100), ctx.userId, hours]);
       for (const u of members) {
         await client.query(`INSERT INTO chat_members (tenant_id, chat_id, user_id) VALUES ($1, $2, $3)`, [ctx.tenantId, id, u]);
       }
@@ -249,7 +250,7 @@ export class ChatService {
   }
 
   /** TSK-06: a task from a chat message that links back to it. */
-  async taskFromMessage(ctx: Ctx, messageId: string, body: { title?: string; responsible_id?: string; deadline?: string }) {
+  async taskFromMessage(ctx: Ctx, messageId: string, body: { title?: string; responsible_id?: string; deadline?: string; project_id?: string }) {
     const m = await this.db.query(`SELECT id, chat_id, body FROM messages WHERE id = $1 AND deleted_at IS NULL AND kind = 'text'`, [messageId], ctx);
     if (!m.rows[0]) throw new NotFoundException('Message not found');
     const msg = m.rows[0];
@@ -258,6 +259,7 @@ export class ChatService {
       description: msg.body,
       responsible_id: body?.responsible_id,
       deadline: body?.deadline,
+      project_id: body?.project_id,
       source_message_id: msg.id,
     }, { enforceCustom: false });
     return task;
